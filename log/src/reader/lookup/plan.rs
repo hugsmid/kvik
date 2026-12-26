@@ -30,10 +30,45 @@ pub(super) struct Plan<'a> {
     pub(super) from: u64,
 }
 
+/// What became of a plan by the summary.
+enum Made {
+    Whole,
+    /// The summary, kept from an earlier call, lacks a segment that is there: it is dropped, and the lookup starts over
+    /// from a new one.
+    Lacks,
+    /// There is no summary to have, and the call walks.
+    NoSummary,
+}
+
+/// How far the segments the summary chose were read.
+enum Chosen {
+    /// To the last; whether slots left on the way.
+    Read {
+        left: bool,
+    },
+    OverBudget,
+    GivenUp,
+}
+
 /// Whether a segment with the index `s` may hold a fact `w` wants.
 pub(super) fn meets(s: &Sealed, w: &Wanted) -> bool {
     let of = of(&s.records, w.series_id).iter();
     of.into_iter().any(|r| r.min_t <= w.to && w.from <= r.max_t)
+}
+
+impl Plan<'_> {
+    /// What `gaps` make of the plan by a summary, one made `anew` in this call or kept: `None` to go on.
+    fn ends_at(&mut self, gaps: Gaps, anew: bool) -> Option<Made> {
+        match gaps {
+            Gaps::Explained => None,
+            Gaps::Again if !anew => Some(Made::Lacks),
+            Gaps::Stand | Gaps::Again => {
+                self.out.complete.fill(false);
+                None
+            }
+            Gaps::GivenUp => Some(Made::NoSummary),
+        }
+    }
 }
 
 impl LogReader {
@@ -97,9 +132,25 @@ impl LogReader {
         let walks = self.caches.given_up;
         #[cfg(test)]
         let walks = walks || self.caches.spans_off;
-        if walks || !self.plan_by_slots(&mut p)? {
-            p = start();
-            self.plan_by_walk(&mut p)?;
+        loop {
+            let made = if walks {
+                Made::NoSummary
+            } else {
+                self.plan_by_slots(&mut p)?
+            };
+            match made {
+                Made::Whole => break,
+                // Once at most: the next is made from a new one.
+                Made::Lacks => {
+                    self.caches.drop_slots();
+                    p = start();
+                }
+                Made::NoSummary => {
+                    p = start();
+                    self.plan_by_walk(&mut p)?;
+                    break;
+                }
+            }
         }
         self.count_vanished(before, p.from, mark.generation);
         p.out.vanished = self.caches.vanished;
@@ -154,9 +205,8 @@ impl LogReader {
         self.caches.vanished += u64::from(!gone.iter().all(released));
     }
 
-    /// Reads the segments the summary chooses and those past it, the summary first brought up to the mark; `false` if
-    /// there is none to have.
-    fn plan_by_slots(&mut self, p: &mut Plan<'_>) -> Result<bool, ReaderError> {
+    /// Reads the segments the summary chooses and those past it, the summary first brought up to the mark.
+    fn plan_by_slots(&mut self, p: &mut Plan<'_>) -> Result<Made, ReaderError> {
         let mark = p.mark;
         let mut seen = Seen::default();
         // Its floor only goes lower, by building it again (Q-13723).
@@ -165,7 +215,7 @@ impl LogReader {
             .caches
             .slots
             .take_if(|s| s.floor.is_some_and(|f| f.hides_from(above)));
-        let mut had = high.map(|s| {
+        let had = high.map(|s| {
             let present = s.spans.present();
             let had: Vec<_> = present.filter_map(|k| s.spans.name(k)).collect();
             self.caches
@@ -173,55 +223,58 @@ impl LogReader {
                 .get_or_insert_with(|| s.spans.into_names());
             had
         });
-        let mut build = self.caches.slots.is_none();
-        let mut built = false;
-        loop {
-            let step = if build {
-                built = true;
-                let step = self.build_slots(&mark, &mut seen, above);
-                match (had.take(), &step) {
-                    (Some(had), Ok(Step::Stands | Step::Again)) => self.count_left(had, &seen),
-                    (Some(_), Err(_)) => self.caches.vanished += 1,
-                    // One given up counts by itself.
-                    (Some(_), Ok(Step::GivenUp)) | (None, _) => {}
-                }
-                step
-            } else {
-                self.extend_slots(&mark, &mut seen)
-            };
-            let gaps = match step {
-                Ok(Step::Stands) => self.judge_slots(&mark, p.lost, 0, above, &seen)?,
-                Ok(Step::Again) => Gaps::Again,
-                Ok(Step::GivenUp) => Gaps::GivenUp,
-                Err(ReaderError::SegmentMissing { file_id }) => {
-                    self.unless_released(file_id, mark.generation)?;
-                    p.out.complete.fill(false);
-                    return Ok(true);
-                }
-                Err(e) => return Err(e),
-            };
-            match gaps {
-                Gaps::Explained => break,
-                Gaps::Again if !built => build = true,
-                Gaps::Stand | Gaps::Again => {
-                    p.out.complete.fill(false);
-                    break;
-                }
-                Gaps::GivenUp => return Ok(false),
+        let anew = self.caches.slots.is_none();
+        let step = if anew {
+            let step = self.build_slots(&mark, &mut seen, above);
+            match (had, &step) {
+                (Some(had), Ok(Step::Stands | Step::Again)) => self.count_left(had, &seen),
+                (Some(_), Err(_)) => self.caches.vanished += 1,
+                // One given up counts by itself.
+                (Some(_), Ok(Step::GivenUp)) | (None, _) => {}
             }
+            step
+        } else {
+            self.extend_slots(&mark, &mut seen)
+        };
+        let gaps = match step {
+            Ok(Step::Stands) => self.judge_slots(&mark, p.lost, 0, above, &seen)?,
+            Ok(Step::Again) => Gaps::Again,
+            Ok(Step::GivenUp) => Gaps::GivenUp,
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                self.unless_released(file_id, mark.generation)?;
+                p.out.complete.fill(false);
+                return Ok(Made::Whole);
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(made) = p.ends_at(gaps, anew) {
+            return Ok(made);
         }
         if self.adrift(&mark, above)? {
             p.out.complete.fill(false);
         }
-        let Some(within) = self.plan_chosen(p, &seen)? else {
-            return Ok(false);
+        let within = match self.plan_chosen(p, &seen)? {
+            Chosen::Read { left } => {
+                if left
+                    && let gaps = self.judge_slots(&mark, p.lost, 0, above, &seen)?
+                    && let Some(made) = p.ends_at(gaps, anew)
+                {
+                    return Ok(made);
+                }
+                true
+            }
+            Chosen::OverBudget => false,
+            Chosen::GivenUp => return Ok(Made::NoSummary),
         };
         let tail = self.plan_tail(std::mem::take(&mut seen.tail), within, p)?;
         let floor = self.caches.slots.as_ref().and_then(|s| s.floor);
         p.from = floor.map_or(0, |f| f.file_id);
-        self.judge_range(&tail, p)?;
+        let gaps = self.judge_range(&tail, p)?;
+        if let Some(made) = p.ends_at(gaps, anew) {
+            return Ok(made);
+        }
         let Some(spans) = self.caches.spans() else {
-            return Ok(false);
+            return Ok(Made::NoSummary);
         };
         let empty = spans.slots() == 0;
         #[cfg(test)]
@@ -242,7 +295,7 @@ impl LogReader {
             // Nothing says where to go on from by name.
             self.caches.slots = None;
         }
-        Ok(true)
+        Ok(Made::Whole)
     }
 
     /// The lowest segment up to the mark that the summary or `tail`, the ones past it, holds.
@@ -293,9 +346,8 @@ impl LogReader {
         Ok(still)
     }
 
-    /// Reads each segment the summary chooses, if it is still there. Whether the budget has room left; `None` if the
-    /// summary was given up.
-    fn plan_chosen(&mut self, p: &mut Plan<'_>, seen: &Seen) -> Result<Option<bool>, ReaderError> {
+    /// Reads each segment the summary chooses, if it is still there.
+    fn plan_chosen(&mut self, p: &mut Plan<'_>, seen: &Seen) -> Result<Chosen, ReaderError> {
         let mark = p.mark;
         let (above, upto) = (p.within.above, p.within.upto);
         let spans = self.caches.spans();
@@ -308,7 +360,7 @@ impl LogReader {
                 continue;
             }
             let Some(spans) = self.caches.spans() else {
-                return Ok(None);
+                return Ok(Chosen::GivenUp);
             };
             let Some(mut n) = spans.name(slot).filter(|_| spans.is_present(slot)) else {
                 continue;
@@ -334,7 +386,7 @@ impl LogReader {
             };
             if there {
                 if !self.plan_segment(n, p, PLANNED_AGAIN)? {
-                    return Ok(Some(false));
+                    return Ok(Chosen::OverBudget);
                 }
                 continue;
             }
@@ -350,17 +402,10 @@ impl LogReader {
                 Left::Forgotten => left = true,
                 Left::Below(next) => below = next,
                 Left::Stays => self.needs_slot(slot, n, p),
-                Left::GivenUp => return Ok(None),
+                Left::GivenUp => return Ok(Chosen::GivenUp),
             }
         }
-        if left {
-            match self.judge_slots(&mark, p.lost, 0, above, seen)? {
-                Gaps::Explained => {}
-                Gaps::Stand | Gaps::Again => p.out.complete.fill(false),
-                Gaps::GivenUp => return Ok(None),
-            }
-        }
-        Ok(Some(true))
+        Ok(Chosen::Read { left })
     }
 
     /// Reads each of the segments `names` that may hold a range, up to the budget if `within` it; the ones that are not
@@ -387,7 +432,7 @@ impl LogReader {
     /// RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole between
     /// two segments no recorded loss covers leaves every range incomplete, and so does the end of an earlier generation
     /// in no segment (Q-13639). `all`: the segments listed, or those past the summary.
-    fn judge_range(&mut self, all: &[SegmentName], p: &mut Plan<'_>) -> Result<(), ReaderError> {
+    fn judge_range(&mut self, all: &[SegmentName], p: &Plan<'_>) -> Result<Gaps, ReaderError> {
         let above = p.within.above;
         let held = Held {
             spans: self.caches.spans().filter(|_| !p.walked),
@@ -399,15 +444,19 @@ impl LogReader {
             hole => hole.map(|h| h.is_some()),
         };
         match missed {
-            Ok(false) => {}
-            Ok(true) => p.out.complete.fill(false),
+            Ok(false) => Ok(Gaps::Explained),
+            Ok(true) => Ok(Gaps::Stand),
             Err(ReaderError::SegmentMissing { file_id }) => {
+                let there = |g| matches!(self.stands(file_id, g), Ok(true));
+                let lacks = !p.walked && !self.holds_slot(file_id, all);
+                if lacks && (0..=p.mark.generation).any(there) {
+                    return Ok(Gaps::Again);
+                }
                 self.unless_released(file_id, p.mark.generation)?;
-                p.out.complete.fill(false);
+                Ok(Gaps::Stand)
             }
-            Err(e) => return Err(e),
+            Err(e) => Err(e),
         }
-        Ok(())
     }
 
     /// Lists the segments and walks every index: the plan without a summary, and the oracle of the one with it.
@@ -451,7 +500,9 @@ impl LogReader {
         {
             p.out.listed = ids(&all);
         }
-        self.judge_range(&all, p)?;
+        if !matches!(self.judge_range(&all, p)?, Gaps::Explained) {
+            p.out.complete.fill(false);
+        }
         let first = all.first().copied();
         self.learn_released(first, mark.generation)?;
         let held = |_: &LogReader, id| listed.contains(&id);

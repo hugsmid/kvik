@@ -409,3 +409,15 @@ fn a_segment_back_and_released_since_the_summary_was_built_is_told_released() {
     ];
     history(removed);
 }
+
+/// Q-13864: the lost one is forgotten once chosen, and only then is the gap judged in which the other is back.
+#[test]
+fn a_segment_back_beside_one_found_lost_while_the_segments_are_read_is_read_in_the_same_lookup() {
+    let above = Some(63_622);
+    history(vec![
+        (Op::Remove(1), one(None)),
+        (Op::Write(1, 50, 0), None),
+        (Op::Lose(1), None),
+        (Op::Return(0), Some(Ask { above, ..ALL })),
+    ]);
+}

@@ -20559,9 +20559,11 @@ takes the segment by name where the listing misses it, so each return costs one 
 (`a_segment_that_is_back_in_any_state_has_the_summary_built_again_once`). So
 one of 4,096 is found within 32 lookups; to try them all at each took 13 ms a lookup, 128 take 0.1 ms. A reader that has
 forgotten none pays nothing, and none below a summary's floor (Q-13723) is tried: a summary that goes lower is built from
-a listing. One may also come back and be released between two lookups. So a reader that has passed over a segment no record
-accounts for reads the manifest at each lookup, one check of its end, to tell what was released as a new reader does; one that
-lacks none, or only what recorded losses hold, does not (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
+a listing. Whichever step of a lookup finds a segment there that the summary lacks, the summary is dropped and the lookup
+starts over from a new one, once. One may also come back and be released between two lookups.
+So a reader that has passed over a segment no record accounts for reads the manifest at each lookup, one check of its end, to
+tell what was released as a new reader does; one that lacks none, or only what recorded losses hold, does not
+(`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
@@ -20569,7 +20571,10 @@ lacks none, or only what recorded losses hold, does not (`a_vanished_segment_tha
 `a_segment_above_a_restored_mark_is_read_once_it_is_back`,
 `the_last_segment_that_is_back_under_a_mark_of_no_segment_is_read`,
 `a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low`,
-`a_segment_back_and_released_since_the_summary_was_built_is_told_released`, `a_lookup_through_the_spans_equals_the_walk`,
+`a_segment_back_and_released_since_the_summary_was_built_is_told_released`,
+`a_segment_back_beside_one_found_lost_while_the_segments_are_read_is_read_in_the_same_lookup`,
+`the_last_segment_before_a_restore_that_is_back_is_read_by_a_summary_that_never_held_it`,
+`a_segment_gone_before_the_summary_took_it_is_read_once_it_is_back`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
 generation, was never held by one. With no gap to say so, that reader answers `complete` without the segment's facts until

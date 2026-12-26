@@ -609,3 +609,48 @@ fn a_segment_back_above_an_older_mark_has_no_summary_built_again() {
     assert!(dropped <= 2 && listings <= 2, "{dropped}, {listings}");
     assert!(r.caches.away.contains(&(above.generation, above.file_id)));
 }
+
+/// Q-13864: the summary was built while the last segment of the older generation was away.
+#[test]
+fn the_last_segment_before_a_restore_that_is_back_is_read_by_a_summary_that_never_held_it() {
+    let mut w = Timed::new();
+    w.seal(4);
+    let (mut w, aside) = restore(w, 1);
+    w.advance(1);
+    let last = *w.sealed().last().unwrap();
+    let bytes = w.fs.read(&w.path(last)).unwrap();
+    let wanted = [all_of(1)];
+    remove(&w, &[last]);
+    let (mut r, _) = watched(&mut w, aside.clone());
+    assert!(!whole(&look(&mut r, &wanted)));
+    put_back(&w, last, &bytes);
+    let got = look(&mut r, &wanted);
+    let (mut new, _) = watched(&mut w, aside);
+    let fresh = look(&mut new, &wanted);
+    assert!(whole(&fresh) && whole(&got));
+    assert_eq!(got.facts, fresh.facts);
+}
+
+/// Q-13864: a fact was taken from it while it was the mark's, and it went before the summary took it.
+#[test]
+fn a_segment_gone_before_the_summary_took_it_is_read_once_it_is_back() {
+    for sealed in [4, 6] {
+        let mut w = Timed::new();
+        w.seal(3);
+        let mut r = w.reader();
+        let wanted = [all_of(1)];
+        w.advance(100);
+        let open = w.mark().file_id;
+        look(&mut r, &wanted);
+        w.seal(sealed);
+        w.advance(1);
+        let n = *w.sealed().iter().find(|n| n.file_id == open).unwrap();
+        let bytes = w.fs.read(&w.path(n)).unwrap();
+        remove(&w, &[n]);
+        assert!(!whole(&look(&mut r, &wanted)));
+        put_back(&w, n, &bytes);
+        let got = look(&mut r, &wanted);
+        assert!(whole(&got), "{sealed}");
+        assert_eq!(got.facts, look(&mut w.reader(), &wanted).facts);
+    }
+}
