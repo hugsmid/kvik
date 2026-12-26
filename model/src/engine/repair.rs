@@ -290,8 +290,9 @@ impl Model {
 
     /// Closes as restored in full every recorded, open `data_lost` whose
     /// range the file `f` now holds again (§8 Self-repair stage 1); a loss of
-    /// files, once every one of them is listed again (Q-12876) and only if it
-    /// has no log-scoped part (Q-12879). Returns how many were closed.
+    /// files, once every one of them is listed again (Q-12876) with no finding
+    /// open (Q-13684) and only if it has no log-scoped part (Q-12879). Returns
+    /// how many were closed.
     pub(super) fn close_restored(&mut self, f: FileId) -> usize {
         let of = |f: &FileId| self.disk.files[f].entries().map(|e| e.position);
         let lost = self.disk.lost_files();
@@ -310,6 +311,9 @@ impl Model {
                 let (from, to) = (l.first?, l.last?);
                 let ids: Vec<Position> = l.identities().collect();
                 let files = self.disk.files_of_loss(&ids);
+                if !files.is_disjoint(&self.disk.quarantined) {
+                    return None;
+                }
                 let held: BTreeSet<Position> = if files.is_empty() {
                     of(&f).collect()
                 } else if files.contains(&f) && !ids.iter().any(|id| log.contains_key(id)) {

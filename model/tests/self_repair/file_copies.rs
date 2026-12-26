@@ -139,6 +139,26 @@ fn a_loss_of_two_files_stays_open_until_both_are_back() {
     assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
 }
 
+/// Q-13684: the loss is not restored while a file of it that was back is damaged again.
+#[test]
+fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {
+    let (m, [f, g], p) = two_lost();
+    for (first, second) in [(f, g), (g, f)] {
+        let mut m = m.clone();
+        assert!(m.restore_file(first));
+        m.corrupt_hot(first);
+        assert_eq!(m.scrub(), [first]);
+        assert!(m.restore_file(second));
+        assert!(m.disk.lost_files().is_empty());
+        assert!(!only_loss(&m).acknowledged);
+        m.restart();
+        assert!(!only_loss(&m).acknowledged);
+        assert!(m.restore_file(first));
+        assert_eq!(state(&m), Some(LossState::Closed(Outcome::Restored(6))));
+        assert!(held(&m, &p));
+    }
+}
+
 /// A later record of the loss voids its earlier closing (`format.md` A.14), so the next one counts every file.
 #[test]
 fn a_second_file_lost_after_the_first_is_back_closes_the_loss_with_both_counts() {

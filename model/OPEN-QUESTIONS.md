@@ -20111,6 +20111,9 @@ none does, it counts once a later record shows the swap: the clearing of a findi
 with no retirement of the file between, or in a rebuild a closing record of outcome 1 over the loss. A loss is offered
 for closing as restored only when each of its files has a quarantine record that says its hot copy was damaged, and
 every such finding is cleared.
+**Amended.** The model closed a loss of two files at the swap of the second while the first, back before it, was damaged
+again and not yet swapped; it now asks for no open finding too, as the store does. Pinned on both as
+`a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again`.
 Tests: `files/tests/relist.rs` `a_clearing_after_a_retirement_proves_no_publish_from_before_it`,
 `a_rebuilt_manifest_with_any_record_damaged_again_never_lists_a_lost_file_live`,
 `a_loss_with_no_finding_of_its_files_hot_copy_is_never_offered_as_restored`; kvik

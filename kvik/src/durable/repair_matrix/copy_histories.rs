@@ -317,6 +317,56 @@ fn the_durable_store_equals_the_model_over_generated_faults_with_a_bucket() {
     runner.run(&ops, case).unwrap();
 }
 
+/// Q-13684, as generated: the file damaged again is then recorded lost.
+#[test]
+fn a_file_back_and_damaged_again_before_its_sibling_is_back_is_lost_again_under_the_open_loss() {
+    let ops = [
+        Op::GiveUp(LOWER, false),
+        Op::GiveUp(UPPER, true),
+        Op::SwapHeldOpen,
+        Op::CopyStep,
+        Op::GiveUp(LOWER, false),
+    ];
+    run(&ops, &mut Cover::default());
+}
+
+/// Q-13684: the loss is closed at the swap of the file damaged again, not at that of the last one lost.
+#[test]
+fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {
+    let mut cover = Cover::default();
+    let mut w = World::new(Base::Copied);
+    for op in [
+        Op::GiveUp(LOWER, false),
+        Op::GiveUp(UPPER, true),
+        Op::SwapHeldOpen,
+        Op::CopyStep,
+    ] {
+        w.step(op, &mut cover);
+    }
+    w.damage_found(LOWER);
+    w.p.away(true);
+    w.copy_steps(&mut cover);
+    assert!(w.p.live(LOWER) && w.p.live(UPPER));
+    assert!(w.p.damaged.contains(&LOWER));
+    let waits = |w: &World| {
+        matches!(
+            w.p.state(),
+            LossState::AwaitingResend { .. } | LossState::AwaitingOperator
+        )
+    };
+    assert!(waits(&w), "{:?}", w.p.state());
+    let repair = w.p.config.repair;
+    w.p.restart_after(repair, |_| ());
+    assert!(waits(&w), "{:?}", w.p.state());
+    w.step(Op::Away(false), &mut cover);
+    w.p.advance(TICK);
+    w.step(Op::CopySteps, &mut cover);
+    let restored = LossState::Closed(Closed::Restored { positions: 6 });
+    assert_eq!(w.p.state(), restored);
+    w.p.restart_after(repair, |_| ());
+    assert_eq!(w.p.state(), restored);
+}
+
 #[test]
 fn generated_faults_with_a_bucket_reach_copying_restored_and_an_object_judged_lost() {
     let mut runner = TestRunner::deterministic();
