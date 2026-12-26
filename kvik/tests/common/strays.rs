@@ -16,7 +16,7 @@ use super::settle::settle_retrying;
 const HOLD: Duration = Duration::from_secs(3_600);
 const SEAL: Duration = Duration::from_millis(20);
 /// Most release turns before a segment counts as never released: under load a turn may end before the job acted.
-const TURNS: u32 = 200;
+pub const TURNS: u32 = 200;
 
 pub struct Rig {
     pub w: World,

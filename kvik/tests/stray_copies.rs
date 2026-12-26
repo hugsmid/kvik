@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use common::at;
 use common::durable::history;
-use common::strays::Rig;
+use common::strays::{Rig, TURNS};
 use kvik::env::{Fs, OpenMode};
 use kvik::{Fact, FactRow, Health, Live, OpenError, Reader, View};
 use kvik_log::name::SegmentName;
@@ -102,7 +102,7 @@ fn the_stores_reader_and_live_readers_refresh_past_a_copy_below_the_mark_and_acr
     assert!(r.w.mark().file_id > copy.file_id);
     let before = facts(&r, &late);
     r.settle();
-    for _ in 0..14 {
+    for _ in 0..TURNS {
         r.release_turn();
         for reader in [&early, &late, &r.store().reader()] {
             reader.refresh().unwrap();

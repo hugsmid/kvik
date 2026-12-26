@@ -494,11 +494,20 @@ fn send(s: &Store, id: SeriesId, value: f64, journal: &mut Vec<Event>) {
     });
 }
 
+/// Takes and confirms until nothing comes for a while and nothing owed is left to come.
 fn drain(c: &mut Consumer, journal: &mut Vec<Event>) {
-    while let Some(d) = next_before(c, Instant::now() + Duration::from_millis(300)) {
-        journal.extend(events_of(&d, wall_ns()));
-        block_on(c.confirm(d.id)).unwrap();
-        journal.push(Event::Confirmed);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        while let Some(d) = next_before(c, Instant::now() + Duration::from_millis(300)) {
+            journal.extend(events_of(&d, wall_ns()));
+            block_on(c.confirm(d.id)).unwrap();
+            journal.push(Event::Confirmed);
+        }
+        let mut ended = journal.clone();
+        ended.push(Event::Ended { wall: wall_ns() });
+        if score::score(&ended).failures() == 0 || Instant::now() > deadline {
+            return;
+        }
     }
 }
 

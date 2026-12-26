@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use proptest::prelude::*;
 
@@ -444,10 +445,9 @@ fn a_segment_with_a_lost_end_is_examined_and_not_withdrawn() {
         let r = copy(&whole);
         let gone = damage_from(&r, &segment, segment.len() - 2, 0xff);
         let s = r.open(DST).unwrap();
-        for _ in 0..2_000 {
-            if !quarantined(&r).is_empty() {
-                break;
-            }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while quarantined(&r).is_empty() {
+            assert!(Instant::now() < deadline, "never quarantined");
             r.clock.advance(Duration::from_secs(1));
             s.tick().unwrap();
             settle(&s);

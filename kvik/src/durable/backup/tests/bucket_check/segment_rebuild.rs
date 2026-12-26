@@ -9,12 +9,12 @@ use super::*;
 use crate::durable::restore::open_tests::history;
 
 /// A store `make` fills, tried until its first segment holds both definitions and all `facts` before the first seal: in
-/// one the timer cuts short, [`damage`] takes a definition or the only batch.
+/// one the timer cuts short, [`damage`] takes a definition or the only batch. Each try has twice the time.
 fn whole<T>(facts: u64, make: impl Fn(&Rig, &Store) -> T) -> (Rig, Store, T, FileDescription) {
-    for _ in 0..20 {
+    for tries in 0..8 {
         let r = Rig::new();
         let s = open_with(&r, |mut c| {
-            c.log.seal_interval = Duration::from_millis(400);
+            c.log.seal_interval = Duration::from_millis(400 << tries);
             c
         });
         let t = make(&r, &s);

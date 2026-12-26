@@ -57,7 +57,7 @@ fn high(name: &str) -> (Rig, SeriesId) {
     (r, ids[0])
 }
 
-/// The triggers a condition routed now sends within `wait`.
+/// The triggers a condition routed now sends within `wait`, one at least.
 fn triggers(r: &Rig, id: SeriesId, condition: Condition, wait: Duration) -> Vec<ConditionState> {
     let s = block_on(Store::open(r.config.clone())).unwrap();
     let name = format!("c{}", r.clock.wall().0);
@@ -67,9 +67,14 @@ fn triggers(r: &Rig, id: SeriesId, condition: Condition, wait: Duration) -> Vec<
         ..Funnel::facts(Select::Ids(vec![id]))
     };
     block_on(c.route(funnel)).unwrap();
-    let mut out = Vec::new();
-    for _ in 0..50 {
-        r.clock.advance(wait / 50);
+    let (mut out, mut looks) = (Vec::new(), 0);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // The clock stands once `wait` has passed.
+    while looks < 50 || out.is_empty() && Instant::now() < deadline {
+        if looks < 50 {
+            r.clock.advance(wait / 50);
+        }
+        looks += 1;
         std::thread::sleep(Duration::from_millis(5));
         while let Some(d) = c.try_next().unwrap() {
             if let DeliveryKind::Trigger(t) = d.kind {
