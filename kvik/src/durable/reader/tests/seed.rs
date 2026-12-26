@@ -16,7 +16,7 @@ fn store(dir: &Path) -> (Env, MemFs) {
     let config = StoreConfig::new(dir, "Etc/UTC")
         .create_if_missing(true)
         .env(env.clone());
-    let s = crate::durable::tests::block_on(Store::open(config)).unwrap();
+    let s = crate::durable::tests::block_on(Store::open(config.clone())).unwrap();
     for (i, name) in ["a/b/v", "a/b/w", "a/c/v"].into_iter().enumerate() {
         let spec = SeriesSpec::new(
             name,
@@ -34,6 +34,17 @@ fn store(dir: &Path) -> (Env, MemFs) {
         crate::durable::tests::block_on(s.emit(&rs)).unwrap();
     }
     crate::durable::tests::block_on(s.shutdown()).unwrap();
+    // A stop before the start's work has ended writes no series directory: another run does.
+    let named =
+        |p: PathBuf| p.starts_with(dir.join(DERIVED_DIR)) && p.to_string_lossy().contains("series");
+    let mut runs = 0;
+    while !fs.paths().into_iter().any(named) {
+        runs += 1;
+        assert!(runs < 100, "no series directory");
+        let s = crate::durable::tests::block_on(Store::open(config.clone())).unwrap();
+        std::thread::sleep(Duration::from_millis(5 * runs));
+        crate::durable::tests::block_on(s.shutdown()).unwrap();
+    }
     (env, fs)
 }
 
