@@ -502,6 +502,54 @@ mod tests {
         fs.set_sync_hook(None);
     }
 
+    /// Blocks the thread that wakes it until the test lets it go on.
+    struct Held(Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>);
+
+    impl std::task::Wake for Held {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().send(()).unwrap();
+            let _ = self.1.lock().unwrap().recv();
+        }
+    }
+
+    /// Staleness is measured from the acknowledgement ([`crate::durable::clock`]): a caller that has it and moves its
+    /// clock on must not have the refresh fall after the move.
+    #[test]
+    fn a_call_is_acknowledged_only_once_its_refresh_is_noted() {
+        let fs = MemFs::new();
+        let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+        let mut env = Env::test(clock.clone());
+        env.fs = Arc::new(fs.clone());
+        let config = StoreConfig::new("durable-unit/refresh", "Europe/London")
+            .create_if_missing(true)
+            .env(env);
+        let w = Writer::open(&config).unwrap();
+        let kind = Kind::Gauge {
+            value: ValueType::F64,
+        };
+        let id = w.define(&SeriesSpec::new("a/b/c", kind, "W")).unwrap();
+        // The log's thread resolves the call, as its sync ends after the emit returned.
+        let (sync, synced) = mpsc::channel::<()>();
+        let synced = Mutex::new(synced);
+        fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
+            let _ = synced.lock().unwrap().recv();
+        })));
+        let ((entered, noting), (go_on, held)) = (mpsc::channel(), mpsc::channel());
+        let held = Arc::new(Held(Mutex::new(entered), Mutex::new(held)));
+        w.clocks.on_refresh(Waker::from(held));
+        let reading = [Reading::new(id, clock.wall(), Value::F64(1.0))];
+        let Ok(Emitted::Queued(mut q)) = w.emit(&reading, Intent::Normal, false) else {
+            panic!("acknowledged before its sync");
+        };
+        drop(sync);
+        noting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let early = q.poll(&mut cx).is_ready();
+        drop(go_on);
+        assert!(!early, "acknowledged while its refresh was being noted");
+        wait(q).unwrap();
+    }
+
     /// The calls in flight are a memory bound: a call taken in as acknowledged is no longer tracked.
     #[test]
     fn acknowledged_calls_are_no_longer_tracked_once_a_later_call_settles() {
