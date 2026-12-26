@@ -42,6 +42,11 @@ fn week_base_with(name: &str, last: &str) -> Rig {
     let before = r.listed(&w.store_id);
     r.seal(&w, series, 6);
     r.until("listed", || r.listed(&w.store_id) > before);
+    // The definition can have sealed a segment of its own, which counts as the fact's (Q-13883).
+    let fact = w.log().as_ref().unwrap().stats().durable;
+    r.until("its fact listed", || {
+        r.listed_end(&w.store_id).get(&fact.generation) >= Some(&fact.sequence)
+    });
     w.shutdown().unwrap();
     r
 }

@@ -18274,3 +18274,14 @@ wake, 10 of 10 runs fail.
 **Decision.** The comparison takes what the event gives: the call's number, the facts and those picked, whether it is
 durable, its floor and the result its writer was given. With the same delays 10 of 10 runs pass.
 **Settle by.** Settled.
+
+## Q-13883 — The week fixture took the seal of a definition's segment for its fact's
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_kill_at_any_file_operation_of_a_split_week_merge_leaves_a_store_that_splits_the_week_after_restart`
+defines a series and then seals a segment with one fact of it. On a loaded machine the 200 ms seal interval passes
+between the two: the definition's segment is sealed and listed, the fixture goes on, and the store is closed with the fact
+in the open segment. After a kill past the last publish the hand-driven job plans before the restarted store lists that
+segment. That job's lister is its own, so it is not told, waits for nothing, and the week is never split. 7 of 100 runs
+beside four busy loops; with the interval forced to pass there, 9 of 16.
+**Decision.** The fixture waits until the fact's own position is listed. With the same delay 16 of 16 runs pass.
+**Settle by.** Settled.
