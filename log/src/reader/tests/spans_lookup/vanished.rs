@@ -642,6 +642,73 @@ fn a_lost_segment_back_and_released_since_it_was_forgotten_is_told_released() {
     }
 }
 
+/// A log of six sealed segments, the fourth recorded lost and forgotten by the reader, its ranges, and its bytes.
+fn forgot_the_fourth() -> (Timed, Vec<SegmentName>, LogReader, Vec<Wanted>, Vec<u8>) {
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let mut r = w.reader();
+    look(&mut r, &[all_of(9)]);
+    let (first, last) = w.sequences(all[3]);
+    let needs = times_of(&w, all[3]);
+    let bytes = w.fs.read(&w.path(all[3])).unwrap();
+    record_lost(&w.fs, all[3].file_id, first, last);
+    remove(&w, &all[3..=3]);
+    let got = look(&mut r, &needs);
+    assert!(whole(&got) && got.released.is_none());
+    (w, all, r, needs, bytes)
+}
+
+/// Puts the fourth back and releases the segments `gone`, it the last of them.
+fn back_and_released(w: &Timed, all: &[SegmentName], gone: std::ops::Range<usize>, bytes: &[u8]) {
+    put_back(w, all[3], bytes);
+    let last = |&n: &SegmentName| (n, w.sequences(n).1);
+    let lasts: Vec<_> = all[gone.clone()].iter().map(last).collect();
+    record_released_through(&w.fs, &lasts);
+    remove(w, &all[gone]);
+}
+
+/// Q-13864: an open that fails for another reason does not say that the lowest segment is there.
+#[test]
+fn a_forgotten_segment_is_told_released_while_the_lowest_one_does_not_open() {
+    let (w, all, mut r, needs, bytes) = forgot_the_fourth();
+    back_and_released(&w, &all, 0..4, &bytes);
+    w.fs.fail_opens(Some(&all[0].to_string()));
+    assert!(look(&mut r, &needs).released.is_some());
+}
+
+/// Q-13864: a release passes over a sealed segment of no bytes and takes those above it.
+#[test]
+fn a_forgotten_segment_is_told_released_above_a_lowest_one_without_a_header() {
+    for len in [0, HEADER_LEN - 1] {
+        let (w, all, mut r, needs, bytes) = forgot_the_fourth();
+        let lowest = w.fs.read(&w.path(all[0])).unwrap();
+        remove(&w, &all[..1]);
+        put_back(&w, all[0], &lowest[..len]);
+        back_and_released(&w, &all, 1..4, &bytes);
+        assert!(look(&mut r, &needs).released.is_some(), "{len}");
+    }
+}
+
+/// Q-13864: by a summary that forgot the segment, one built after the release, and the walk.
+#[test]
+fn no_lookup_that_cannot_read_what_was_released_is_complete() {
+    let (mut w, all, r, needs, bytes) = forgot_the_fourth();
+    let mut walks = w.reader();
+    walks.caches.spans_off();
+    let mut readers = [r, w.reader(), walks];
+    back_and_released(&w, &all, 0..4, &bytes);
+    w.fs.fail_opens(Some("MANIFEST"));
+    for (k, r) in readers.iter_mut().enumerate() {
+        let got = r.lookup(&needs, &NONE);
+        assert!(matches!(got, Err(ReaderError::Io { .. })), "{k}: {got:?}");
+    }
+    w.fs.fail_opens(None);
+    for r in &mut readers {
+        assert!(look(r, &needs).released.is_some());
+    }
+}
+
 /// Q-13864: the summary was built while the last segment of the older generation was away.
 #[test]
 fn the_last_segment_before_a_restore_that_is_back_is_read_by_a_summary_that_never_held_it() {

@@ -286,7 +286,7 @@ impl LogReader {
                 .map(|n| n.file_id)
                 .collect();
         }
-        self.learn_released_since(&mark, &seen);
+        self.learn_released_since(&mark)?;
         let first = self.lowest(&mark, &tail);
         p.out.released = self.released_of(first, above, &|r, id| r.holds_slot(id, &tail));
         self.caches.listed = Some(tail.iter().map(|n| n.file_id).collect());

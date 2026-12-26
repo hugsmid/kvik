@@ -146,8 +146,11 @@ impl LogReader {
             }
             let from_1 = lows.first().is_some_and(|(_, base)| *base == 1);
             if mark.generation > 0 || (floor.is_none() && !from_1) {
-                // It names what was released.
-                let _ = self.take_manifest();
+                // It names what was released, which a summary that stands is not asked again.
+                if let Err(e) = self.take_manifest() {
+                    self.caches.slots = None;
+                    return Err(e);
+                }
             }
             // What lies below the floor is not asked for.
             let begun = |generation| floor.is_some_and(|f| generation <= f.last.generation);

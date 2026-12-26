@@ -5,6 +5,7 @@ use std::ops::Bound;
 use super::plan::{Plan, meets};
 use super::slots::{Seen, TRIED};
 use super::*;
+use crate::header::FileHeader;
 use crate::mark::MarkSlot;
 use crate::reader::continuity::{Judged, passed_over};
 use crate::reader::spans::{Hole, SealedSpans};
@@ -437,29 +438,27 @@ impl LogReader {
             Some(n) => generation == 0 && self.base_by_name(n)? == Some(1),
             None => false,
         };
-        if !whole {
-            let _ = self.take_manifest();
-        }
-        Ok(())
+        if whole { Ok(()) } else { self.take_manifest() }
     }
 
     /// [`LogReader::learn_released`] for a summary. It has met the releases of the segments it held; one it lacks may have
     /// come back and been released since, with nothing in this call to ask for it (Q-13864). So the manifest is taken
     /// where that may be, and otherwise not.
-    pub(super) fn learn_released_since(&mut self, mark: &MarkSlot, seen: &Seen) {
+    pub(super) fn learn_released_since(&mut self, mark: &MarkSlot) -> Result<(), ReaderError> {
         let slots = self.caches.slots.as_ref();
-        let passed = self.away_may_be_released(seen)
+        let passed = self.away_may_be_released()
             || slots.is_some_and(|s| !s.unexplained.is_empty())
             // Nothing says where the older generations ended.
             || (mark.generation > 0 && self.cfg.set_aside.ends().is_empty());
         if passed {
-            let _ = self.follow_manifest(self.local().is_some() && self.cfg.published.is_some());
+            self.follow_manifest(self.local().is_some() && self.cfg.published.is_some())?;
         }
+        Ok(())
     }
 
     /// Whether a forgotten segment may have been released since. A release takes the lowest segments of a generation, so
     /// not while one below it is there.
-    fn away_may_be_released(&self, seen: &Seen) -> bool {
+    fn away_may_be_released(&self) -> bool {
         let Some(slots) = &self.caches.slots else {
             return false;
         };
@@ -469,14 +468,22 @@ impl LogReader {
         let mut next = away.range(floor.unwrap_or_default()..).next();
         while let Some(&(generation, id)) = next {
             let low = spans.first_of(generation);
-            let below = low.filter(|&k| spans.name(k).is_some_and(|n| n.file_id < id));
-            if below.is_none_or(|k| !self.slot_there(k, seen)) {
+            let below = low.and_then(|k| spans.name(k)).filter(|n| n.file_id < id);
+            if below.is_none_or(|n| !self.header_reads(n)) {
                 return true;
             }
             let after = Bound::Excluded((generation, u64::MAX));
             next = away.range((after, Bound::Unbounded)).next();
         }
         false
+    }
+
+    /// Whether the sealed segment `n` opens and its header reads: a release passes over an empty file.
+    fn header_reads(&self, n: SegmentName) -> bool {
+        let mut head = [0u8; HEADER_LEN];
+        let file = self.open_sealed(n).ok().flatten();
+        let got = file.and_then(|f| read_at_full(&*f, &mut head, 0).ok());
+        got == Some(HEADER_LEN) && FileHeader::decode(&head).is_some()
     }
 
     /// The epoch of the record that the manifest, as held, gives for released positions above `above`, unless the

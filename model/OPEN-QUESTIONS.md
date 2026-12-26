@@ -20568,8 +20568,13 @@ starts over from a new one, once. One may also come back and be released between
 segment of a generation, so while the lowest one held below those forgotten is there, one open a lookup, none was; once it
 is gone, or where a forgotten one lies below it, recorded lost or not, the reader reads the manifest at each lookup, one
 check of its end, to tell what was released as a new reader does. That check may prove unnecessary: a release removes a
-segment only once every live lease names its record or a later one, so a reader with a live lease holds the record by then
-(`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
+segment only once every live lease names its record or a later one, so a reader with a live lease holds the record by then.
+The lowest one is there only if it opens and its header reads: a release passes over an empty file and takes those above it.
+A lookup that needs the manifest to tell what was released, and cannot read it, fails and keeps no summary half built
+(`a_forgotten_segment_is_told_released_while_the_lowest_one_does_not_open`,
+`a_forgotten_segment_is_told_released_above_a_lowest_one_without_a_header`,
+`no_lookup_that_cannot_read_what_was_released_is_complete`,
+`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
