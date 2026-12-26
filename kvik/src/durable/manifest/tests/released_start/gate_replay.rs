@@ -8,6 +8,7 @@ use crate::durable::pause::{Hold, Point};
 use crate::gate::{Gate, GateState, Input, Level, Transition};
 use crate::series::ValueType;
 use crate::store::{Consumer, Store};
+use kvik_log::directory::cadence::SERIES_INTERVAL;
 use kvik_log::entries::{Entry, Label, LabelOp};
 
 mod lost;
@@ -128,7 +129,13 @@ impl Bench {
             self.note_after(SEAL.as_secs() + 1);
             until("a segment sealed", || {
                 self.r.clock.advance(Duration::from_millis(100));
-                sealed(&self.w) > before && seed_through(&self.r) >= Some(last)
+                sealed(&self.w) > before
+            });
+            // The directory of the seal before may have been written this late.
+            self.r.clock.advance(SERIES_INTERVAL);
+            until("a directory over it", || {
+                self.r.clock.advance(Duration::from_millis(100));
+                seed_through(&self.r) >= Some(last)
             });
         }
     }
