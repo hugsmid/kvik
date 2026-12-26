@@ -1,6 +1,8 @@
 //! What a running reader answers once its latest state is broken and the series' definitions are only in the compacted
 //! files (Q-1006, Q-13289).
 
+use super::super::replay::await_series_directory;
+use super::super::rounds::drop_series_dirs;
 use super::windows::{open, reader, width};
 use super::*;
 use crate::durable::read::latest;
@@ -202,7 +204,7 @@ fn a_reader_whose_fact_index_is_behind_a_release_reads_on() {
 }
 
 /// Nothing is released: the whole log is kept, with one damaged batch that the compacted copy serves (Q-13598). The
-/// newest fact of the first series lies in a compacted file, that of the others in the open segment alone.
+/// newest fact of the first series lies in a compacted file, that of the others in the log alone.
 #[test]
 fn a_broken_state_refuses_a_fact_count_and_a_live_value_a_damaged_compacted_file_may_hold() {
     let (r, w, id) = sealed_store("broken-kept-damaged", 0);
@@ -218,6 +220,9 @@ fn a_broken_state_refuses_a_fact_count_and_a_live_value_a_damaged_compacted_file
     };
     let in_log = w.define(&SeriesSpec::new("a/b/log", kind, "W")).unwrap();
     emit_as(&w, in_log, 5, Quality::Good, Intent::Normal);
+    // A reader that continues a directory from above the damage has a whole state; one from below it passes over it.
+    let durable = w.log().as_ref().unwrap().stats().durable;
+    await_series_directory(&r, &w, durable);
     let (own, whole) = (reader(&r), reader(&r));
     let ids = [filed, id, in_log];
     let before = ids.map(|id| known(&whole, id).unwrap());
@@ -263,8 +268,17 @@ fn a_broken_state_refuses_a_fact_count_and_a_live_value_a_damaged_compacted_file
     );
     let reopened = reader(&r);
     assert_eq!(open.map(|id| known(&reopened, id).unwrap()), before[1..]);
+    assert!(reopened.seeded());
     assert!(corrupt(live_windows::live(&reopened, filed).map(drop)));
     w.shutdown().unwrap();
+    // Q-13608: with no directory the damaged batch is passed over, and its facts may lie in the file as late as the
+    // file reaches: later than the one fact of the third series, not than the newest of the second.
+    drop_series_dirs(&r);
+    let unseeded = reader(&r);
+    let live = |id| live_windows::live(&unseeded, id);
+    assert!(matches!(live(id), Ok(Live::Value(v)) if Some(v.fact.t.0) == before[1].0));
+    assert!(!unseeded.seeded());
+    assert!(corrupt(live(in_log).map(drop)) && corrupt(live(filed).map(drop)));
 }
 
 #[test]

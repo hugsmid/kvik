@@ -723,7 +723,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   compacted files and searches there for live values too (Q-13289, Q-13598). While one compacted file is damaged such a
   state refuses the fact count of every series, and `live` of each whose newest fact in the log is no later than all
   the file may hold, naming the file, whether or not a prefix is released, until the file is recorded lost or the
-  reader is opened again; a whole state still answers both.
+  reader is opened again. A whole state still answers both, but for `live` of a series whose newest fact may lie in the
+  file: a reader that passed over damage in the log, with no series directory to continue from above it, refuses it as
+  above (Q-13608).
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
   `OpenError::Config`), a stream's rows not yet taken by the caller included: a read that needs more works in more
   passes over narrower event-time ranges, down to one key's positions, with equal results at any cap (Q-1063,
