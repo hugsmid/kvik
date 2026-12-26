@@ -229,8 +229,21 @@ pub(super) struct Seen {
     fleeting: Mutex<Option<(String, bool)>>,
     /// The mark as every reader finds it.
     mark: Mutex<Option<Vec<u8>>>,
+    at_open: AtOpen,
     /// Once asked for: the file, the offset and the length of each read.
     reads: Mutex<Option<Vec<(String, u64, usize)>>>,
+}
+
+/// Run with the name of each file about to be opened.
+#[derive(Default)]
+struct AtOpen(Mutex<Option<Hook>>);
+
+type Hook = Box<dyn FnMut(&str) + Send>;
+
+impl std::fmt::Debug for AtOpen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AtOpen")
+    }
 }
 
 impl Seen {
@@ -310,6 +323,9 @@ impl Fs for Watching {
             && std::mem::replace(opened, true)
         {
             return Err(io::ErrorKind::NotFound.into());
+        }
+        if let Some(f) = &mut *self.seen.at_open.0.lock().unwrap() {
+            f(&name);
         }
         let mark = self.seen.mark.lock().unwrap().clone();
         Ok(Box::new(Watched {

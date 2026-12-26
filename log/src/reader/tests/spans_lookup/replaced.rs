@@ -239,3 +239,36 @@ fn every_lookup_planned_before_a_segment_lost_its_tail_judges_its_new_end() {
         assert!(after.facts == new.facts, "{what}");
     }
 }
+
+/// Each time without its last batch, and with damage in it that no index tells of.
+#[test]
+fn a_segment_replaced_at_every_open_is_planned_again_a_bounded_number_of_times() {
+    let mut w = Timed::new();
+    w.seal_in(4, 1);
+    let n = w.sealed()[1];
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    r.caches.lists_off();
+    let needs = [all_of(0)];
+    let before = look(&mut r, &needs);
+    assert!(whole(&before));
+    let (fs, path, name) = (w.fs.clone(), w.path(n), n.to_string());
+    let mut left = 16;
+    *seen.at_open.0.lock().unwrap() = Some(Box::new(move |opened| {
+        if opened == name && left > 0 {
+            left -= 1;
+            drop_last_of(&fs, &path, n);
+            let id = SegmentIdentity {
+                store_id: [1; 16],
+                file_id: n.file_id,
+                generation: n.generation,
+            };
+            let bytes = fs.read(&path).unwrap();
+            let second = plan(&bytes, &id, &HashMap::new()).unwrap().batches[1];
+            fs.poke(&path, second.offset as usize, &[0; 64]);
+        }
+    }));
+    let got = look(&mut r, &needs);
+    *seen.at_open.0.lock().unwrap() = None;
+    assert!(!whole(&got));
+    assert_eq!(got.segments_read - before.segments_read, 2);
+}

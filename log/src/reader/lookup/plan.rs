@@ -11,6 +11,10 @@ use crate::mark::MarkSlot;
 use crate::reader::missing_end::Held;
 use crate::reader::named::Met;
 
+/// How often a lookup plans a segment again that was replaced since its index was read: no more for a file that never
+/// stands still.
+const PLANNED_AGAIN: u8 = 2;
+
 /// A lookup while it is planned.
 pub(super) struct Plan<'a> {
     pub(super) wanted: &'a [Wanted],
@@ -328,7 +332,7 @@ impl LogReader {
                 }
             };
             if there {
-                if !self.plan_segment(n, p)? {
+                if !self.plan_segment(n, p, PLANNED_AGAIN)? {
                     return Ok(Some(false));
                 }
                 continue;
@@ -372,7 +376,7 @@ impl LogReader {
                 if !self.index_held(&mut name, &p.mark)? {
                     continue;
                 }
-                within = self.plan_segment(name, p)?;
+                within = self.plan_segment(name, p, PLANNED_AGAIN)?;
             }
             all.push(name);
         }
@@ -470,8 +474,13 @@ impl LogReader {
     }
 
     /// Reads one segment for the ranges its index, if held, may hold, or adds the job that will; `false` once the
-    /// budget is passed.
-    fn plan_segment(&mut self, name: SegmentName, p: &mut Plan<'_>) -> Result<bool, ReaderError> {
+    /// budget is passed. Where it was replaced since its index was read, it is planned `again` times at most.
+    fn plan_segment(
+        &mut self,
+        name: SegmentName,
+        p: &mut Plan<'_>,
+        again: u8,
+    ) -> Result<bool, ReaderError> {
         let (wanted, mark) = (p.wanted, p.mark);
         let indexed = self.caches.index.contains_key(&name.file_id);
         let candidates: Vec<usize> = match self.caches.index.get_mut(&name.file_id) {
@@ -541,10 +550,11 @@ impl LogReader {
         if !read.whole {
             // Replaced since its index was read: planned again by the new one, as a new reader does.
             if let Some(n) = read.moved.filter(|_| indexed && !p.budget.over())
+                && let Some(again) = again.checked_sub(1)
                 && self.index_anew(n)
             {
                 p.out.facts.truncate(before);
-                return self.plan_segment(n, p);
+                return self.plan_segment(n, p, again);
             }
             for i in candidates {
                 p.out.complete[i] = false;
