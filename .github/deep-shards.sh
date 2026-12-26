@@ -196,7 +196,14 @@ kvik-compact    kvik  lib         durable::compact::tests::every_input_position_
 kvik-gates-core kvik  lib         gates::differential::
 kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::
 kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
-kvik-gates-apart kvik lib         durable::gates::start_tests::
+kvik-gates-apart-1 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_1
+kvik-gates-apart-2 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_2
+kvik-gates-apart-3 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_3
+kvik-gates-apart-4 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_4
+kvik-gates-apart-5 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_5
+kvik-gates-apart-6 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_6
+kvik-gates-apart-7 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_7
+kvik-gates-apart-8 kvik lib       durable::gates::start_tests::differential::a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_8
 kvik-gates-history kvik lib      durable::gates::tests::judging::bounded_history_reads_
 kvik-self-repair kvik lib        backend::repair_tests::properties::the_in_memory_backend_equals_the_model_over_self_repair_histories
 kvik-repair-matrix kvik lib      durable::repair_matrix::histories::the_durable_store_equals_the_model_over_generated_file_faults

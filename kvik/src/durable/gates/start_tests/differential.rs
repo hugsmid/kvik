@@ -2,6 +2,7 @@
 //! after a start judged under the lock. Every delivery, state and checkpoint is the same.
 
 use proptest::prelude::*;
+use proptest::test_runner::{RngSeed, TestRunner};
 
 use super::super::tests::emit_all;
 use super::*;
@@ -320,12 +321,49 @@ fn same(name: &str, script: &[Op], replay: bool) {
     assert_eq!(apart.len(), here.len());
 }
 
-proptest! {
-    #[test]
-    fn a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does(
-        script in script(),
-        replay in any::<bool>(),
-    ) {
-        same("differential", &script, replay);
-    }
+/// The parts the property runs in, a deep shard each: a case takes about 0.25 s, more on a runner.
+const PARTS: u32 = 8;
+
+/// Part `part` of [`PARTS`], each an equal share of the configured cases.
+fn a_start_judged_off_the_lock(part: u32) {
+    let config = ProptestConfig::default();
+    let rng_seed = match config.rng_seed {
+        RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part))),
+        random => random,
+    };
+    // Each shrink step runs a history twice.
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: config.cases.div_ceil(PARTS),
+        max_shrink_iters: 512,
+        failure_persistence: None,
+        rng_seed,
+        ..config
+    });
+    let name = format!("differential-{part}");
+    runner
+        .run(&(script(), any::<bool>()), |(script, replay)| {
+            same(&name, &script, replay);
+            Ok(())
+        })
+        .unwrap();
+}
+
+macro_rules! parts {
+    ($($name:ident: $part:literal,)*) => {$(
+        #[test]
+        fn $name() {
+            a_start_judged_off_the_lock($part);
+        }
+    )*};
+}
+
+parts! {
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_1: 1,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_2: 2,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_3: 3,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_4: 4,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_5: 5,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_6: 6,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_7: 7,
+    a_start_judged_off_the_lock_delivers_what_one_judged_under_it_does_part_8: 8,
 }

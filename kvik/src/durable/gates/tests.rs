@@ -471,7 +471,7 @@ pub(super) fn emit_all(w: &Arc<Writer>, rs: &[crate::types::Reading]) {
                     q.finish(r).unwrap();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_micros(50));
             }
         }
         Err(e) => panic!("{e:?}"),
