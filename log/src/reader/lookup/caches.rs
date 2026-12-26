@@ -261,6 +261,14 @@ impl Caches {
         Some(c.value)
     }
 
+    /// Which of `wanted` the segment may hold by the index held of it, by their place.
+    pub(super) fn may_hold(&self, file_id: u64, wanted: &[Wanted]) -> Vec<usize> {
+        let of = self.index.get(&file_id).and_then(|c| c.value.as_ref());
+        (0..wanted.len())
+            .filter(|&i| of.is_none_or(|s| meets(s, &wanted[i])))
+            .collect()
+    }
+
     /// Whether the index held of a sealed segment says that it holds nothing `wanted`; asking counts as a use of it.
     pub(super) fn rules_out(&mut self, file_id: u64, wanted: &[Wanted]) -> bool {
         let Some(c) = self.index.get_mut(&file_id) else {

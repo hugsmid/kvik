@@ -22,6 +22,7 @@ pub(super) struct Listed {
     index_ids: Vec<u32>,
     /// The wanted ranges the segment may hold, by their index, and their series, ascending and once each.
     candidates: Vec<usize>,
+    wanted: Vec<Wanted>,
     ids: Vec<u32>,
     by_series: BTreeMap<u32, Vec<(i64, i64)>>,
     ranges: Vec<(i64, i64)>,
@@ -224,6 +225,7 @@ impl LogReader {
             batch_bytes: sealed.batch_bytes,
             index_ids: sealed.records.iter().map(|r| r.series_id).collect(),
             candidates: candidates.to_vec(),
+            wanted: candidates.iter().map(|&i| wanted[i]).collect(),
             ids: by_series.keys().copied().collect(),
             by_series,
             ranges: candidates
@@ -263,8 +265,8 @@ impl LogReader {
             }
             if !read.whole {
                 self.released_under(job.name, mark)?;
-                for &i in &job.candidates {
-                    out.complete[i] = false;
+                for k in self.unread_of_replaced(read.moved, job, planned, before, &mut out.facts) {
+                    out.complete[job.candidates[k]] = false;
                 }
             }
             if let Some(n) = read.moved
@@ -282,6 +284,53 @@ impl LogReader {
             out.facts.sort_by_key(|f| f.position);
         }
         Ok(())
+    }
+
+    /// The ranges of `job`, by their place in it, that the segment's whole read left incomplete. If it is `replaced`
+    /// since its index was read, the new index says which may be there at all and where, as it does to a new reader:
+    /// damage beside them is not theirs. Facts read so take the place of those from `before` on.
+    fn unread_of_replaced(
+        &mut self,
+        replaced: Option<SegmentName>,
+        job: &Listed,
+        planned: &Planned,
+        before: usize,
+        facts: &mut Vec<FoundFact>,
+    ) -> Vec<usize> {
+        let all = || (0..job.wanted.len()).collect();
+        let Some(n) = replaced.filter(|_| !planned.budget.over()) else {
+            return all();
+        };
+        let left = match self.index_anew(n) {
+            true => self.caches.may_hold(n.file_id, &job.wanted),
+            false => return all(),
+        };
+        let Some(again) = self
+            .listed_job(n, &left, &job.wanted)
+            .filter(|_| !left.is_empty())
+        else {
+            return left;
+        };
+        let mut got = Vec::new();
+        if planned.read(&again, &mut got).is_none() {
+            return left;
+        }
+        facts.truncate(before);
+        if !got.is_empty() {
+            self.caches.stood.insert(n.file_id, n.generation);
+        }
+        facts.append(&mut got);
+        Vec::new()
+    }
+
+    /// Reads the index of the sealed segment `n` again; whether there is one.
+    pub(super) fn index_anew(&mut self, n: SegmentName) -> bool {
+        let Ok(Some(seal)) = self.read_seal(n, true) else {
+            return false;
+        };
+        let there = seal.index.is_some();
+        self.caches.put_index(n.file_id, seal.index);
+        there
     }
 }
 

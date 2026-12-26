@@ -305,3 +305,46 @@ fn a_fact_cut_off_before_the_release_of_its_segment_is_not_missed() {
         (Op::ReleaseOwn(2), Some(Ask { times, ..one })),
     ]);
 }
+
+/// The reader that lives on holds the index of the file replaced: what the new one's damage leaves whole is judged by
+/// the new index in the same call.
+#[test]
+fn a_range_beside_the_damage_of_a_replaced_segment_is_complete_at_once() {
+    history(vec![
+        (Op::Damage(0, Part::Header, 0), one(None)),
+        (Op::Drop(0), None),
+        (Op::Damage(0, Part::Batches, 0), at(14867)),
+    ]);
+}
+
+/// The same with a segment of batches of one fact, read through its series batches: at its first fact, which the damage
+/// hit, at some between and at the one of the batch dropped.
+#[test]
+fn a_range_beside_the_damage_of_a_replaced_segment_read_by_its_series_is_complete_at_once() {
+    let mut writes = 0;
+    let mut h = History::new();
+    while h.w.sealed().len() < 5 {
+        h = h.apply(Op::Write(1, 1, 0));
+        h.settle();
+        writes += 1;
+    }
+    let n = h.w.sealed()[4].file_id;
+    let of = |k: &usize| h.facts[*k].file_id == n;
+    let of: Vec<usize> = (0..h.facts.len()).filter(of).collect();
+    let (first, last) = (of[0], of[of.len() - 1]);
+    assert_eq!(
+        h.facts[last].at.sequence - h.facts[first].at.sequence,
+        (last - first) as u64
+    );
+    for k in [first, first + 1, first + 9, last - 1, last] {
+        let mut ops = vec![(Op::Write(1, 1, 0), None); writes];
+        let mut ask = at(k as u16).unwrap();
+        ask.series = 1 << h.facts[k].series_id;
+        ops.extend([
+            (Op::Damage(0, Part::Header, 0), one(None)),
+            (Op::Drop(3), None),
+            (Op::Damage(3, Part::Batches, 0), Some(ask)),
+        ]);
+        history(ops);
+    }
+}

@@ -473,6 +473,7 @@ impl LogReader {
     /// budget is passed.
     fn plan_segment(&mut self, name: SegmentName, p: &mut Plan<'_>) -> Result<bool, ReaderError> {
         let (wanted, mark) = (p.wanted, p.mark);
+        let indexed = self.caches.index.contains_key(&name.file_id);
         let candidates: Vec<usize> = match self.caches.index.get_mut(&name.file_id) {
             Some(c) if name.sealed => {
                 self.caches.tick += 1;
@@ -531,14 +532,23 @@ impl LogReader {
         }
         if !read.whole {
             self.released_under(name, mark.segment())?;
-            for i in candidates {
-                p.out.complete[i] = false;
-            }
         }
         if let Some(n) = read.moved
             && !self.end_explained(n, mark.segment(), p.within.above, p.lost)?
         {
             p.out.complete.fill(false);
+        }
+        if !read.whole {
+            // Replaced since its index was read: planned again by the new one, as a new reader does.
+            if let Some(n) = read.moved.filter(|_| indexed && !p.budget.over())
+                && self.index_anew(n)
+            {
+                p.out.facts.truncate(before);
+                return self.plan_segment(n, p);
+            }
+            for i in candidates {
+                p.out.complete[i] = false;
+            }
         }
         // After each segment, so that a lookup over many segments holds at most the bound too.
         self.caches.trim();

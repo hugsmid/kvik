@@ -17903,11 +17903,13 @@ elsewhere than the reader knew: whatever read met it, the reader forgets the old
 covered after it and the segment's index, and a range lookup judges the gap up to the next segment again. One that
 recorded losses do not cover leaves every range incomplete, at that call and at each later one, as in a new reader
 (RC-8). Where the new file's trailer or the next segment's header does not read, the gap is not judged, as in a new
-reader (Q-7517). A lookup of a store in which nothing changed opens and reads the same as before. Pinned, completeness
+reader (Q-7517). Damage in the new file leaves incomplete, in that call too, only the ranges that the new file's index
+says it may touch. A lookup of a store in which nothing changed opens and reads the same as before. Pinned, completeness
 included, as `a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks`,
 `a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter`,
 `a_warm_and_a_new_reader_agree_after_a_reseal_shorter_by_less_as_much_and_more_than_its_seal_blocks`,
-`a_range_over_a_tail_dropped_with_no_loss_recorded_stays_incomplete` and
+`a_range_over_a_tail_dropped_with_no_loss_recorded_stays_incomplete`,
+`a_range_beside_the_damage_of_a_replaced_segment_is_complete_at_once` and
 `a_lookup_of_an_unchanged_store_opens_and_reads_the_same_the_second_time`.
 **Settle by.** Settled.
 
