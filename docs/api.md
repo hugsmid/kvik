@@ -29,7 +29,8 @@ the rest is filled in by the roadmap items named.
 
 ## Threads (accepted at gate 3.3)
 - Futures returned by the interface are runtime-neutral: the engine's threads complete them, and they can be
-  awaited on any executor or blocked on.
+  awaited on any executor or blocked on. A waker given to one must only schedule its task: one that polls the task in
+  place and calls the store from there can wait for ever. This holds for `emit` and for a consumer's calls alike.
 - The engine owns these named threads, started by `Store::open` and joined by `shutdown`; there are no others:
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
@@ -505,6 +506,7 @@ enum Live { Value(Fact), None, Unknown }
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
   it, whatever `start`. A refused take changes nothing, its `emits`
   included: the slot and the start point are checked before the change is committed (Q-13310).
+- The waker of a waiting `next` or `confirm` must only schedule its task (Threads).
 - A waiting `next` is woken only for its own consumer: a delivery queued for it, a catch-up, a transition, a resync,
   an entry in a batch, or its own confirmation freeing room; another consumer's deliveries and confirmations never
   wake it (Q-1119). The backends differ on when a consumer is woken after an `emit`: the durable backend wakes it
