@@ -364,3 +364,25 @@ fn a_segment_lost_just_after_a_restore_holds_back_no_reader_over_the_damaged_one
         through_as_of(ops.clone(), (4 << 20, block_len)).unwrap();
     }
 }
+
+/// Q-13864, what is left: the summary never held the segment that is back, and neither it nor the one lost above it
+/// leaves a gap over the lowest that is held. Whether the loss is recorded in part makes no difference.
+#[test]
+fn a_segment_lost_in_part_above_one_that_the_summary_never_held_is_judged_as_one_removed() {
+    let few = Some(Ask {
+        series: 1,
+        times: Some((24_783, 0)),
+        ..ALL
+    });
+    for op in [Op::LosePart(0, false), Op::LosePart(0, true), Op::Remove(0)] {
+        let ops = vec![
+            (Op::Lose(0), None, vec![]),
+            (Op::Remove(0), None, vec![]),
+            (Op::Remove(0), None, vec![]),
+            (Op::Return(1), few, vec![]),
+            (op, None, vec![]),
+            (Op::Return(0), one(None), vec![]),
+        ];
+        through_as_of(ops, (4 << 20, None)).unwrap();
+    }
+}

@@ -287,6 +287,7 @@ impl History {
                         record_lost_in(&self.w.fs, n.generation, n.file_id, range);
                     }
                     into.insert(n.file_id);
+                    self.returned.remove(&n.file_id);
                     remove(&self.w, &[n]);
                 }
             }

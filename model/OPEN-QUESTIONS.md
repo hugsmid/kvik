@@ -20569,10 +20569,15 @@ a listing (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
-generation, was never held by one. With no gap to say so, that reader still answers without it until its summary is built again.
+generation, was never held by one. With no gap to say so, that reader answers `complete` without the segment's facts until
+its summary is built again, where a new reader is incomplete or has them. So it does where the segment above the one that is
+back is gone too, removed or recorded lost in part
+(`a_segment_lost_in_part_above_one_that_the_summary_never_held_is_judged_as_one_removed`). This is to change before 1.0.
 Nothing in the engine puts a segment back: the rebuild in place renames over the file that is there. What first does must have
 running readers build their summaries again, or name the segment to them.
-**Settle by.** The repair of a segment from its copy.
+**Settle by.** 1.0, by the rule that a log whose lowest base is above 1 with no release or recorded loss to explain it is
+incomplete; it takes the place of Q-1066's pass-over of a removed lowest segment. What puts a segment back: the repair of a
+segment from its copy.
 
 ## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
 Recorded and settled by a fix round; test-only.
