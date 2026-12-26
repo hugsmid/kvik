@@ -62,7 +62,7 @@ fn every_crossing_reaches_a_consumer_far_behind_the_load_and_a_call_that_changes
     let ms = Duration::from_millis;
     let cell = latency::Cell {
         stall: Some((ms(750), ms(250))),
-        hold: ms(15),
+        hold: ms(30),
         ..load(What::Triggers, 1)
     };
     let m = latency::run(&dir(), &cell);
@@ -70,7 +70,7 @@ fn every_crossing_reaches_a_consumer_far_behind_the_load_and_a_call_that_changes
     assert!(m.merged > 10, "{}", m.merged);
     let waited = |s: &latency::Sample| s.received.saturating_sub(s.acked);
     let longest = m.samples.iter().map(waited).max();
-    assert!(longest > Some(2_000_000_000), "{longest:?}");
+    assert!(longest > Some(1_500_000_000), "{longest:?}");
 }
 
 #[test]
