@@ -108,14 +108,75 @@ fn a_consumer_whose_cursor_is_in_a_released_segment_gets_a_cursor_behind_log_res
         Some(DeliveryKind::Resync(rp)) => assert_eq!(rp.cause, ResyncCause::CursorBehindLog),
         other => panic!("first delivery {other:?}, every one {kinds:?}"),
     }
+    assert_eq!(resyncs_behind_log(&kinds), 1, "{kinds:?}");
     assert!(
         !kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_))),
         "no fact replayed from a later position: {kinds:?}"
     );
 }
 
+fn resyncs_behind_log(kinds: &[DeliveryKind]) -> usize {
+    let of = |k: &&DeliveryKind| matches!(k, DeliveryKind::Resync(r) if r.cause == ResyncCause::CursorBehindLog);
+    kinds.iter().filter(of).count()
+}
+
+/// Everything ready for `c`, confirmed one by one when `confirm`.
+fn taken(c: &mut crate::Consumer, confirm: bool) -> Vec<DeliveryKind> {
+    let mut kinds = Vec::new();
+    while let Some(d) = c.try_next().unwrap() {
+        kinds.push(d.kind.clone());
+        if confirm {
+            block_on(c.confirm(d.id)).unwrap();
+        }
+    }
+    kinds
+}
+
 #[test]
-fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cursor_behind_log() {
+fn a_cursor_behind_log_resync_comes_once_a_take_until_it_is_confirmed_and_never_after() {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("resync-retaken", true);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    emit(&w, id, 1, "SEEN");
+    taken(&mut c, true);
+    drop(c);
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, id, 1_000, "ABOVE");
+    block_on(s.shutdown()).unwrap();
+    drop((w, s));
+    unlink(&r, &gone);
+    let mut config = r.config.clone();
+    config.limits.consumer_queue = 2;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let take = |s: &Store| block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let mut got = Vec::new();
+    for confirm in [false, false, true] {
+        got.push(resyncs_behind_log(&taken(&mut take(&s), confirm)));
+    }
+    let mut c = take(&s);
+    for k in 0..5 {
+        emit(&w, id, 1_001 + k, "LIVE");
+    }
+    got.push(resyncs_behind_log(&taken(&mut c, true)));
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    drop((w, s));
+    let s = block_on(Store::open(config)).unwrap();
+    got.push(resyncs_behind_log(&taken(&mut take(&s), true)));
+    assert_eq!(got, [1, 1, 1, 0, 0]);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cursor_resyncs_behind_log()
+ {
     let (kinds, _) = behind_after("resync-kept", Below::Kept);
     assert!(
         !kinds.iter().any(
@@ -134,7 +195,7 @@ fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cur
 }
 
 #[test]
-fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behind_log() {
+fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_resyncs_behind_log() {
     let (kinds, _) = behind_after("resync-lost", Below::Lost);
     assert!(
         !kinds.iter().any(
