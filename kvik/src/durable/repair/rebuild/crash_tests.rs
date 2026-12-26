@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use kvik_log::manifest::LostRange;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Background;
 
@@ -50,6 +51,7 @@ struct Run {
     listed: [u8; 32],
     old: Vec<u8>,
     new: Vec<u8>,
+    losses: Vec<LostRange>,
 }
 
 fn at(s: &Store, r: &Run) -> At {
@@ -78,6 +80,9 @@ fn check_start(s: &Store, r: &Run, why: &str) {
         .iter()
         .filter(|n| n.contains(".damaged-"))
         .any(|n| s.r.fs.read(&s.r.dir.join(LOG_DIR).join(n)).unwrap() == r.old);
+    if got.bytes != r.old {
+        assert_eq!(got.losses, r.losses, "{why}: replaced before its losses");
+    }
     if got.restatement == 0 {
         assert!(got.bytes == r.old || kept, "{why}: the old bytes are gone");
         assert_eq!(got.description.hash, r.listed, "{why}");
@@ -154,6 +159,7 @@ fn sweep(row: Row, backed: bool) {
         listed,
         old,
         new: want.bytes.clone(),
+        losses: want.losses.clone(),
     };
     let mut reached = BTreeSet::new();
     let mut n = 0;
