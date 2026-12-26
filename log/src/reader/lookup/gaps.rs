@@ -188,8 +188,12 @@ impl LogReader {
         // Read before any slot is forgotten: without them the gap could not be noted. One that records alone made
         // needs none: a caller that does not serve it is told ([`LogReader::released_past`]).
         let [below, above] = beside;
+        let generation = |k: Option<u32>| Some(self.caches.spans()?.name(k?)?.generation);
+        // No gap is noted between generations, whatever follows: the ends beside it are then not needed.
+        let next = above.or(run.iter().max().copied());
+        let gap = below.is_some() && generation(below) == generation(next);
         let ends = (!held)
-            .then(|| self.ends_beside((below, above), (below.is_some(), below.is_some())))
+            .then(|| self.ends_beside((below, above), (gap, gap)))
             .flatten();
         let ends = match ends {
             Some(ends) => ends,

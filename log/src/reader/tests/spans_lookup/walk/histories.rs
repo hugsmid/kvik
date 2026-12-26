@@ -348,3 +348,19 @@ fn a_range_beside_the_damage_of_a_replaced_segment_read_by_its_series_is_complet
         history(ops);
     }
 }
+
+/// The damaged segment below the lost one is of the generation before, so that there is no gap between them to note.
+#[test]
+fn a_segment_lost_just_after_a_restore_holds_back_no_reader_over_the_damaged_one_below_it() {
+    let one = Ask { series: 1, ..ALL };
+    let ops = vec![
+        (Op::Release(2), None, vec![]),
+        (Op::Restore, None, vec![]),
+        (Op::Seal, Some(one), vec![]),
+        (Op::Damage(19_862, Part::Trailer, 0), None, vec![]),
+        (Op::Lose(14_491), None, vec![]),
+    ];
+    for block_len in [None, Some(2)] {
+        through_as_of(ops.clone(), (4 << 20, block_len)).unwrap();
+    }
+}
