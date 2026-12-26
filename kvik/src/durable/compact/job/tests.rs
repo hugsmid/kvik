@@ -1334,6 +1334,20 @@ fn drive_slot(
     }
 }
 
+/// Steps a settle towards `target` until it ends. It is idle while one of the store's own threads holds the slot. The
+/// limit is below [`RETRY`], so that a settle that waits out a retry does not end.
+fn settled(job: &mut Compactor, target: &[(u32, u64)]) -> SettleStep {
+    let deadline = Instant::now() + RETRY / 2;
+    loop {
+        assert!(Instant::now() < deadline, "the settle ends");
+        match job.settle_step(target) {
+            SettleStep::More => {}
+            SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
+            end => return end,
+        }
+    }
+}
+
 fn waits_with_deadline(job: &Compactor) -> bool {
     matches!(job.state, State::Wait { until: Some(_), .. })
 }

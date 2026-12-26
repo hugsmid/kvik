@@ -6,29 +6,27 @@ use kvik_log::fs::{Fs, OpenMode};
 
 use super::*;
 
+/// Another thread holds the slot when the settle begins.
 #[test]
 fn settle_fails_naming_a_target_segment_that_can_never_be_listed() {
     let r = listed_store("settle-unlistable");
     let w = r.open(Job::ListOnly);
-    let (mut job, _slot) = by_hand(&r, &w, system());
+    let (mut job, slot) = by_hand(&r, &w, system());
     job.settle_begin();
     let mut target = job.sealed_now().unwrap();
     target.push((1, 999));
-    let mut out = None;
-    for _ in 0..10_000 {
-        match job.settle_step(&target) {
-            SettleStep::More | SettleStep::Idle => {}
-            s => {
-                out = Some(s);
-                break;
-            }
-        }
-    }
+    let held = drive_slot(&slot);
+    assert_eq!(job.settle_step(&target), SettleStep::Idle);
+    let out = std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(held);
+        });
+        settled(&mut job, &target)
+    });
     assert_eq!(
         out,
-        Some(SettleStep::Failed(
-            "sealed segment 1/999 cannot be listed in this process".into()
-        ))
+        SettleStep::Failed("sealed segment 1/999 cannot be listed in this process".into())
     );
     w.shutdown().unwrap();
 }

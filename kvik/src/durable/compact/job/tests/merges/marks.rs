@@ -14,7 +14,10 @@ fn merge_at_publish(name: &str) -> (Rig, Arc<Writer>, Compactor, Vec<FileDescrip
     let w = r.open(Job::ListOnly);
     let (r, w, mut job) = job_on(r, w);
     job.latch = w.latch.clone();
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
     for _ in 0..1_000 {
+        // The clock stands while the store's own thread holds the slot.
+        drop(drive_slot(&slot));
         if let State::Publish(_, retired) = &job.state
             && !retired.is_empty()
         {

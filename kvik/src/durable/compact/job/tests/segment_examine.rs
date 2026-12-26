@@ -148,7 +148,8 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
         damage(&r, &d);
         let mut e = examine(&r, &w, &d);
         r.fs.crash_after(n);
-        for _ in 0..5_000 {
+        let until = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < until {
             if e.next() != Next::Idle {
                 e.step();
             } else if r.fs.crashed() || e.examined(d.file_id).is_some() && e.next() == Next::Idle {
