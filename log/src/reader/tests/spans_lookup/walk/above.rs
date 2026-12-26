@@ -89,6 +89,37 @@ fn a_release_above_a_bound_that_ends_with_a_segment_gone_leaves_a_new_reader_who
     above_bounds(ops, (4 << 20, None)).unwrap();
 }
 
+/// Q-13723: cut short twice, the segment ends at the bound only the second time, and one a fact was taken from is gone
+/// below it. Then the same after a restore.
+#[test]
+fn a_segment_cut_short_again_to_end_at_the_bound_is_the_floor_of_a_reader_that_knew_its_end() {
+    let up = |(op, rise)| (op, rise, None);
+    let one = Op::Write(1, 1, 0);
+    let by_walk = [
+        (Op::Return(0), 230),
+        (Op::Drop(50_554), 209),
+        (Op::LosePart(57_657, false), 136),
+        (Op::Drop(2_948), 214),
+        (one, 241),
+        (Op::Drop(0), 141),
+    ];
+    let restored = [
+        (Op::Return(0), 91),
+        (Op::Seal, 42),
+        (Op::Seal, 135),
+        (one, 81),
+        (Op::Remove(39_320), 230),
+        (Op::Drop(56), 71),
+        (Op::Seal, 126),
+        (Op::Restore, 137),
+        (one, 237),
+        (Op::Drop(0), 111),
+    ];
+    for ops in [&by_walk[..], &restored] {
+        above_bounds(ops.iter().copied().map(up).collect(), (4 << 20, None)).unwrap();
+    }
+}
+
 proptest! {
     #[test]
     fn lookups_above_a_rising_bound_equal_the_log_read_whole(

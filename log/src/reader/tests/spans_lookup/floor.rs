@@ -1,5 +1,6 @@
 //! Lookups for positions above a bound: where the summary and the walk begin, and what they make of the segments below.
 
+use super::replaced::drop_last;
 use super::summary::{after, look, whole};
 use super::*;
 use crate::body::TRAILER_LEN;
@@ -357,6 +358,28 @@ fn a_segment_facts_were_taken_from_below_the_floor_does_not_hold_back_a_bounded_
             seen.take().0
         });
         assert!(opens[1] <= 3, "the way down is known: {opens:?}");
+    }
+}
+
+/// Q-13723: the reader held the end of the segment above the one gone, which was cut short since to end at the bound.
+#[test]
+fn a_segment_gone_below_one_cut_short_to_the_bound_does_not_hold_back_a_bounded_lookup() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    assert!(whole(&look(&mut r, &[all_of(1)])));
+    remove(&w, &all[2..3]);
+    stamp_again(&w, &seen);
+    assert!(!whole(&look(&mut r, &[all_of(1)])));
+    assert!(whole(&within(&mut r, 1, after(&w, all[3]))));
+    for _ in 0..2 {
+        let (first, last) = drop_last(&w, all[3]);
+        record_lost_in(&w.fs, 0, all[3].file_id, (first, last));
+        for _ in 0..2 {
+            assert!(whole(&within(&mut r, 1, above(first - 1))));
+        }
+        assert!(!whole(&within(&mut r, 1, above(first - 2))));
     }
 }
 

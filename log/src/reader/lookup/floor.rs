@@ -84,6 +84,30 @@ impl LogReader {
         Ok(None)
     }
 
+    /// Whether the end held of the segment of `names` that `above` lies in is no longer where that ends: replaced by a
+    /// shorter one, it may be the floor. The end held is forgotten then. Asked only where a lookup would otherwise be
+    /// incomplete, as it opens the segment.
+    pub(super) fn end_across_moved(
+        &mut self,
+        names: &[SegmentName],
+        above: Option<Position>,
+    ) -> bool {
+        let held = |n: &SegmentName| {
+            let (key, above) = ((n.generation, n.file_id), above?);
+            let (base, last) = (self.verified.base(key)?, self.verified.last(key)?);
+            let across = n.generation == above.generation && base <= above.sequence;
+            (n.sealed && across && above.sequence < last).then_some((*n, last))
+        };
+        let Some((n, last)) = names.iter().rev().find_map(held) else {
+            return false;
+        };
+        let moved = !matches!(self.trailer_last(n), Ok(Some(now)) if now == last);
+        if moved {
+            self.end_moved(n);
+        }
+        moved
+    }
+
     /// The base, 0 if its header gives none, and the last sequence of the sealed segment `n`, which `n` then names
     /// rightly ([`LogReader::meet`]); `None` if they do not read.
     fn ends_of(

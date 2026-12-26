@@ -16987,7 +16987,9 @@ segment vanished (Q-12936) only when one the summary held is gone with no record
 not looked at, so it is neither counted nor forgotten: the first lookup that goes as low counts it. There is no floor
 where an older generation's file ids lie above the mark's (Q-268), as they are not in the order of positions, nor
 while every sealed segment ends above the bound. The way down takes a segment's ends where the reader holds them, and
-what it reads of the others goes to the summary or the walk, so each segment from the floor up is opened once: with no
+what it reads of the others goes to the summary or the walk, so each segment from the floor up is opened once. An end held
+may be too high once a shorter segment has the name, and the floor then too low, which hides no fact; only where a segment
+gone below the bound would leave the lookup incomplete is the end of the one the bound lies in read again. With no
 floor near the top the first lookup opens what one without a bound does. One whose index made way in the lookup caches
 meanwhile, or that does not read, is opened again. The first lookup with no lower bound still pays for the whole
 summary. The one listing of the log a first lookup makes asked for the length of every file, a metadata read each: it
@@ -17004,7 +17006,9 @@ listing itself still grows with the segments kept. Pinned as
 `a_summary_dropped_to_be_built_lower_counts_as_vanished_when_the_build_fails`,
 `a_walk_whose_bound_rises_counts_no_segment_vanished`,
 `a_listing_for_a_gap_above_the_floor_does_not_take_the_segments_below_it_as_missed`,
-`a_restored_stores_older_ids_above_the_mark_have_no_floor` and, against what was written,
+`a_restored_stores_older_ids_above_the_mark_have_no_floor`,
+`a_segment_gone_below_one_cut_short_to_the_bound_does_not_hold_back_a_bounded_lookup`,
+`a_segment_cut_short_again_to_end_at_the_bound_is_the_floor_of_a_reader_that_knew_its_end` and, against what was written,
 `lookups_above_a_rising_bound_equal_the_log_read_whole`; through the reads of a store that compacts, as
 `the_first_read_of_each_shape_opens_as_many_segments_at_200_kept_below_the_compacted_prefix_as_at_2_000`,
 `reads_while_the_compacted_prefix_moves_equal_the_log_alone` and
@@ -20563,7 +20567,9 @@ a listing. Whichever step of a lookup finds a segment there that the summary lac
 starts over from a new one, once. One may also come back and be released between two lookups. A release takes the lowest
 segment of a generation, so while the lowest one held below those forgotten is there, one open a lookup, none was; once it
 is gone, or where a forgotten one lies below it, recorded lost or not, the reader reads the manifest at each lookup, one
-check of its end, to tell what was released as a new reader does (`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
+check of its end, to tell what was released as a new reader does. That check may prove unnecessary: a release removes a
+segment only once every live lease names its record or a later one, so a reader with a live lease holds the record by then
+(`a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it`,
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,

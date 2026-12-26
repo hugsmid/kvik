@@ -343,6 +343,9 @@ impl LogReader {
         if let Some(slots) = &mut self.caches.slots {
             slots.adrift = kept;
         }
+        if still && self.end_across_moved(&names, above) {
+            return self.adrift(mark, above);
+        }
         Ok(still)
     }
 
@@ -480,13 +483,21 @@ impl LogReader {
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         let ids = |of: &[SegmentName]| of.iter().map(|n| n.file_id).collect::<Vec<_>>();
         self.caches.by_slots = false;
-        let floor = self.floor_of(&names, p.within.above, &mark, Descent::Walk)?;
-        if let Some((at, floor)) = floor {
-            names.drain(..at);
-            p.from = floor.file_id;
+        let above = p.within.above;
+        let stood_gone = self.caches.keep_listed(&listed);
+        let mut held_back = false;
+        for again in [false, true] {
+            if again && !(held_back && self.end_across_moved(&names, above)) {
+                break;
+            }
+            let floor = self.floor_of(&names, above, &mark, Descent::Walk)?;
+            if let Some((at, floor)) = floor {
+                names.drain(..at);
+                p.from = floor.file_id;
+            }
+            held_back = stood_gone && self.unreleased_gone(&listed, p.from, mark.segment());
         }
-        if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, p.from, mark.segment())
-        {
+        if held_back {
             self.caches.listed = Some(ids(&names));
             #[cfg(test)]
             {
