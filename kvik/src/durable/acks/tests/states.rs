@@ -375,6 +375,29 @@ fn closing_a_found_loss_names_its_range_seen_except_for_a_truncated_tail() {
     assert!(seen(crate::LossCause::TruncatedTail).is_empty());
 }
 
+/// Found at 4, then at 3: a start records it under 3 (Q-203), where the close names it too.
+#[test]
+fn closing_a_found_loss_that_grew_downward_names_the_identity_a_start_records_it_under() {
+    let found = LossReport {
+        recorded: false,
+        ..ranged(4, 3, 6)
+    };
+    let (losses, seen) = Acks::default().acknowledging(&found);
+    let named: Vec<_> = losses
+        .iter()
+        .map(|l| (l.identity.1, l.first.1, l.last.1))
+        .collect();
+    assert_eq!(named, [(4, 3, 6), (3, 3, 6)]);
+    assert_eq!(seen, [4, 3].map(|i| Corruption::Loss((0, i))));
+    // Recorded under 4, it keeps that identity at a start.
+    let acks = acks_of(&[log_lost(4, 4, 6)]);
+    let recorded = LossReport {
+        recorded: true,
+        ..found
+    };
+    assert_eq!(acks.acknowledging(&recorded).0.len(), 1);
+}
+
 #[test]
 fn a_file_lost_over_two_losses_is_recorded_under_the_lower_identity() {
     use crate::durable::lost_file::identity_of;

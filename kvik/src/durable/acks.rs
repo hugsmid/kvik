@@ -353,15 +353,19 @@ impl Acks {
 
     /// The field 1 entries and field 5 corruptions that acknowledge `l`: its extent under each identity it stands
     /// for, and the corruptions that name it (`spec.md` §8 Attention, Q-13601) with the finding of each file lost
-    /// under it, without which it stays open (Q-7030), or, with none recorded, the one a start records it with
-    /// (Q-13108). A finding named seen names the other losses it alerts for (Q-12744), so that none alerts anew.
+    /// under it, without which it stays open (Q-7030). One with none recorded is named under its first position too, as
+    /// a start records it (Q-203), with the corruption of either (Q-13108). A finding named seen
+    /// names the other losses it alerts for (Q-12744), so that none alerts anew.
     pub(crate) fn acknowledging(&self, l: &LossReport) -> (Vec<AckedLoss>, Vec<Corruption>) {
         let (Some(first), Some(last)) = (l.first, l.last) else {
             return (Vec::new(), Vec::new());
         };
         let ids: Vec<_> = identities(l).collect();
+        let unrecorded = !ids.iter().any(|i| self.losses.contains_key(i));
+        let lower = (unrecorded && !ids.contains(&first)).then_some(first);
         let losses = ids
             .iter()
+            .chain(&lower)
             .map(|i| AckedLoss {
                 identity: record_position(*i),
                 first: record_position(first),
@@ -369,12 +373,16 @@ impl Acks {
             })
             .collect();
         let of_file = |k: &Corruption| matches!(k, Corruption::File { file, .. } if file.kind == kind::COMPACTED);
-        let mut records = ids
+        let records = ids
             .iter()
-            .filter_map(|i| self.losses.get(i).map(|r| (i, r)))
-            .peekable();
-        let found = records.peek().is_none() && l.cause != crate::LossCause::TruncatedTail;
-        let first = found.then(|| Corruption::Loss(record_position(l.identity)));
+            .filter_map(|i| self.losses.get(i).map(|r| (i, r)));
+        let found = unrecorded && l.cause != crate::LossCause::TruncatedTail;
+        let found = found.then_some([Some(l.identity), lower]);
+        let found = found
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|i| Corruption::Loss(record_position(i)));
         let mut seen: Vec<_> = records
             .flat_map(|(i, r)| {
                 let own = Corruption::Loss(record_position(*i));
@@ -385,7 +393,7 @@ impl Acks {
                 own.into_iter()
                     .chain(r.causes.iter().copied().filter(named))
             })
-            .chain(first)
+            .chain(found)
             .collect();
         for k in self.stands_for(&seen) {
             if !seen.contains(&k) {

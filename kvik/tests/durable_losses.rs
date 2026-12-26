@@ -395,11 +395,18 @@ fn damage_below_a_found_loss_grows_it_downward_under_its_first_identity() {
     assert_eq!(ack.recorded(), 1, "{:?}", ack.outcomes);
     let open_side = s.losses()[0].clone();
     assert_ne!(open_side.commit_time_before, before_three);
+    block_on(s.acknowledge_losses(&[three])).unwrap();
+    let quiet = |s: &Store| {
+        assert!(s.losses()[0].acknowledged, "{:?}", s.losses());
+        assert!(matches!(s.health(), Health::Ok), "{:?}", s.health());
+        assert!(s.attention().is_empty(), "{:?}", s.attention());
+    };
+    quiet(&s);
     block_on(s.shutdown()).unwrap();
     drop(s);
 
     // The next start records the grown range under its own first position, not the first-reported identity
-    // (Q-203).
+    // (Q-203), which the acknowledgement names too (Q-13108).
     let s = w.open();
     let recorded = vec![(two, Some(two), Some(three), true)];
     assert_eq!(data_lost(&s.losses()), recorded);
@@ -408,6 +415,7 @@ fn damage_below_a_found_loss_grows_it_downward_under_its_first_identity() {
         s.losses()[0].commit_time_before,
         open_side.commit_time_before
     );
+    quiet(&s);
     block_on(s.shutdown()).unwrap();
 }
 

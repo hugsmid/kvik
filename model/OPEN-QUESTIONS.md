@@ -1347,7 +1347,8 @@ in the store's process under the identity such a reader shows covers nothing and
 loss). After the next start every process, a reader process opened before it included, reports identity TWO,
 recorded, with the same range and commit times (`kvik/tests/durable_losses.rs`
 `damage_below_a_found_loss_grows_it_downward_under_its_first_identity` pins the store's process and a reader opened
-before the growth). Acknowledgements are held in memory (Q-123 (d)), so none is lost across the start today.
+before the growth). An acknowledgement of a loss not recorded names its first position too, so it holds after that
+start (Q-13108).
 **Needed.** Either an accepted limit (a loss found while open that grows downward before it is recorded may be
 recorded under its lower first position; an acknowledgement given under the old identity lapses), or a place that
 carries the first-reported identity to the next start. Settled with Q-123 (d), which writes acknowledgement records.
@@ -17588,9 +17589,13 @@ alert nobody has seen.
 leaves the model's undated corruption out of the compare. It pins the late alert. An operator's close should cover the
 corruption the loss is recorded with later.
 **Settled.** The close names `Range` of the loss's identity seen, which is the corruption a start records it with; a
-sealed segment is quarantined under its own finding, which still alerts. One
-made by an earlier build does not, so its loss still alerts once at the start that records it.
-`a_found_loss_closed_by_the_operator_stays_quiet_when_a_start_records_it`.
+sealed segment is quarantined under its own finding, which still alerts. A loss that grew downward since it was found
+is recorded under its first position, not its identity (Q-203): the close names that one too, both as a loss over the
+same range and as the corruption seen. A close made by an earlier build does not, so its loss still alerts once at the
+start that records it, and one that grew downward is open again.
+`a_found_loss_closed_by_the_operator_stays_quiet_when_a_start_records_it`,
+`damage_below_a_found_loss_grows_it_downward_under_its_first_identity`,
+`closing_a_found_loss_that_grew_downward_names_the_identity_a_start_records_it_under`.
 
 ## Q-13109 — A loss that grows by a second lost file (lead)
 Lead, durability. Two files of one run have overlapping ranges. The second one's lost-range record takes the file's own
