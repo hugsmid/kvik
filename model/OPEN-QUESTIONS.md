@@ -19170,7 +19170,8 @@ between syncs, not work added. With no consumer nothing is lost. With 32 consume
 under that overload a delivery comes later: 5.3 s after its emit in place of 3.2 s.
 **Amended.** Since an emit no longer waits for the deliverer, a batch could be committed while a turn ran and be taken as
 of the turn's clocks, read before the commit: its fact lay in the future, and a condition it met fired up to a second
-later, with the cause `Timer`. A turn now takes only the batches durable before it read the clocks. Pinned as
+later, with the cause `Timer`. A turn now takes only the batches durable before it read the clocks. A consumer started
+now thus starts before a batch committed while it was being set up, the two calls overlapping. Pinned as
 `a_batch_committed_while_a_turn_runs_is_taken_as_of_its_own_acknowledgement`.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
 

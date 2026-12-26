@@ -226,8 +226,10 @@ fn an_emit_returns_while_a_consumer_is_set_up_and_its_batch_is_taken_once_afterw
     let p = got.expect("the emit waited for the consumer to be set up");
     taker.join().unwrap().unwrap();
     emitter.join().unwrap();
-    assert!(w.consumer_stats("c").unwrap().cursor >= p);
+    // The two calls overlap: the consumer starts at the last position as its turn began, before this batch (Q-13317).
+    assert!(w.consumer_stats("c").unwrap().cursor < p);
     w.route("c", &Funnel::facts(Select::All)).unwrap();
+    assert!(taken(&w) >= p.sequence);
     let q = emit(&w, id, t, 1);
     assert_eq!(facts(&w, "c"), vec![q.sequence]);
     w.shutdown().unwrap();
