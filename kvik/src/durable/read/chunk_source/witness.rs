@@ -71,8 +71,12 @@ impl Fs for HookFs {
 }
 
 fn hooked_reader(rig: &ChunkRig) -> (DurableReader, Arc<HookFs>) {
+    hooked_reader_on(rig, rig.fs.clone())
+}
+
+fn hooked_reader_on(rig: &ChunkRig, inner: MemFs) -> (DurableReader, Arc<HookFs>) {
     let fs = Arc::new(HookFs {
-        inner: rig.fs.clone(),
+        inner,
         hook: Mutex::new((0, None)),
     });
     let mut env = rig.config.env.clone();
@@ -333,7 +337,8 @@ fn a_manifest_replaced_between_the_seeds_reread_and_its_entries_read_seeds_again
     let (rig, first) = two_runs("seed-witness");
     let second = rig.fs.read(&rig.dir.join(MANIFEST)).unwrap();
     void(&rig);
-    let (r, fs) = hooked_reader(&rig);
+    // A file the rig's writer changes during a seed calls for one more seed; this copy is the reader's alone.
+    let (r, fs) = hooked_reader_on(&rig, rig.fs.snapshot());
     // Open 0 is the seed's reread; open 1 is its entries read, which gets the shorter manifest, and later opens the longer.
     arm(
         &fs,
