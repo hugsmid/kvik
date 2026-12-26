@@ -283,6 +283,8 @@ fn a_start_still_overtaken_after_its_rounds_is_ended_under_the_lock() {
             // Ends without the bound too, so a job too many is counted and not waited for.
             if k < 2 * ROUNDS {
                 crossing(&clock, &writer, s, k as u32 * EACH, EACH);
+                // The start keeps what the hub has taken, which an acknowledged reading may not be yet.
+                writer.run_timers();
             }
         });
         w.watch("c", "g", &windowed(s)).unwrap();
