@@ -137,14 +137,18 @@ fn the_lost_end_is_reported_with_two_restores() {
 
 #[test]
 fn two_adjacent_damaged_segments_from_before_a_restore_are_one_loss_and_no_position_is_missed() {
-    let whole = Rig::new();
-    let (ids, end) = restored(&whole, 4);
+    // On a busy machine the seal timer may cut the source's segments short of what the cases take.
+    let (whole, ids, a, b) = (0..20)
+        .find_map(|_| {
+            let whole = Rig::new();
+            let (ids, end) = restored(&whole, 4);
+            let all = by_segment(&whole, end.generation);
+            let pair = all.windows(2).find(|w| w.iter().all(|s| s.len() >= 4))?;
+            let (a, b) = (pair[0].clone(), pair[1].clone());
+            Some((whole, ids, a, b))
+        })
+        .expect("two adjacent segments of four batches");
     let held = whole_facts(&whole, ids);
-    let all = by_segment(&whole, end.generation);
-    let pair = all.windows(2).find(|w| w.iter().all(|s| s.len() >= 4));
-    let [a, b] = pair.unwrap() else {
-        unreachable!()
-    };
     let (first, last) = (b[0], b.last().unwrap().last);
     let file = (first.first.generation, first.file_id);
     // Whether the second's header is damaged, from where it is damaged to its end, and the last position lost.
@@ -156,7 +160,7 @@ fn two_adjacent_damaged_segments_from_before_a_restore_are_one_loss_and_no_posit
     ] {
         let case = format!("header {header}, from {from:?}");
         let r = copy(&whole);
-        let gone = damage_from(&r, a, a.len() - 2, 0xff);
+        let gone = damage_from(&r, &a, a.len() - 2, 0xff);
         if header {
             r.fs.poke(&segment_path(file), 0, &[0xff; 64]);
         }

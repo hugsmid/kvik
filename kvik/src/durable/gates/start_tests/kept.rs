@@ -159,8 +159,17 @@ fn a_transition_judged_from_the_items_kept_holds_the_snapshot_of_the_batch_befor
     }
     judging.release();
     watched.recv_timeout(WAIT).unwrap();
-    let (_, held, unconfirmed) = cursor(&w);
-    assert_eq!(unconfirmed, 1);
+    // The last batch may still be the deliverer's to take.
+    let deadline = std::time::Instant::now() + WAIT;
+    let held = loop {
+        let (_, held, unconfirmed) = cursor(&w);
+        assert!(unconfirmed <= 1);
+        if unconfirmed == 1 {
+            break held;
+        }
+        assert!(std::time::Instant::now() < deadline, "no transition");
+        std::thread::sleep(Duration::from_millis(1));
+    };
     assert_eq!(held.unwrap().at.sequence, before.sequence);
     w.shutdown().unwrap();
 }

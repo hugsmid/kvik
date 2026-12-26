@@ -102,9 +102,17 @@ fn a_damaged_segment_with_no_backup_is_recorded_rebuilt_compacted_and_released()
     let (r, w, d) = three_batches("rebuild-end-to-end");
     let id = w.store_id;
     let own = SeriesId(1);
-    // The floor keeps one sealed segment: another follows the damaged one.
-    r.seal(&w, own, 1_000);
-    r.until("listed", || r.listed(&id) == r.segments().len());
+    // The floor keeps one sealed segment: another follows the damaged one. None is left open with a fact, which the
+    // clock moved on would seal and list.
+    let durable = || w.log().as_ref().unwrap().stats().durable;
+    for t in 1_000.. {
+        r.seal(&w, own, t);
+        r.until("listed", || r.listed(&id) == r.segments().len());
+        let end = durable();
+        if r.listed_end(&id).get(&end.generation) == Some(&end.sequence) {
+            break;
+        }
+    }
     let old = batches(&r, id, &d);
     damage_batch(&r, &w, &d, 1);
     w.shutdown().unwrap();
@@ -230,23 +238,31 @@ fn a_healthy_segment_with_a_series_batches_block_is_never_rebuilt() {
     let text = |k: i64| SeriesSpec::new(format!("a/b/note-{k}"), Kind::Text, "");
     let series: Vec<_> = (0..4).map(|k| w.define(&text(k)).unwrap()).collect();
     r.seal(&w, series[0], 0);
-    for (k, s) in series.iter().enumerate() {
-        emit(&w, *s, 10 + k as i64);
-    }
-    r.seal(&w, series[0], 20);
-    r.until("listed", || r.listed(&id) == r.segments().len());
     // The lists are written when each series is in few of the batches.
     let own = |was: &[u8], d: &FileDescription| {
         let p = reseal::plan(was, &identity(id, d), &HashMap::new());
         p.unwrap().bytes(was)
     };
-    let c = r.catalogue(&id);
-    let (d, was) = c
-        .live()
-        .map(|e| e.description.clone())
-        .map(|d| (d.clone(), bytes(&r, &d)))
-        .find(|(d, was)| own(was, d) != *was)
-        .expect("a segment with the lists");
+    // The timer may seal between two of them.
+    let mut t = 10;
+    let (d, was) = loop {
+        for s in &series {
+            emit(&w, *s, t);
+            t += 1;
+        }
+        r.seal(&w, series[0], t);
+        t += 1;
+        r.until("listed", || r.listed(&id) == r.segments().len());
+        let found = r
+            .catalogue(&id)
+            .live()
+            .map(|e| e.description.clone())
+            .map(|d| (d.clone(), bytes(&r, &d)))
+            .find(|(d, was)| own(was, d) != *was);
+        if let Some(found) = found {
+            break found;
+        }
+    };
     let s = scan(&was, &identity(id, &d), ScanLimit::End).unwrap();
     assert!(s.seal.is_some());
     found(&w, &d);

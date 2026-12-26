@@ -309,7 +309,7 @@ fn a_file_lost_beside_an_unrecorded_loss_returns_the_loss_that_holds_both() {
     let r = rig("lost-beside-found", true);
     let w = open(&r);
     let id = define(&w);
-    let reading = |t| Reading::new(id, Timestamp(t), Value::F64(1.0));
+    let reading = |t| Reading::new(id, Timestamp(t), Value::Text("BOTH".into()));
     emit(&w, id, 1, "FIRST");
     wait(
         w.emit(&[reading(2), reading(2 * WEEK)], Intent::Normal, true)
@@ -322,6 +322,8 @@ fn a_file_lost_beside_an_unrecorded_loss_returns_the_loss_that_holds_both() {
         w.log().as_ref().unwrap().stats().sealed_segments > 0
     });
     let gone = compact_and_release(&r, &w, 1, true);
+    // The loss watch reads on: its lease would hold the job's release back.
+    w.losses();
     let both = fact_batches(&r.fs, &r.dir).remove(1);
     damage_at(&r.fs, &r.dir, &both);
     assert_eq!(read_all(&r.fs, &r.dir, &w.latch), 1);
@@ -340,6 +342,10 @@ fn a_file_lost_beside_an_unrecorded_loss_returns_the_loss_that_holds_both() {
     assert_eq!(
         report.identity,
         crate::types::Position::new(first.0, first.1)
+    );
+    assert!(
+        found.last > found.first
+            && report.last > f.range.map(|(_, z)| crate::types::Position::new(z.0, z.1))
     );
     assert_eq!((report.last, report.recorded), (found.last, false));
     assert_eq!(w.record_file_lost(call(&f)).unwrap().report, report);

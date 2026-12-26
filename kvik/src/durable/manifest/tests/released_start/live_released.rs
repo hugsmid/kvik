@@ -598,6 +598,16 @@ impl Fs for Opens {
 }
 
 /// A reader whose opens are counted.
+/// A copy of the files that no writer changes: a directory voided there stays void.
+fn apart(r: &Rig) -> Rig {
+    Rig {
+        fs: r.fs.snapshot(),
+        clock: r.clock.clone(),
+        dir: r.dir.clone(),
+        config: r.config.clone(),
+    }
+}
+
 fn counted(r: &Rig) -> (Reader, Arc<Opens>) {
     let fs = Arc::new(Opens {
         fs: r.fs.clone(),
@@ -643,6 +653,7 @@ fn live_of_a_series_above_the_compacted_files_opens_no_compacted_file() {
     unlink(&r, &gone);
     let mut got = Vec::new();
     for seeded in [true, false] {
+        let r = apart(&r);
         if !seeded {
             void(&r);
         }
@@ -699,6 +710,7 @@ fn a_reader_whose_fold_read_every_position_opens_no_compacted_file_at_its_seed()
     emit(&w, main, 1_000, "ABOVE");
     let files = live_compacted(&w).len() as u64;
     for seeded in [true, false] {
+        let r = apart(&r);
         if !seeded {
             void(&r);
         }

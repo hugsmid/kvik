@@ -312,7 +312,7 @@ fn a_registry_file_fault_gives_the_same_answer() {
         let (mut na, mut nb) = (pin!(a.next()), pin!(b.next()));
         assert!(poll(na.as_mut(), &woken[0]).is_pending());
         assert!(poll(nb.as_mut(), &woken[1]).is_pending());
-        w.fs.fail_nth(FaultOp::Sync, "registry", 0, std::io::ErrorKind::Other);
+        w.fs.fail_nth(FaultOp::Sync, "/registry/", 0, std::io::ErrorKind::Other);
         block_on(d.route(facts(id))).unwrap_err();
         for f in &woken {
             f.past(0);
