@@ -21,6 +21,8 @@ use super::common::{
 const BACKLOG: usize = 64;
 /// Series with a threshold funnel in a trigger cell: the 1 Hz ones, each reading crossing the level.
 const CROSSING: usize = 20;
+/// Once nothing has reached a consumer for this long after the load, what it still lacks is missing.
+const QUIET: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
@@ -41,6 +43,8 @@ pub struct Cell {
     pub seed: u64,
     /// Every caller is held up once, this long after the start and for this long.
     pub stall: Option<(Duration, Duration)>,
+    /// A consumer holds each delivery this long before it confirms it, as a slow disk holds the confirmation.
+    pub hold: Duration,
 }
 
 /// One reading's times, in nanoseconds from the start of the load.
@@ -69,7 +73,8 @@ pub struct Measured {
     pub missing: usize,
     /// Deliveries of a position already delivered.
     pub repeated: usize,
-    /// Crossings committed in one batch with the next crossing of their series, so evaluated once.
+    /// Crossings sent in one call with others of their series, so evaluated once: all but the last, and that too where
+    /// the call leaves the condition as it was.
     pub merged: usize,
 }
 
@@ -136,7 +141,7 @@ fn caller(store: &Store, ids: &[SeriesId], cell: &Cell, c: usize, zero: (Instant
 /// What a consumer received: the position, the funnel of a trigger, and when.
 type Got = Vec<(Position, Option<u32>, u64)>;
 
-fn consume(mut c: kvik::Consumer, origin: Instant, got: &Mutex<Got>) {
+fn consume(mut c: kvik::Consumer, origin: Instant, got: &Mutex<Got>, hold: Duration) {
     while let Some(d) = block_on(c.next()) {
         let at = origin.elapsed().as_nanos() as u64;
         match &d.kind {
@@ -146,6 +151,7 @@ fn consume(mut c: kvik::Consumer, origin: Instant, got: &Mutex<Got>) {
             }
             _ => {}
         }
+        thread::sleep(hold);
         if block_on(c.confirm(d.id)).is_err() {
             return;
         }
@@ -181,8 +187,8 @@ pub fn run(dir: &Path, cell: &Cell) -> Measured {
         .into_iter()
         .zip(&boxes)
         .map(|(c, b)| {
-            let b = b.clone();
-            thread::spawn(move || consume(c, zero.0, &b))
+            let (b, hold) = (b.clone(), cell.hold);
+            thread::spawn(move || consume(c, zero.0, &b, hold))
         })
         .collect();
     let mut sent = Log::new();
@@ -197,19 +203,19 @@ pub fn run(dir: &Path, cell: &Cell) -> Measured {
             sent.extend(c.join().unwrap());
         }
     });
-    // Everything sent is acknowledged; the last deliveries follow within the deliver thread's turn.
-    let last = sent.keys().next_back().copied();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while cell.what == What::Facts
-        && Instant::now() < deadline
-        && boxes
-            .iter()
-            .any(|b| b.lock().unwrap().last().map(|g| g.0) < last)
-    {
+    // Everything sent is acknowledged, and a consumer may be far behind.
+    let want = match cell.what {
+        What::Facts => sent.len(),
+        What::Triggers => funnels.values().map(|s| crossings(&sent, *s).0.len()).sum(),
+    };
+    let held = || boxes.iter().map(|b| b.lock().unwrap().len());
+    let (mut had, mut since) = (0, Instant::now());
+    while held().any(|n| n < want) && since.elapsed() < QUIET {
         thread::sleep(Duration::from_millis(5));
-    }
-    if cell.what == What::Triggers {
-        thread::sleep(Duration::from_millis(1_500));
+        let have = held().sum();
+        if have != had {
+            (had, since) = (have, Instant::now());
+        }
     }
     block_on(store.shutdown()).unwrap();
     for t in takers {
@@ -255,8 +261,20 @@ fn join_facts(sent: &Log, got: &Got, from: u64, out: &mut Measured) {
     }
 }
 
-/// Every reading of a crossing series is a crossing. A trigger names the last position of the batch it was evaluated
-/// on, so it answers the last crossing at or below it that no trigger answered yet.
+/// The last crossing of each call that leaves the condition of `series` other than it was, and how many crossings are
+/// merged with others. Every reading of the series is a crossing, and a caller sends all of its series' readings, a
+/// call at a time.
+fn crossings(sent: &Log, series: usize) -> (Vec<(Position, Sent)>, usize) {
+    let of: Vec<_> = sent.iter().filter(|(_, s)| s.series == series).collect();
+    let calls: Vec<_> = of.chunk_by(|a, b| a.1.sent == b.1.sent).collect();
+    let odd = calls.iter().filter(|c| c.len() % 2 == 1);
+    let last: Vec<_> = odd.map(|c| c[c.len() - 1]).map(|(p, s)| (*p, *s)).collect();
+    let merged = of.len() - last.len();
+    (last, merged)
+}
+
+/// A trigger names the last position of the batch it was evaluated on, so it answers the last crossing at or below it
+/// that no trigger answered yet; one passed over is missing.
 fn join_triggers(
     sent: &Log,
     got: &Got,
@@ -265,22 +283,22 @@ fn join_triggers(
     out: &mut Measured,
 ) {
     for (funnel, series) in funnels {
-        let mut waiting: Vec<(&Position, &Sent)> =
-            sent.iter().filter(|(_, s)| s.series == *series).collect();
-        waiting.reverse();
+        let (waiting, merged) = crossings(sent, *series);
+        out.merged += merged;
+        let mut waiting = waiting.into_iter().peekable();
         for (p, _, at) in got.iter().filter(|g| g.1 == Some(*funnel)) {
             let mut last = None;
-            while waiting.last().is_some_and(|(q, _)| *q <= p) {
-                out.merged += usize::from(last.is_some());
-                last = waiting.pop().map(|(_, s)| s);
+            while let Some((_, s)) = waiting.next_if(|(q, _)| q <= p) {
+                out.missing += usize::from(last.is_some());
+                last = Some(s);
             }
             match last {
                 None => out.repeated += 1,
-                Some(s) if s.intended >= from => out.samples.push(sample(s, *at)),
+                Some(s) if s.intended >= from => out.samples.push(sample(&s, *at)),
                 Some(_) => {}
             }
         }
-        out.missing += waiting.len();
+        out.missing += waiting.count();
     }
 }
 
@@ -319,6 +337,7 @@ pub fn command(dir: &Path, runs: usize, seed: u64, raw_file: Option<&Path>) {
                     window: secs(window),
                     seed: seed + r as u64,
                     stall: None,
+                    hold: Duration::ZERO,
                 };
                 let m = run(dir, &cell);
                 raw(

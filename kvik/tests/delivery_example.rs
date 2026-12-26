@@ -36,6 +36,7 @@ fn load(what: What, consumers: usize) -> latency::Cell {
         window: Duration::from_secs(1),
         seed: 3,
         stall: None,
+        hold: Duration::ZERO,
     }
 }
 
@@ -52,6 +53,24 @@ fn every_reading_sent_reaches_the_consumer_once_and_has_a_latency_sample() {
     let m = latency::run(&dir(), &load(What::Triggers, 1));
     assert_eq!((m.missing, m.repeated), (0, 0));
     assert!(m.samples.len() > 50, "{}", m.samples.len());
+}
+
+/// The last call of a stalled caller holds several crossings of a series, and an even number of them changes nothing.
+#[test]
+fn every_crossing_reaches_a_consumer_far_behind_the_load_and_a_call_that_changes_nothing_is_not_missing()
+ {
+    let ms = Duration::from_millis;
+    let cell = latency::Cell {
+        stall: Some((ms(750), ms(250))),
+        hold: ms(15),
+        ..load(What::Triggers, 1)
+    };
+    let m = latency::run(&dir(), &cell);
+    assert_eq!((m.missing, m.repeated), (0, 0));
+    assert!(m.merged > 10, "{}", m.merged);
+    let waited = |s: &latency::Sample| s.received.saturating_sub(s.acked);
+    let longest = m.samples.iter().map(waited).max();
+    assert!(longest > Some(2_000_000_000), "{longest:?}");
 }
 
 #[test]
