@@ -122,7 +122,9 @@ pub(super) fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
 /// Opens with the log on the rig's clock, so ticks move the job's deadlines.
 pub(super) fn open_on_clock(r: &Rig) -> Result<Arc<Writer>, crate::OpenError> {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
-    let w = r.try_open(Job::On);
+    // A look moves the clock a minute, in which a step may stand: its pacing by the share would wait out twenty.
+    let (fs, limits) = (Arc::new(r.fs.clone()), crate::config::Limits::default());
+    let w = r.try_open_with_share(fs, Job::On, limits, Some(1.0));
     super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
     w
 }
@@ -298,6 +300,8 @@ fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
             tick(&r);
             ticks += 1;
         } else {
+            // An idle job is asked again a second of this clock later.
+            r.clock.advance(Duration::from_millis(10));
             std::thread::sleep(Duration::from_millis(2));
         }
         lock(&job).merges >= 1

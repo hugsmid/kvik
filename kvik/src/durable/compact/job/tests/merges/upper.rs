@@ -366,8 +366,9 @@ fn a_damaged_part_of_a_split_week_is_repaired_as_that_part() {
     let (r, w, mut job) = week_due_with("week-split-repair", "a/c/other");
     job.settings.size_cap = 1;
     let id = w.store_id;
-    drive(&r, &mut job, 30);
-    assert_eq!(week_ranges(&r, &id), split_ranges());
+    drive_until(&r, &mut job, "the week split", |r| {
+        week_ranges(r, &id) == split_ranges()
+    });
     let holder = {
         let c = r.catalogue(&id);
         c.live()
