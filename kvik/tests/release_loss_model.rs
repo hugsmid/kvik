@@ -779,6 +779,30 @@ fn a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides() {
     ]);
 }
 
+/// Two recorded losses acknowledged each, then joined by a record under the lower identity: an entry of the higher over
+/// the whole range closes the one loss they are (Q-1108, Q-11591).
+#[test]
+fn a_joined_loss_closed_under_the_identity_folded_in_releases_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Ingest(0, 2),
+        Seal,
+        GapLoss(0),
+        Merge,
+        GapLoss(0),
+        AckLogLoss(192),
+        AckLogLoss(72),
+        Compact,
+        LogLoss(0),
+        Ingest(0, 1),
+        Seal,
+        AckLogLoss(146),
+        Advance(8 * DAY),
+        Release,
+    ]);
+    assert_eq!((c.released, c.released_over_log_loss), (1, 1));
+}
+
 #[test]
 fn an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules() {
     use Op::*;

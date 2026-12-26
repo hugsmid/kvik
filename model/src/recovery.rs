@@ -467,12 +467,21 @@ fn fold(f: &mut Loss, mut by: Loss, has_record: impl Fn(Position) -> bool) {
     f.absorbed.dedup();
 }
 
-/// Whether `ranges` together hold every position of `l`'s range;
-/// positions follow one another within a generation.
+/// Whether `ranges` together hold every position of `l`'s range.
 fn covers(l: &Loss, ranges: impl Iterator<Item = (Position, Position)>) -> bool {
     let (Some(first), Some(last)) = (l.first, l.last) else {
         return false;
     };
+    cover(first, last, ranges)
+}
+
+/// Whether `ranges` together hold every position of `first..=last`;
+/// positions follow one another within a generation.
+pub(crate) fn cover(
+    first: Position,
+    last: Position,
+    ranges: impl Iterator<Item = (Position, Position)>,
+) -> bool {
     let mut ranges: Vec<_> = ranges.collect();
     ranges.sort();
     let mut need = first;

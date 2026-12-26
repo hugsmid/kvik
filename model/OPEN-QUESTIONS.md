@@ -12851,6 +12851,9 @@ record names one identity only.
 and it has an entry of its own or closing records of outcome 1 or 2 alone cover it; an outcome 1 that a later record
 meets is not live. With operator entries only, this differs from before only where a record joins losses already
 closed without adding a position, which the model already reports closed.
+**Amended.** The model's release still asked for one entry of the loss's own identity over its whole range, so it held
+two acknowledged losses that a record had joined and an entry of the folded identity had closed; `Disk::log_losses`
+now follows the ruling. Pinned as `a_joined_loss_closed_under_the_identity_folded_in_releases_on_both_sides`.
 **Settle by.** Ruled.
 
 ## Q-11592 — I-5's oracle for the stage
