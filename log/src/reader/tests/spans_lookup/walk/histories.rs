@@ -386,3 +386,26 @@ fn a_segment_lost_in_part_above_one_that_the_summary_never_held_is_judged_as_one
         through_as_of(ops, (4 << 20, None)).unwrap();
     }
 }
+
+/// Q-13864: the summary was built while the second of the released segments was away, and nothing asked of the lookup
+/// needs the first.
+#[test]
+fn a_segment_back_and_released_since_the_summary_was_built_is_told_released() {
+    let ask = |times, above| {
+        Some(Ask {
+            series: 1,
+            times,
+            above,
+            upto: None,
+        })
+    };
+    let removed = vec![
+        (Op::Restore, None),
+        (Op::Remove(2), ask(None, Some(1_440))),
+        (Op::Remove(1), None),
+        (Op::Write(1, 6, 0), ask(None, None)),
+        (Op::Return(0), None),
+        (Op::Release(2), ask(Some((721, 20_245)), None)),
+    ];
+    history(removed);
+}

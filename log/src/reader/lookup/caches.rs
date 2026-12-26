@@ -87,6 +87,8 @@ pub(in crate::reader) struct Caches {
     pub(in crate::reader) away: std::collections::BTreeSet<(u32, u64)>,
     /// The one of them tried last.
     pub(in crate::reader) away_after: (u32, u64),
+    /// Whether one of them was not wholly lost by record when it was forgotten.
+    pub(super) untold: bool,
     /// Those found there, for the next build: a listing that misses one would have it found, and all built, each time.
     pub(super) back: Vec<SegmentName>,
     /// Segments a lookup took a fact from: one gone with no record naming its removal, nor losses over all of it
@@ -144,6 +146,7 @@ impl Default for Caches {
             maps: HashMap::new(),
             away: std::collections::BTreeSet::new(),
             away_after: (0, 0),
+            untold: false,
             back: Vec::new(),
             stood: BTreeMap::new(),
             listed: None,
@@ -457,18 +460,21 @@ impl Caches {
         }
     }
 
-    /// Settles, for a summary just built, which segments known before it lacks.
-    pub(super) fn settle_away(&mut self) {
+    /// Settles, for a summary just built, which segments known before it lacks; those of the one before it.
+    pub(super) fn settle_away(&mut self) -> Vec<SegmentName> {
         let Some(slots) = &self.slots else {
-            return;
+            return Vec::new();
         };
         let held = |id| slots.spans.slot_of(id).is_some();
         self.away.retain(|&(_, id)| !held(id));
-        if let Some(before) = self.before.take() {
-            let names = before.present().filter_map(|k| before.name(k));
-            let lacks: Vec<_> = names.filter(|n| !held(n.file_id)).collect();
-            self.note_away(lacks);
-        }
+        self.untold &= !self.away.is_empty();
+        let Some(before) = self.before.take() else {
+            return Vec::new();
+        };
+        let names = before.present().filter_map(|k| before.name(k));
+        let lacks: Vec<_> = names.filter(|n| !held(n.file_id)).collect();
+        self.note_away(lacks.iter().copied());
+        lacks
     }
 
     /// `room`: what the summary holds while it changes; it is out of [`Caches::slots`] then.

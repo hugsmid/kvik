@@ -226,6 +226,7 @@ impl LogReader {
             self.caches.stood.remove(&n.file_id);
             self.caches.drop_segment(n.file_id);
         }
+        self.caches.untold = self.caches.untold || self.untold(&vanished, mark);
         self.caches.note_away(vanished);
         Left::Forgotten
     }
@@ -441,6 +442,26 @@ impl LogReader {
             let _ = self.take_manifest();
         }
         Ok(())
+    }
+
+    /// [`LogReader::learn_released`] for a summary. It has met the releases of the segments it held; one it lacks may have
+    /// come back and been released since, with nothing in this call to ask for it (Q-13864). So the manifest is taken
+    /// where the summary passed over a segment that no record accounts for, and otherwise not.
+    pub(super) fn learn_released_since(&mut self, mark: &MarkSlot) {
+        let slots = self.caches.slots.as_ref();
+        let passed = (self.caches.untold && !self.caches.away.is_empty())
+            || slots.is_some_and(|s| !s.unexplained.is_empty())
+            // Nothing says where the older generations ended.
+            || (mark.generation > 0 && self.cfg.set_aside.ends().is_empty());
+        if passed {
+            let _ = self.follow_manifest(self.local().is_some() && self.cfg.published.is_some());
+        }
+    }
+
+    /// Whether one of the absent segments `of` is not wholly lost by record.
+    pub(super) fn untold(&self, of: &[SegmentName], mark: (u32, u64)) -> bool {
+        let lost = |n: &SegmentName| self.wholly_lost(n.file_id, n.generation, mark);
+        !of.iter().all(|n| matches!(lost(n), Ok(true)))
     }
 
     /// The epoch of the record that the manifest, as held, gives for released positions above `above`, unless the

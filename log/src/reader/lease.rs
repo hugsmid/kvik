@@ -59,7 +59,7 @@ impl LogReader {
     }
 
     /// Q-4511: takes the manifest; with the writer of this process running, only when it announced a later epoch.
-    fn follow_manifest(&mut self, local: bool) -> Result<(), ReaderError> {
+    pub(super) fn follow_manifest(&mut self, local: bool) -> Result<(), ReaderError> {
         if local && !self.announced() {
             self.manifest_current();
             Ok(())

@@ -27,7 +27,7 @@ pub(super) struct Slots {
     pub(super) spans: SealedSpans,
     /// The lowest segment of a generation and its base, where that is above 1 and nothing explains it: the listing may
     /// have missed the ones before it.
-    unexplained: Vec<(SegmentName, u64)>,
+    pub(super) unexplained: Vec<(SegmentName, u64)>,
     /// Segments a lookup took a fact from that have no slot and no name, and no record of it: they leave every range
     /// incomplete (Q-1066).
     pub(super) adrift: Vec<u64>,
@@ -249,7 +249,8 @@ impl LogReader {
         if let Some(slots) = &mut self.caches.slots {
             (slots.unexplained, slots.adrift) = (unexplained, adrift);
         }
-        self.caches.settle_away();
+        let lacks = self.caches.settle_away();
+        self.caches.untold = self.caches.untold || self.untold(&lacks, mark.segment());
     }
 
     /// Whether `base`, that of the lowest segment `n` of its generation, says that nothing is missing before it, or
