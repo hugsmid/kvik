@@ -13393,7 +13393,9 @@ file operations): the log's maintenance thread creating the segment ahead of use
 sync, a directory sync), the writes of the log directory's root and status files after an open, and the delivery
 thread's cursor writes after the emit's commit. All are the engine working as designed; the race was in the rig,
 which set its countdown and stopped the store by timing. The bridge now waits for the segment ahead and for a quiet
-file system before the countdown, and for a quiet file system before the stop. Measured on 256 histories of a fixed
+file system before the countdown, and for a quiet file system before the stop. The countdown counts operations on the
+log and the cursors alone (`MemFs::crash_after_in`): the tree's builder, the derived files and the leases are written
+at any time, which no quiet spell rules out on a busy machine. Measured on 256 histories of a fixed
 seed, six runs beside four busy loops: the crash windows hold the same operations in every run, and both backends
 agree in every run; 2 histories still end with a different `forget_above` between runs, inferred to be where the
 durable mark was last synced outside the window. Every ignored pin fails in 100 of 100 runs beside four busy loops.

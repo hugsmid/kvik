@@ -116,6 +116,8 @@ struct MemState {
     ops: Vec<MemOp>,
     /// Operations left before every operation fails.
     crash_in: Option<usize>,
+    /// The directories whose operations count towards it; none for all.
+    crash_of: Vec<PathBuf>,
     /// Creations, renames and removals not yet made durable by a directory sync, oldest first.
     names: Vec<NameChange>,
     /// [`FsFile::drop_cache`] calls, by path.
@@ -216,6 +218,7 @@ impl MemFs {
                 faults: Vec::new(),
                 ops: Vec::new(),
                 crash_in: None,
+                crash_of: Vec::new(),
                 names: Vec::new(),
                 cache_drops: BTreeMap::new(),
                 no_cache_drop: false,
@@ -280,7 +283,15 @@ impl MemFs {
     /// happen, then fails every operation, as if the process stopped there. [`MemFs::restart`] or a power loss
     /// ends it.
     pub fn crash_after(&self, n: usize) {
-        lock(&self.state).crash_in = Some(n);
+        self.crash_after_in(&[], n);
+    }
+
+    /// [`MemFs::crash_after`], with only the operations under `dirs` counted (all if empty): other threads' work
+    /// elsewhere then does not move the crash.
+    pub fn crash_after_in(&self, dirs: &[PathBuf], n: usize) {
+        let mut s = lock(&self.state);
+        s.crash_in = Some(n);
+        s.crash_of = dirs.to_vec();
     }
 
     /// Whether a crash planned by [`MemFs::crash_after`] has happened.
@@ -533,7 +544,10 @@ impl MemFs {
                 crashed = true;
                 err = Some(io::Error::other("the process has stopped"));
             }
-            Some(n) => s.crash_in = Some(n - 1),
+            Some(n) if s.crash_of.is_empty() || s.crash_of.iter().any(|d| path.starts_with(d)) => {
+                s.crash_in = Some(n - 1);
+            }
+            Some(_) => {}
             None => {}
         }
         if err.is_none() && matches!(op, FaultOp::Sync | FaultOp::SyncDir) && s.fail_syncs {

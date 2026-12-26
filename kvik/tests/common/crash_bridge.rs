@@ -106,7 +106,7 @@ impl Pair {
         Reading::new(id, self.w.clock.wall(), Value::F64(v))
     }
 
-    /// The durable store stops `ops` file operations into an emit of `reading`, the power going too with `power`
+    /// The durable store stops `ops` file operations on its log and cursors into an emit of `reading`, the power going too with `power`
     /// (every file back to what was synced). The model is given the emit if it reached the durable log and, with
     /// `power`, a power loss taking up to `lose` batches above its synced mark; the durable log then has as many of
     /// its last batches made invalid. Both open again holding the same facts.
@@ -124,7 +124,9 @@ impl Pair {
         await_segment_ahead(&self.w);
         await_quiet(&self.w);
         let from = self.w.fs.ops().len();
-        self.w.fs.crash_after(ops);
+        // Q-10552: the tree, the derived files and the leases are written by other threads at any time.
+        let counted = ["log", "cursors"].map(|d| Path::new(&self.w.dir).join(d));
+        self.w.fs.crash_after_in(&counted, ops);
         let _ = block_on(self.d().emit(std::slice::from_ref(&reading)));
         await_quiet(&self.w);
         let d = self.d.take().unwrap();
