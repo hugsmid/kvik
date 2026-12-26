@@ -312,6 +312,12 @@ fn a_restored_store_that_never_attaches_releases_nothing() {
     shut(s);
 }
 
+fn awaits_read_back(m: &crate::MaintenanceStats) -> bool {
+    m.awaiting_release
+        .as_deref()
+        .is_some_and(|w| w.starts_with("NoDeviceReadBack"))
+}
+
 /// Maintenance statistics after a fixed run of steps on a compacted store, with or without the file system's cache drop.
 fn released_with_cache_drop(drops: bool) -> crate::MaintenanceStats {
     let r = Rig::new();
@@ -348,6 +354,11 @@ fn released_with_cache_drop(drops: bool) -> crate::MaintenanceStats {
         crate::settle_retry::settle_retrying(|| s.settle());
         std::thread::sleep(Duration::from_millis(1));
     }
+    // A merge restarts the hold, and only the maintenance thread, at its own pace, merges and checks again.
+    until("the last check still waits for the hold", &r, &s, || {
+        let m = s.stats().maintenance;
+        m.released_segments > 0 || awaits_read_back(&m)
+    });
     let m = s.stats().maintenance;
     shut(s);
     m
@@ -369,12 +380,7 @@ fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the
     assert!(m.awaiting_release_bytes > 0, "{m:?}");
     // Nothing licensed: no release was recorded to be held at the unlink, and the check names the missing evidence.
     assert_eq!(m.held_at_unlink, 0, "{m:?}");
-    assert!(
-        m.awaiting_release
-            .as_deref()
-            .is_some_and(|w| w.starts_with("NoDeviceReadBack")),
-        "{m:?}"
-    );
+    assert!(awaits_read_back(&m), "{m:?}");
 }
 
 fn data_files(fs: &MemFs, dir: &str) -> usize {
