@@ -143,6 +143,8 @@ struct MemData {
     pending: Vec<Change>,
     /// Byte ranges whose write-back failed: clean but not durable until written again.
     lost: Vec<(usize, usize)>,
+    /// `pending` does not say all in which `bytes` differs from `durable`.
+    unsaid: bool,
 }
 
 impl MemData {
@@ -342,6 +344,8 @@ impl MemFs {
         if let Some(d) = s.files.get(path) {
             let mut g = lock(d);
             let d = &mut *g;
+            // A sync that wrote the pending changes again would undo it.
+            d.unsaid |= !d.pending.is_empty();
             for img in [&mut d.bytes, &mut d.durable] {
                 if img.len() < offset + bytes.len() {
                     img.resize(offset + bytes.len(), 0);
@@ -371,6 +375,7 @@ impl MemFs {
                         lock: file::Locked::default(),
                         pending: d.pending.clone(),
                         lost: d.lost.clone(),
+                        unsaid: d.unsaid,
                     }))
                 })
                 .clone()

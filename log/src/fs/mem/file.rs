@@ -29,6 +29,46 @@ pub(super) enum Hold {
     Exclusive,
 }
 
+impl MemData {
+    /// Makes the durable image what a sync leaves, with the changes alone where they say all: files are preallocated,
+    /// and a copy of the whole at every commit is most of a test's time.
+    fn sync(&mut self) {
+        if self.unsaid {
+            self.durable = self.synced_whole();
+            self.unsaid = !self.lost.is_empty();
+            self.pending.clear();
+            return;
+        }
+        for c in std::mem::take(&mut self.pending) {
+            match c {
+                Change::Len(n) => {
+                    self.durable.resize(n, 0);
+                    self.durable.shrink_to_fit();
+                }
+                Change::Write(at, b) => {
+                    let end = at + b.len();
+                    if self.durable.len() < end {
+                        self.durable.resize(end, 0);
+                    }
+                    self.durable[at..end].copy_from_slice(&b);
+                }
+            }
+        }
+        #[cfg(test)]
+        assert!(self.durable == self.synced_whole(), "{:?}", self.path);
+    }
+
+    fn synced_whole(&self) -> Vec<u8> {
+        let mut durable = self.bytes.clone();
+        for &(a, b) in &self.lost {
+            for i in a..b.min(durable.len()) {
+                durable[i] = self.durable.get(i).copied().unwrap_or(0);
+            }
+        }
+        durable
+    }
+}
+
 impl MemFile {
     fn path(&self) -> PathBuf {
         lock(&self.data).path.clone()
@@ -43,16 +83,7 @@ impl MemFile {
         let mut r = self.fs.check(FaultOp::Sync, &path, 0, 0);
         let mut d = lock(&self.data);
         match &mut r {
-            Ok(()) => {
-                let mut durable = d.bytes.clone();
-                for &(a, b) in &d.lost {
-                    for i in a..b.min(durable.len()) {
-                        durable[i] = d.durable.get(i).copied().unwrap_or(0);
-                    }
-                }
-                d.durable = durable;
-                d.pending.clear();
-            }
+            Ok(()) => d.sync(),
             // A failed write-back: the pages are clean but not on disk (Linux).
             Err(f) if !f.crashed => {
                 let ranges: Vec<_> = d
@@ -65,6 +96,7 @@ impl MemFile {
                     .collect();
                 d.lost.extend(ranges);
                 d.pending.clear();
+                d.unsaid = true;
             }
             Err(_) => {}
         }
@@ -186,6 +218,50 @@ impl Drop for MemFile {
             // A crash lets go of every lock before its handles are dropped.
             Hold::Shared => l.shared = l.shared.saturating_sub(1),
             Hold::Exclusive => l.exclusive = false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::fs::{Fs, OpenMode};
+
+    /// Each of these leaves the durable image short of the file by what no unsynced change says.
+    #[test]
+    fn a_sync_after_a_poke_or_a_failed_sync_leaves_the_whole_file_as_a_copy_would() {
+        for case in 0..3 {
+            let (fs, path) = (MemFs::new(), Path::new("f"));
+            let f = fs.open(path, OpenMode::CreateNew).unwrap();
+            f.write_at(b"aaaaaaaa", 0).unwrap();
+            f.sync_all().unwrap();
+            let want: (&[u8], &[u8]) = match case {
+                0 => {
+                    f.write_at(b"bbbb", 0).unwrap();
+                    fs.poke(path, 0, b"cc");
+                    (b"ccbbaaaa", b"ccbbaaaa")
+                }
+                1 => {
+                    f.write_at(b"bbbb", 0).unwrap();
+                    fs.fail_syncs(true);
+                    f.sync_all().unwrap_err();
+                    fs.fail_syncs(false);
+                    f.write_at(b"dd", 6).unwrap();
+                    (b"bbbbaadd", b"aaaaaadd")
+                }
+                _ => {
+                    f.set_len(4).unwrap();
+                    fs.fail_syncs(true);
+                    f.sync_all().unwrap_err();
+                    fs.fail_syncs(false);
+                    (b"aaaa", b"aaaa")
+                }
+            };
+            f.sync_all().unwrap();
+            let got = (fs.read(path).unwrap(), fs.read_durable(path).unwrap());
+            assert_eq!((&got.0[..], &got.1[..]), want, "{case}");
         }
     }
 }
