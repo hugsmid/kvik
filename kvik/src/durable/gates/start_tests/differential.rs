@@ -141,6 +141,10 @@ struct Run {
     /// Starts are judged off the lock.
     apart: bool,
     series: Vec<SeriesId>,
+    /// Read by no gate.
+    beyond: SeriesId,
+    /// A take replays; else its bound is no facts.
+    replay: bool,
     watched: usize,
     defined: usize,
     log: Vec<String>,
@@ -160,7 +164,10 @@ impl Run {
         rig.config = rig.config.clone().conditions(conditions);
         let w = rig.open();
         let series = SERIES.iter().map(|n| gauge(&w, n)).collect();
+        let beyond = gauge(&w, "yard/a/w");
         let mut run = Run {
+            beyond,
+            replay,
             rig,
             w,
             apart,
@@ -222,6 +229,14 @@ impl Run {
         format!("g{}", self.watched)
     }
 
+    /// Commits a fact no gate reads. While a transition is unconfirmed the checkpoint is a snapshot from before it, older
+    /// or newer by what the last pump took: with a bound of no facts that alone would decide between replay and reseed.
+    fn pass_the_bound(&self) {
+        let now = self.rig.clock.wall();
+        emit_all(&self.w, &[Reading::new(self.beyond, now, Value::F64(0.0))]);
+        self.w.hub().unwrap().run(|d, c| d.pump(c));
+    }
+
     fn step(&mut self, op: &Op) {
         match op {
             Op::Emit(s, v, back, step) => {
@@ -267,6 +282,9 @@ impl Run {
                 );
             }
             Op::Restart(away, during) => {
+                if !self.replay {
+                    self.pass_the_bound();
+                }
                 self.w.release("c");
                 self.w.shutdown().unwrap();
                 self.rig.clock.advance(secs(*away));
