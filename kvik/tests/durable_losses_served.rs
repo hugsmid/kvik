@@ -35,14 +35,16 @@ fn removed_served_segment(
     w: &World,
     read_between: impl Fn(&Store, kvik::SeriesId),
 ) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
-    removed_segment(w, true, read_between)
+    removed_segment(w, true, read_between, false)
 }
 
-/// [`removed_served_segment`], with compaction on or off.
+/// [`removed_served_segment`], with compaction on or off; with `read_past`, the store's reader reads every note before
+/// the removal.
 fn removed_segment(
     w: &World,
     compaction: bool,
     read_between: impl Fn(&Store, kvik::SeriesId),
+    read_past: bool,
 ) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
     let mut config = w.config();
     config.log.seal_interval = std::time::Duration::from_millis(20);
@@ -58,6 +60,9 @@ fn removed_segment(
     }
     if compaction {
         compacted(&s, 3);
+    }
+    if read_past {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
     }
     let (path, _) = w
         .segments()
@@ -138,22 +143,28 @@ fn a_store_whose_reader_read_a_removed_served_segment_reads_every_fact() {
 }
 
 /// Q-951, Q-11661: a store whose own reader had read from a removed segment no compacted file covers still fails
-/// its queries `NotAvailable`.
+/// its queries `NotAvailable`. The reason, and health, name the segment only where the reader had yet to read past it,
+/// which a checkpoint of the tree may have made it do (Q-13899).
 #[test]
 fn a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries() {
-    let w = World::new("loss-open-removed-uncovered-read");
-    let (s, id, _) = removed_segment(&w, false, |s, id| {
-        assert_eq!(history_of(&s.reader(), id).unwrap(), 2);
-    });
-    for _ in 0..2 {
-        let got = history_of(&s.reader(), id);
-        assert!(
-            matches!(&got, Err(kvik::QueryError::NotAvailable { reason }) if reason.contains("is missing")),
-            "{got:?}"
-        );
-        assert!(losses_unknown(&s.health()), "{:?}", s.health());
+    for read_past in [false, true] {
+        let w = World::new(&format!("loss-open-removed-uncovered-read-{read_past}"));
+        let read = |s: &Store, id| assert_eq!(history_of(&s.reader(), id).unwrap(), 2);
+        let (s, id, _) = removed_segment(&w, false, read, read_past);
+        for _ in 0..2 {
+            let got = history_of(&s.reader(), id);
+            let Err(kvik::QueryError::NotAvailable { reason }) = &got else {
+                panic!("{got:?}");
+            };
+            let past = reason == "a log segment that may hold the series cannot be read";
+            assert!(
+                past || !read_past && reason.contains("is missing"),
+                "{got:?}"
+            );
+            assert!(past || losses_unknown(&s.health()), "{:?}", s.health());
+        }
+        block_on(s.shutdown()).unwrap();
     }
-    block_on(s.shutdown()).unwrap();
 }
 
 /// Q-11662: after a power loss, the start passes over a removed segment the compacted files serve, and the store's

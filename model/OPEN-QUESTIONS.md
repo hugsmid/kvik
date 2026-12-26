@@ -438,6 +438,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13804 | §6 Gates, Transitions; Q-13449 | The starts still judged under the writer's lock (provisional, lead) |
 | Q-13805 | §7 Readers; Q-13449 | The log reader of a gate's start (provisional, lead) |
 | Q-13806 | §6 Gates, Resume; Q-8153; Q-13449 | What a take after a long time away still costs (provisional, lead) |
+| Q-13899 | §7 Readers; §8 Attention; Q-951, Q-11596 | Health while a lookup fails over a missing segment the reader had read past (open, lead) |
 
 | Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
 | Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
@@ -9130,6 +9131,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13804 | 1.0 | Provisional: left under the lock |
 | Q-13805 | 1.0 | Provisional: one for each call that has a start to judge |
 | Q-13806 | 1.0 | Provisional: left as it is, bounded by `conditions.replay_max` |
+| Q-13899 | 1.0 | Open: health stays `Ok`; recommended: a lookup notes the missing segment as a round does |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -20575,3 +20577,18 @@ wake, 10 of 10 runs fail.
 **Decision.** The comparison takes what the event gives: the call's number, the facts and those picked, whether it is
 durable, its floor and the result its writer was given. With the same delays 10 of 10 runs pass.
 **Settle by.** Settled.
+
+## Q-13899 — Health while a lookup fails over a missing segment the reader had read past (lead)
+Lead, reads. A sealed segment that no compacted file covers is removed with no record. Where the store's own reader had
+yet to read past it, the next round meets the absence: every query fails `NotAvailable` naming the segment, and health
+is degraded by `LossesUnknown` (Q-11596). Where the reader had read past it, by a query or by a checkpoint of the tree,
+the round goes on, and a lookup that needs the segment fails `NotAvailable` with "a log segment that may hold the series
+cannot be read". Nothing notes that, so health stays `Ok` while the queries fail: measured over hours of the store's
+clock, after a further seal, and in the store opened again; a reader process says `Ok` over the same log too. So a
+segment noted in the first order is forgotten at a restart as well.
+**Provisional default.** Left as it is: the queries fail, and none answers without the facts.
+**Recommended.** A lookup that meets a missing segment notes it as the round does, in a store and in a reader process,
+until a lookup finds it back or losses hold it. That needs the lookup to say which segment it missed, where today it
+says only which ranges are incomplete. Both orders, with what each reports today, are in
+`a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`.
+**Settle by.** 1.0.
