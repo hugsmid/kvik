@@ -144,9 +144,10 @@ impl Ctx<'_> {
     }
 }
 
-/// The writer's durable position and synced mark, read before the turn's clocks: a batch committed later would be taken
-/// as of an instant before its commit, its fact then in the future (`spec.md` §4 Future facts; Q-1119).
-#[derive(Clone, Copy, Debug)]
+/// The writer's durable position and synced mark as the turn's clocks were read. A batch committed later would be taken
+/// as of an instant before its commit, its fact then in the future (`spec.md` §4 Future facts); one committed earlier
+/// and left would be passed by the turn's timers (Q-1119).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bound {
     pub(super) durable: LogPos,
     pub(super) mark_synced: LogPos,

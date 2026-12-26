@@ -173,6 +173,21 @@ impl Hub {
         }
     }
 
+    /// The turn's bound and clocks, with no batch committed between the two: see [`Bound`].
+    fn bounded(&self, watch: Option<&Watch>) -> (Option<Bound>, Stamp) {
+        let mut bound = watch.map(Bound::of);
+        loop {
+            #[cfg(test)]
+            crate::durable::pause::at(&self.dir, crate::durable::pause::Point::TurnClocks);
+            let at = self.stamp();
+            let again = watch.map(Bound::of);
+            if again == bound {
+                return (bound, at);
+            }
+            bound = again;
+        }
+    }
+
     fn stamp(&self) -> Stamp {
         Stamp {
             now: self.clocks.now(),
@@ -223,13 +238,10 @@ impl Hub {
     pub(crate) fn run_quiet<R>(&self, f: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> R) -> R {
         let watch = self.watch();
         let mut d = lock(&self.deliverer);
-        // Before the clocks, and those before the acknowledgements: see [`Bound`].
-        let bound = watch.as_ref().map(Bound::of);
         // The clocks are read once the deliverer is held: a call that waited for it acts at the time after the wait,
-        // never at one from before it (a condition runner created in the past would fire early).
-        let wall = self.env.clock.wall().0;
-        let now = self.clocks.now();
-        let mono = i64::try_from(self.env.clock.monotonic().0).unwrap_or(i64::MAX);
+        // never at one from before it (a condition runner created in the past would fire early). The acknowledgements
+        // are taken after them.
+        let (bound, Stamp { now, wall, mono }) = self.bounded(watch.as_ref());
         let acked = lock(&self.acked).take(d.head);
         // Kept by the deliverer whatever `f` does: a call that takes no batch must not drop an instant (Q-1119).
         d.note_acked(acked);

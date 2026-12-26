@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
 use crate::config::StoreConfig;
 use crate::consume::{Condition, DeliveryKind, Funnel, Select, Start};
-use crate::durable::pause::{Hold, Point};
+use crate::durable::pause::{Call, Hold, Point};
 use crate::durable::tests::wait;
 use crate::durable::{Emitted, Writer};
 use crate::env::{Env, ManualClock, MemFs};
@@ -194,6 +195,47 @@ fn a_batch_committed_while_a_turn_runs_is_taken_as_of_its_own_acknowledgement() 
         }
     }
     assert_eq!(causes, [crate::consume::TriggerCause::Fact]);
+    drop(held);
+    r.w.shutdown().unwrap();
+}
+
+/// The batch ends a silence a millisecond before it would be reported, and the clocks are read after that.
+#[test]
+fn a_batch_acknowledged_before_the_turn_s_clocks_are_read_is_taken_before_its_timers_run() {
+    const MS: Duration = Duration::from_millis(1);
+    let r = Arc::new(rig("before-clocks"));
+    let held = Hold::new(&r.dir, Point::DeliverThread);
+    r.emit();
+    let drain = || {
+        let (mut facts, mut stale) = (0, 0);
+        while let Some(d) = r.w.poll_delivery("c", None).unwrap() {
+            match d.kind {
+                DeliveryKind::Fact(_) => facts += 1,
+                DeliveryKind::Trigger(_) => stale += 1,
+                k => panic!("{k:?}"),
+            }
+        }
+        (facts, stale)
+    };
+    assert_eq!(drain(), (1, 0));
+    let staleness = r.w.hub().unwrap().run_quiet(|d, _| {
+        let s = d.view.registry.get(r.id.0).unwrap();
+        u64::try_from(s.def.staleness.unwrap()).unwrap()
+    });
+    let limit = Duration::from_nanos(staleness) + Duration::from_secs(1);
+    r.clock.advance(limit - MS);
+    let once = AtomicBool::new(false);
+    let rig = r.clone();
+    let hook = Call::new(&r.dir, Point::TurnClocks, move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            rig.emit();
+            rig.clock.advance(2 * MS);
+        }
+    });
+    assert_eq!(drain(), (1, 0), "a silence that had ended was reported");
+    drop(hook);
+    r.clock.advance(limit);
+    assert_eq!(drain(), (0, 1));
     drop(held);
     r.w.shutdown().unwrap();
 }
