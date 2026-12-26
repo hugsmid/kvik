@@ -124,7 +124,6 @@ impl Side {
         let live = self.rig.segments();
         let all: Vec<_> = self.rig.sealed.keys().copied().collect();
         let original = all[original % all.len()];
-        let top = self.rig.top();
         let at = |file_id| SegmentName {
             file_id,
             ..original
@@ -135,6 +134,11 @@ impl Side {
             .map(at)
             .filter(|n| *n != original && !names.iter().any(|x| x.file_id == n.file_id))
             .collect();
+        if matches!(place, Place::Above) || (matches!(place, Place::Below) && below.is_empty()) {
+            // Closed before the highest id is read: until then the writer may create the next one (Q-13691).
+            self.rig.close();
+        }
+        let top = self.rig.top();
         let name = match place {
             Place::Below if !below.is_empty() => below[free % below.len()],
             Place::Below | Place::Above => at(top + 1),
@@ -146,9 +150,6 @@ impl Side {
         };
         if self.rig.copies.contains_key(&name) {
             return;
-        }
-        if name.file_id == top + 1 {
-            self.rig.close();
         }
         let bytes = self.rig.sealed[&original].clone();
         self.rig.put(name, &bytes);
@@ -333,15 +334,8 @@ fn a_copy_with_any_byte_changed_is_refused() {
     let bytes = r.sealed[&original].clone();
     let check = |r: &mut Rig| {
         r.close();
-        // Just above the highest sealed segment: a reader's open ends its look a few absent ids above the mark
-        // (Q-12819), and unsealed files that starts left may lie higher.
-        let names = r.names();
-        let sealed = names.iter().rfind(|n| n.sealed).unwrap().file_id;
-        let file_id = (sealed + 1..)
-            .find(|id| names.iter().all(|n| n.file_id != *id))
-            .unwrap();
         let name = SegmentName {
-            file_id,
+            file_id: r.above_sealed(),
             ..original
         };
         let held = std::cell::RefCell::new(&mut *r);

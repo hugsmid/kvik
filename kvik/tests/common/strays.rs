@@ -108,6 +108,16 @@ impl Rig {
         self.names().last().map_or(0, |n| n.file_id)
     }
 
+    /// The first free id above the highest sealed segment: a reader's open ends its look a few absent ids above the mark
+    /// (Q-12819), and unsealed files that starts left may lie higher.
+    pub fn above_sealed(&self) -> u64 {
+        let names = self.names();
+        let sealed = names.iter().rfind(|n| n.sealed).unwrap().file_id;
+        (sealed + 1..)
+            .find(|id| names.iter().all(|n| n.file_id != *id))
+            .unwrap()
+    }
+
     /// Ten readings, and a wait until the segment that holds them is sealed.
     pub fn seal(&mut self) {
         let facts: Vec<_> = (self.next..self.next + 10)

@@ -132,7 +132,7 @@ fn a_changed_copy_is_refused_before_and_after_the_release() {
     bytes[last] ^= 1;
     r.close();
     let name = SegmentName {
-        file_id: r.top() + 1,
+        file_id: r.above_sealed(),
         ..original
     };
     let path = r.path(name);
