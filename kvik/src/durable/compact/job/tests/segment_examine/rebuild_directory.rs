@@ -178,14 +178,16 @@ fn a_rebuild_brings_the_log_directory_up_to_the_new_file_with_no_restart() {
 fn readers_see_the_same_facts_before_and_after_the_rebuild() {
     for at in [Lost::Head, Lost::Middle, Lost::Tail] {
         let (r, id, d) = between(&format!("rebuild-readers-{at:?}"));
+        let by_hand = ByHand::new();
         let w = r.open(Job::ListOnly);
+        drop(by_hand);
         w.wait_scan();
         let mut want = facts(&w.reader().unwrap());
         let (a, z) = lose(&r, &w, &d, at);
         want.retain(|s, _| !(a..=z).contains(s));
         // Recorded in this run, and rebuilt in the next.
         let mut e = examine(&r, &w, &d);
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         assert_eq!((losses(&r, &id, &d).len(), restated(&r, &id)), (1, 0));
         let before = other(&r);
         let (was, cause) = (facts(&before), shown(&before));
@@ -221,11 +223,13 @@ fn readers_see_the_same_facts_before_and_after_the_rebuild() {
 fn a_loss_cut_off_a_rebuilt_segment_stays_shown_once_a_compacted_file_spans_it() {
     for at in [Lost::Head, Lost::Middle, Lost::Tail] {
         let (r, id, d) = between(&format!("rebuild-spanned-{at:?}"));
+        let by_hand = ByHand::new();
         let w = r.open(Job::ListOnly);
+        drop(by_hand);
         w.wait_scan();
         let (a, z) = lose(&r, &w, &d, at);
         let mut e = examine(&r, &w, &d);
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         let cause = shown(&other(&r));
         assert_eq!(cause.len(), 1, "{at:?}");
         w.shutdown().unwrap();

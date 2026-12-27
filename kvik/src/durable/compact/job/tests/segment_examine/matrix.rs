@@ -206,11 +206,13 @@ fn a_restored_unattached_store_shows_awaiting_operator_from_the_open() {
     use kvik_files::catalogue::Tier;
     use kvik_files::tier::{CopyVerified, DeepCopy};
     let r = listed_store("guard-open");
+    let by_hand = ByHand::new();
     let w = r.open(Job::ListOnly);
+    drop(by_hand);
     let d = middle(&r, &w.store_id);
     damage(&r, &d);
     let mut e = examine(&r, &w, &d);
-    settle(&r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     let copy = CopyVerified {
         file: d.clone(),
         tier: Tier::Deep,
@@ -245,13 +247,14 @@ fn a_restored_unattached_store_shows_awaiting_operator_from_the_open() {
 #[test]
 fn a_loss_recorded_after_its_segments_finding_was_seen_alerts_by_itself() {
     use kvik_files::record::Body;
+    let _by_hand = ByHand::new();
     let r = listed_store("seen-first");
     let w = r.open(Job::ListOnly);
     let id = w.store_id;
     let d = middle(&r, &id);
     damage(&r, &d);
     let mut e = examine(&r, &w, &d);
-    settle(&r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     alerts_only(&w, &d);
     let Alert::Corruption(finding) = w.attention().remove(0) else {
         panic!("not a corruption");

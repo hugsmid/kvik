@@ -473,7 +473,8 @@ impl Writer {
             .unzip();
         let cover = super::repair::rebuild::Cover::default();
         // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
-        let examine = job.as_ref().and(opening.as_ref()).map(|_| {
+        let examines = opening.as_ref().filter(|_| super::repair::segment::runs());
+        let examine = job.as_ref().and(examines).map(|_| {
             super::repair::segment::Examine::new(super::repair::segment::Parts {
                 fs: env.fs.clone(),
                 dir: dir.clone(),

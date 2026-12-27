@@ -95,7 +95,7 @@ fn a_damaged_segment_under_a_compacted_run_records_no_loss() {
     damage(&r, &d);
     let mut e = examine(&r, &w, &d);
     for _ in 0..4 {
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         r.clock.advance(kvik_log::writer::DESCRIBE_RETRY_MAX);
     }
     assert_eq!(e.examined(d.file_id).map(|x| x.row()), Some(3));
@@ -150,7 +150,7 @@ fn a_segment_under_a_damaged_compacted_file_records_its_loss() {
             latch.mark_damaged(file, "found".into());
         }
         let mut e = examine_with(&r, &w, &d, latch);
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         let got = losses(&r, &w.store_id, &d);
         assert_eq!(got.len(), 1, "unsupported {unsupported}");
         assert_eq!(got[0].file_id, d.file_id);
@@ -165,6 +165,7 @@ fn a_segment_under_a_damaged_compacted_file_records_its_loss() {
 
 #[test]
 fn a_record_built_from_a_description_taken_before_the_restatement_is_not_appended() {
+    let _by_hand = ByHand::new();
     let r = listed_store("loss-restated");
     let w = r.open(Job::ListOnly);
     let d = first_listed(&r, &w.store_id);
@@ -246,6 +247,7 @@ fn damage_two(r: &Rig, w: &Writer, d: &FileDescription) {
 
 #[test]
 fn a_crash_at_each_write_of_the_losses_ends_with_one_record_per_region_after_the_next_run() {
+    let _by_hand = ByHand::new();
     let mut reached = [false; 2];
     // The writer's own threads share the op counter, so one sweep may step over a point.
     for sweep in 0..20 {
@@ -283,7 +285,7 @@ fn crash_sweep(sweep: usize, [quarantined_only, one_of_two]: &mut [bool; 2]) {
         }
         let w = r.open(Job::ListOnly);
         let mut e = examine(&r, &w, &d);
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         let got = losses(&r, &id, &d);
         assert_eq!(got.len(), 2, "n = {n}, crashed {crashed}: {got:#?}");
         assert_ne!(got[0].identity, got[1].identity, "n = {n}");
@@ -315,7 +317,7 @@ fn an_uncovered_damaged_segment_keeps_segment_damaged_across_a_restart() {
     // Nothing survives, so no rebuild clears the finding.
     super::matrix::damage_whole(&r, &w, &d);
     let mut e = examine(&r, &w, &d);
-    settle(&r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     assert!(names_damaged(&w, d.file_id), "the check gave it up");
     w.shutdown().unwrap();
     let w = r.open(Job::ListOnly);
@@ -332,7 +334,9 @@ fn an_uncovered_damaged_segment_keeps_segment_damaged_across_a_restart() {
 #[test]
 fn the_store_records_the_loss_of_a_segment_an_earlier_run_only_quarantined() {
     let r = listed_store("loss-resumed");
+    let by_hand = ByHand::new();
     let w = r.open(Job::ListOnly);
+    drop(by_hand);
     let id = w.store_id;
     let d = first_listed(&r, &id);
     damage(&r, &d);
@@ -365,6 +369,7 @@ fn stamp(r: &Rig, store_id: &[u8; 16]) -> Option<kvik_log::mark::ResetStamp> {
 /// and the others stay.
 #[test]
 fn a_query_across_the_range_serves_the_kept_facts_before_and_after_the_record() {
+    let _by_hand = ByHand::new();
     let (r, w, d) = batched("loss-query", |n| n > 3);
     // A batch follows each damaged one, and the start's scan meets both: damage to a segment's last batch is reported
     // up to the mark by that scan, over sound facts (Q-12742).
@@ -393,7 +398,7 @@ fn a_query_across_the_range_serves_the_kept_facts_before_and_after_the_record() 
     });
     let gone = lost(&r, w.store_id, &d);
     let mut e = examine(&r, &w, &d);
-    settle(&r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     assert_eq!(losses(&r, &w.store_id, &d).len(), 2);
     let kept = |p: &crate::Position| {
         !gone

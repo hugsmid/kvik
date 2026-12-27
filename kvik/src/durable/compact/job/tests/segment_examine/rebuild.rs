@@ -59,7 +59,7 @@ fn examine_through(r: &Rig, w: &Writer, d: &FileDescription) {
         reread: Box::new(|_| {}),
     });
     for _ in 0..4 {
-        settle(r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         r.clock.advance(kvik_log::writer::DESCRIBE_RETRY_MAX);
     }
 }
@@ -152,12 +152,14 @@ fn a_damaged_segment_with_no_backup_is_recorded_rebuilt_compacted_and_released()
 
 #[test]
 fn a_report_shows_the_recorded_cause_after_the_range_is_zero_filled() {
+    let by_hand = ByHand::new();
     let (r, w, d) = three_batches("rebuild-cause");
+    drop(by_hand);
     let id = w.store_id;
     damage_batch(&r, &w, &d, 1);
     // The batch's commit block is still there when the loss is found, and zero once rebuilt.
     let mut e = examine(&r, &w, &d);
-    settle(&r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     let before = data_lost(&w);
     assert_eq!(before.len(), 1, "{before:#?}");
     let at = losses(&r, &id, &d)[0].clone();
@@ -277,7 +279,9 @@ fn a_healthy_segment_with_a_series_batches_block_is_never_rebuilt() {
 
 #[test]
 fn a_damaged_segment_a_compacted_file_names_is_left_to_the_release() {
+    let by_hand = ByHand::new();
     let (r, w, d) = compacted("rebuild-covered");
+    drop(by_hand);
     let id = w.store_id;
     damage(&r, &d);
     let was = bytes(&r, &d);

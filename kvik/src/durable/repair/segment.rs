@@ -34,6 +34,20 @@ mod series_tests;
 #[cfg(test)]
 pub(crate) mod tests;
 
+#[cfg(test)]
+thread_local! {
+    /// Cleared by a test that steps an examination by hand: a store opened on this thread has none of its own then.
+    pub(crate) static OWN_EXAMINATION: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether a store opened on this thread examines its segments itself.
+pub(crate) fn runs() -> bool {
+    #[cfg(test)]
+    return OWN_EXAMINATION.get();
+    #[cfg(not(test))]
+    true
+}
+
 /// What put a segment up for examination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Why {
@@ -254,6 +268,31 @@ impl Examine {
     #[cfg(test)]
     pub(crate) fn over(&mut self, segments: Box<dyn Segments>) {
         self.segments = segments;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    /// What is held, for the message of a wait that failed.
+    #[cfg(test)]
+    pub(crate) fn state(&self) -> String {
+        let rows: Vec<_> = self.examined.iter().map(|(f, e)| (*f, e.row())).collect();
+        let check = self.check.as_ref().map(|h| h.damaged_segments());
+        let check = check.map(|v| v.into_iter().map(|(f, _)| f).collect::<Vec<_>>());
+        format!(
+            "at {}: rows {rows:?}, retry {:?}, reading {}, judging {}, to record {:?}, owed {:?}, findings {:?}, \
+             check {check:?}, found {:?}",
+            self.mono(),
+            self.retry,
+            self.reading(),
+            self.judging.is_some(),
+            self.to_record.as_ref().map(|r| r.0),
+            self.owed,
+            self.findings,
+            self.latch.found_segments(),
+        )
     }
 
     #[cfg(test)]
