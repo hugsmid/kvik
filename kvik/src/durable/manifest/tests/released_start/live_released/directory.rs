@@ -63,6 +63,46 @@ fn a_seeded_restart_waits_for_the_directory_of_a_run_whose_start_work_is_not_don
     restart(&r, w, true).shutdown().unwrap();
 }
 
+/// The bad fact of the highest version lies below the directory; a bad and a good one of a lower version above it.
+#[test]
+fn a_reader_on_a_directory_takes_no_version_that_a_bad_one_below_it_outranks() {
+    let (r, w, _) = sealed_store("live-directory-outranked", 0);
+    let spec = SeriesSpec::new("q/v/0", Kind::Text, "").versioned(ChangedAtKind::Version);
+    let (w, ids) = define_many(&r, w, &[spec]);
+    let start = r.clock.wall().0;
+    let put = |h: i64, value: Option<&str>, quality, version| {
+        let value = value.map_or(Value::Absent, |v| Value::Text(v.into()));
+        let mut x = Reading::new(ids[0], Timestamp(start + h * HOUR), value).with_quality(quality);
+        x.changed_at = Some(version);
+        ticking(&r, || {
+            wait(w.emit(&[x], Intent::Normal, true).unwrap());
+        });
+    };
+    put(-5, Some("IN FORCE"), Quality::Good, 3);
+    put(8, Some("WRONG"), Quality::Bad, 2);
+    let durable_at = w.log().as_ref().unwrap().stats().durable;
+    await_series_directory(&r, &w, durable_at);
+    put(8, None, Quality::Good, 0);
+    put(8, Some("OUTRANKED"), Quality::Good, 0);
+    for seeded in [true, false] {
+        if !seeded {
+            void(&r);
+        }
+        let reader = open_reader(&r);
+        reader.refresh().unwrap();
+        let d = durable(&reader);
+        assert_eq!(d.seeded(), seeded);
+        let v = d.snapshot().unwrap();
+        let live = crate::durable::read::latest::live(&d, &v, ids[0], start + 9 * HOUR);
+        assert_eq!(
+            value(&live),
+            note(start - 5 * HOUR, "IN FORCE"),
+            "seeded {seeded}"
+        );
+    }
+    w.shutdown().unwrap();
+}
+
 #[test]
 fn the_directory_of_an_unseeded_start_over_a_released_prefix_never_hides_a_released_fact() {
     for (n, older) in [(1, false), (1, true), (100, false), (100, true)] {

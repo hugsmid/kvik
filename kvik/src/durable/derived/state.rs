@@ -220,22 +220,15 @@ impl State {
             }
             return false;
         }
-        match self.bad.get(&k.t) {
-            Some(b) if *b > rank => true,
-            Some(_) => {
-                self.bad.remove(&k.t);
-                false
-            }
-            None => {
-                if self.bad_unknown.is_some_and(|u| u >= k.t)
-                    && self.candidate.is_none_or(|c| c.t < k.t)
-                {
-                    self.ahead_lost = true;
-                    self.pending_more = true;
-                }
-                false
-            }
+        if self.bad.get(&k.t).is_some_and(|b| *b > rank) {
+            return true;
         }
+        self.bad.remove(&k.t);
+        if self.bad_unknown.is_some_and(|u| u >= k.t) && self.candidate.is_none_or(|c| c.t < k.t) {
+            self.ahead_lost = true;
+            self.pending_more = true;
+        }
+        false
     }
 
     /// A fact ahead of the horizon: the earliest and latest good ones are kept, any between only counted.

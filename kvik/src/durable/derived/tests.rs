@@ -614,6 +614,15 @@ fn a_continued_versioned_series_does_not_take_a_version_a_bad_one_before_the_fil
 }
 
 #[test]
+fn a_bad_version_after_the_file_does_not_hide_that_one_before_it_may_outrank_a_good_one() {
+    // Before the file: a good fact at t = 2 s and a bad one at t = 5 s of version 3. After it, both at t = 5 s and
+    // version 1: a bad one, then a good one.
+    let h = versioned(&[&[(1, 3, 0)], &[(3, 0, 3)], &[(2, 0, 1)], &[(1, 3, 1)]]);
+    let e = continue_after(&h, 2);
+    assert!(e.candidate_unsure || e.candidate.is_some_and(|c| c.t == T0 + 2 * S));
+}
+
+#[test]
 fn a_continued_pending_fact_of_a_versioned_series_has_no_rank_to_keep_it() {
     // Before the file: version 3 of t = 30 s, ahead. After it: version 1 of the same `t`, which it outranks.
     let h = versioned(&[&[(29, 3, 3)], &[(28, 3, 1)], &[(0, 3, 0)]]);
