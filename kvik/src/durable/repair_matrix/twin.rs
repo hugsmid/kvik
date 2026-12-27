@@ -476,18 +476,20 @@ impl Twin {
     }
 
     /// The first position of `l` in no listed file: that of a file of run 4 swapped back in is left out while its
-    /// sibling is lost (Q-11121, Q-12880).
+    /// sibling is lost (Q-11121, Q-12880), or found damaged again before its own copy is in (Q-13684).
     pub(super) fn first_listed(&self, l: &Loss, state: Option<LossState>) -> Option<P> {
         use kvik_model::recovery::Outcome::Restored;
         if let Some(LossState::Copying | LossState::Closed(Restored(_))) = state {
             return l.first;
         }
         let d = &self.model.disk;
+        let ids: Vec<P> = l.identities().collect();
         let lost = d.lost_files();
-        let still = lost
-            .iter()
-            .filter(|(_, id, _)| l.identities().any(|i| i == *id));
+        let still = lost.iter().filter(|(_, id, _)| ids.contains(id));
         let from = still.filter_map(|(f, ..)| Some(d.span(*f)?.0)).min();
+        let of_loss = d.files_of_loss(&ids);
+        let damaged = of_loss.intersection(&d.quarantined);
+        let from = from.or_else(|| damaged.filter_map(|f| Some(d.span(*f)?.0)).min());
         from.max(l.first)
     }
 }

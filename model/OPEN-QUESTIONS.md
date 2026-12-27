@@ -17736,6 +17736,9 @@ out the first positions the listed file serves (Q-12880), and the model does not
 again the store and a reader each report them once more from their own read of it on.
 **Provisional default (recommended).** The matrix compares the store's count with the positions its catalogue records
 for the files lost under the loss, and the model's with its own, and takes the store's first position in (b) and (c).
+**Amended.** The same holds of (b) with the other file listed again but found damaged anew, which keeps the loss open
+(Q-13684): the store starts the report at the first position of that file, since the undamaged one serves those below.
+`a_loss_open_for_a_file_damaged_again_alone_starts_at_that_file`.
 **Settle by.** A model whose files hold only their own days.
 
 ## Q-13130 — `record_file_lost` on a store with copies and no source of them (lead)

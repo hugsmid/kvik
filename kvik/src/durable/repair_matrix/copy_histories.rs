@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, TestRunner};
 
-use super::base::{FILES, LOWER, UPPER};
+use super::base::{FILES, LOWER, ONE, TWO, UPPER};
 use super::histories::{self, Cover, World};
 use super::*;
 use crate::durable::repair_copy::COPY_WAIT;
@@ -356,6 +356,21 @@ fn naming_a_loss_with_one_file_back_and_the_copy_of_the_other_coming_sees_nothin
     let mut cover = Cover::default();
     run(&ops, &mut cover);
     assert_eq!((cover.swapped, cover.closed_by_turn), (1, 0));
+}
+
+/// Q-13129: the store reports the loss from the first position of `UPPER`, which `LOWER`, back, does not serve.
+#[test]
+fn a_loss_open_for_a_file_damaged_again_alone_starts_at_that_file() {
+    let ops = [
+        Op::GiveUp(UPPER, false),
+        Op::Fault(histories::Op::Damage(TWO, false)),
+        Op::JudgedLost(TWO, false),
+        Op::GiveUp(LOWER, false),
+        Op::Fault(histories::Op::Damage(UPPER, false)),
+        Op::GiveUp(ONE, true),
+        Op::CopySteps,
+    ];
+    run(&ops, &mut Cover::default());
 }
 
 /// Q-13684: the loss is closed at the swap of the file damaged again, not at that of the last one lost.
