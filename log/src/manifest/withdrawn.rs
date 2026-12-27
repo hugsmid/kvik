@@ -25,7 +25,7 @@ pub(crate) fn withdrawn_ranges(
         let (v, None) = (files.next()?, files.next()) else {
             return None;
         };
-        let &[(generation, file_id)] = named.as_slice() else {
+        let &[((generation, file_id), _)] = named.as_slice() else {
             return None;
         };
         let (first, last) = (position(v.get(16..28)?)?, position(v.get(28..40)?)?);

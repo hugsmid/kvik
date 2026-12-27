@@ -102,6 +102,7 @@ impl LogReader {
                 generation: mark.generation,
                 last_sequence: mark.last_sequence,
                 mark_file: mark.file_id,
+                planned_end: None,
                 lost,
                 budget: &unbounded,
                 above: None,
@@ -110,7 +111,7 @@ impl LogReader {
             };
             let read = self.lookup_segment(name, limit, &query, &mut out.facts);
             out.segments_read += 1;
-            if !read {
+            if !read.whole {
                 for i in at {
                     out.complete[i] = false;
                 }

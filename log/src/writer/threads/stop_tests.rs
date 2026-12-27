@@ -3,10 +3,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use super::super::directories::{DirectoryOptions, SealHook, SeriesEntries};
+use super::super::directories::{
+    Directories, DirectoryOptions, SealHook, SeriesEntries, StatusContent,
+};
 use super::super::{MarkSync, Position, WriterConfig};
 use super::{Fault, Log, LogWriter, SystemClock, Watch, lock};
 use crate::content::Item;
+use crate::directory::status::{StatusFile, health, stop};
+use crate::directory::{Family, Frame, read_latest, write_file};
 use crate::facts::{FactFlags, FactRow, Quality, Value};
 use crate::fs::MemFs;
 use crate::store::{NewStore, StoreDir};
@@ -151,4 +155,111 @@ fn a_hook_step_asking_for_a_mark_sync_while_the_writer_finishes_its_seals_does_n
         synced.as_ref().is_ok_and(|p| *p >= durable),
         "the mark sync a hook asks for during the seal wait is served: {synced:?}"
     );
+}
+
+struct Healthy;
+
+impl SealHook for Healthy {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+    fn status(&self) -> Option<StatusContent> {
+        Some(StatusContent::default())
+    }
+}
+
+fn writer(fs: &MemFs) -> LogWriter {
+    let new = NewStore {
+        store_id: [1; 16],
+        created_at: 0,
+        site_zone: "Etc/UTC".into(),
+        tzdata: "2026a".into(),
+        software: "test".into(),
+    };
+    let store = StoreDir::open(Arc::new(fs.clone()), Path::new("s"), Some(&new)).unwrap();
+    let cfg = WriterConfig::default();
+    LogWriter::open(store, cfg, Some([2; 16]), Duration::ZERO, 0).unwrap()
+}
+
+fn newest(fs: &MemFs) -> Option<(Frame, StatusFile)> {
+    read_latest(fs, Path::new("s"), Family::Status, |b| {
+        StatusFile::decode(b, &[1; 16])
+    })
+    .unwrap()
+}
+
+/// Neither the start's work nor a stop has listed `derived/`, as where its listing failed.
+#[test]
+fn a_clean_stop_takes_an_id_above_those_on_disk_without_the_starts_work() {
+    let fs = MemFs::new();
+    let w = writer(&fs);
+    let old = Frame {
+        generation: 0,
+        file_id: 7,
+        written_at: 0,
+    };
+    let bytes = StatusFile::default().encode(old, [1; 16]).unwrap();
+    write_file(&fs, Path::new("s"), Family::Status, 7, &bytes).unwrap();
+    let opts = DirectoryOptions {
+        hook: Some(Arc::new(Healthy)),
+        ..DirectoryOptions::default()
+    };
+    let start = w.directory_start();
+    let mut d = Directories::new(Arc::new(fs.clone()), Path::new("s"), [1; 16], start, opts);
+    d.clean_stop(Position::default(), Duration::ZERO, 0);
+    let (f, s) = newest(&fs).unwrap();
+    assert_eq!((f.file_id, s.stop), (8, stop::CLEAN));
+}
+
+/// Read-only by a fault that its status does not show.
+struct ReadOnly;
+
+impl SealHook for ReadOnly {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+    fn status(&self) -> Option<StatusContent> {
+        Some(StatusContent::default())
+    }
+    fn last_status(&self, _: bool) -> Option<StatusContent> {
+        Some(StatusContent {
+            health: health::READ_ONLY,
+            ..StatusContent::default()
+        })
+    }
+}
+
+#[test]
+fn no_clean_stop_replaces_the_last_file_of_a_read_only_store() {
+    let fs = MemFs::new();
+    let opts = DirectoryOptions {
+        hook: Some(Arc::new(ReadOnly)),
+        ..DirectoryOptions::default()
+    };
+    let log = Log::start_with(writer(&fs), Arc::new(SystemClock::default()), Some(opts)).unwrap();
+    log.shutdown().unwrap();
+    let (_, s) = newest(&fs).unwrap();
+    assert_eq!((s.health, s.stop), (health::READ_ONLY, stop::RUNNING));
+}
+
+/// As `Log::detach` leaves it: `kvik-maint` ends before the writer's shutdown, whose outcome it cannot know (Q-13677).
+#[test]
+fn a_maintenance_thread_that_ends_before_the_writer_marks_no_clean_stop() {
+    let fs = MemFs::new();
+    let w = writer(&fs);
+    let opts = DirectoryOptions {
+        hook: Some(Arc::new(Healthy)),
+        ..DirectoryOptions::default()
+    };
+    let log = Log::start_with(w, Arc::new(SystemClock::default()), Some(opts)).unwrap();
+    let mark = || newest(&fs).map(|(_, s)| s.stop);
+    until("a status file", || mark().is_some());
+    log.shared.shut_down.store(true, Ordering::SeqCst);
+    lock(&log.shared.maint).stop = true;
+    log.shared.notify_maint();
+    until("kvik-maint ended", || {
+        log.maint.as_ref().unwrap().is_finished()
+    });
+    assert_eq!(mark(), Some(stop::RUNNING));
+    log.shutdown().unwrap();
 }

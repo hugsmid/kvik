@@ -1711,6 +1711,10 @@ fn row_14_consumer_slower_than_stream_catches_up_from_log() {
         if d.is_empty() && !m.in_catch_up(ConsumerId(1)) {
             break;
         }
+        // It takes no more than its queue holds unconfirmed (§4 Consumer state).
+        if let Some(last) = d.last() {
+            m.confirm(ConsumerId(1), last.position).unwrap();
+        }
         got.extend(d);
     }
     let ps = seqs(got.iter().map(|d| d.position));

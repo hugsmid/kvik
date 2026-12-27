@@ -115,12 +115,16 @@ fn a_consumer_taken_during_emits_receives_every_fact_after_its_route_once_and_in
             .map(|&id| {
                 let (s, routed) = (s.clone(), routed.clone());
                 std::thread::spawn(move || {
-                    (0..60)
-                        .map(|i| {
-                            let after = routed.load(Ordering::SeqCst);
-                            (recorded(&s, id, i), after)
-                        })
-                        .collect::<Vec<_>>()
+                    let mut calls = Vec::new();
+                    // An emit does not wait for the consumer to be set up: some are kept for after its route.
+                    for i in 0.. {
+                        let after = routed.load(Ordering::SeqCst);
+                        if i >= 60 && calls.iter().filter(|c: &&(_, bool)| c.1).count() >= 5 {
+                            break;
+                        }
+                        calls.push((recorded(&s, id, i), after));
+                    }
+                    calls
                 })
             })
             .collect();

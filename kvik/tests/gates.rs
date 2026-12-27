@@ -448,6 +448,55 @@ fn a_transition_confirmed_before_an_overflow_does_not_come_again_after_a_second_
     block_on(s.shutdown()).unwrap();
 }
 
+/// Q-12815: a consumer taken again in one run is resuming, so what was judged while it was away is `replayed`, though
+/// it was never handed out before.
+#[test]
+fn a_transition_judged_while_the_consumer_was_away_in_the_same_run_comes_flagged_replayed() {
+    for backend in [Backend::Model, Backend::Durable] {
+        let clock = kvik::env::ManualClock::new(common::start());
+        let s = block_on(Store::open(common::config_on(
+            backend,
+            "gates-api-away",
+            &clock,
+        )))
+        .unwrap();
+        let id = block_on(s.define_series(gauge("hall/air/humidity"))).unwrap();
+        let take = || block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+        let send = |v: f64| {
+            clock.advance(Duration::from_secs(1));
+            block_on(s.emit(&[kvik::Reading::new(id, clock.wall(), Value::F64(v))])).unwrap();
+        };
+        let drain = |c: &mut Consumer| {
+            let mut got = Vec::new();
+            while let Some(d) = c.try_next().unwrap() {
+                if let kvik::DeliveryKind::Transition(t) = &d.kind {
+                    got.push((t.to.clone(), d.flags.replayed));
+                }
+                block_on(c.confirm(d.id)).unwrap();
+            }
+            got
+        };
+        let level = |n: u8| Some(kvik::GateState::Level(n));
+        let mut c = take();
+        let gate = Gate::levels(Input::value(id), [Level::above(70.0)]);
+        block_on(c.watch("humidity", gate)).unwrap();
+        send(10.0);
+        drain(&mut c);
+        drop(c);
+        send(90.0);
+        send(10.0);
+        let mut c = take();
+        assert_eq!(
+            drain(&mut c),
+            [(level(1), true), (level(0), true)],
+            "{backend:?}"
+        );
+        send(90.0);
+        assert_eq!(drain(&mut c), [(level(1), false)], "{backend:?}");
+        block_on(s.shutdown()).unwrap();
+    }
+}
+
 /// Spec §6 Gates, Resume (Q-2080): a start replays, flagged `replayed`, the transitions handed out and not confirmed,
 /// and the resync gives the id that set each state; nothing is reseeded.
 #[test]

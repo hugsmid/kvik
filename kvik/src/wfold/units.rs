@@ -1,5 +1,7 @@
 //! A fold's units: UTC minutes held raw or as nodes, and the quarter and hour nodes merged from them.
 
+use std::collections::VecDeque;
+
 use crate::fold::Reading;
 use kvik_model::types::{HOUR, MINUTE, Nanos, QUARTER};
 use kvik_tree as kt;
@@ -31,6 +33,16 @@ impl Unit {
             end: n.end,
             raw: None,
             node: Some(n),
+        }
+    }
+
+    /// A unit asked for as a node: dirty when it was not answered.
+    pub fn asked(start: Nanos, end: Nanos, node: Option<kt::Node>) -> Unit {
+        Unit {
+            start,
+            end,
+            raw: None,
+            node,
         }
     }
 
@@ -150,48 +162,108 @@ impl Default for Coalesce {
     }
 }
 
-/// Coalesces `middle`, whose units are all clean nodes without readings.
+/// Coalesces `middle`, whose clean units are nodes without readings; a run holding a dirty unit stays as it is.
 pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
-    debug_assert!(
-        middle.iter().all(|u| u.node.is_some()),
-        "the middle is folded"
-    );
+    coalesce_parts(p, c, &mut [middle]);
+}
+
+/// [`coalesce`] over a middle given as its parts in order, which only whole hours lie between.
+fn coalesce_parts(p: &kt::Params, c: Coalesce, parts: &mut [&mut Vec<Unit>]) {
     for (from, len, limit) in [(MINUTE, QUARTER, c.minutes), (QUARTER, HOUR, c.quarters)] {
         let size = |u: &Unit| u.end - u.start == from;
-        if middle.iter().filter(|u| size(u)).count() <= limit {
+        let held: usize = parts
+            .iter()
+            .map(|m| m.iter().filter(|u| size(u)).count())
+            .sum();
+        if held <= limit {
             continue;
         }
         let per = usize::try_from(len / from).expect("small ratio");
-        let mut out = Vec::with_capacity(middle.len());
-        let mut i = 0;
-        while i < middle.len() {
-            let u = &middle[i];
-            let run = &middle[i..(i + per).min(middle.len())];
-            let whole = u.start.rem_euclid(len) == 0
-                && run.len() == per
-                && run.iter().all(size)
-                && run
-                    .last()
-                    .is_some_and(|l| l.end == u.start.saturating_add(len));
-            if whole {
-                let node = kt::merge_all(p, u.start, run.iter().filter_map(|u| u.node.as_ref()));
-                out.push(Unit::of_node(node));
-                i += per;
-            } else {
-                out.push(u.clone());
-                i += 1;
+        for middle in &mut *parts {
+            let mut out = Vec::with_capacity(middle.len());
+            let mut i = 0;
+            while i < middle.len() {
+                let u = &middle[i];
+                let run = &middle[i..(i + per).min(middle.len())];
+                let whole = u.start.rem_euclid(len) == 0
+                    && run.len() == per
+                    && run.iter().all(|u| size(u) && u.node.is_some())
+                    && run
+                        .last()
+                        .is_some_and(|l| l.end == u.start.saturating_add(len));
+                if whole {
+                    let node =
+                        kt::merge_all(p, u.start, run.iter().filter_map(|u| u.node.as_ref()));
+                    out.push(Unit::of_node(node));
+                    i += per;
+                } else {
+                    out.push(u.clone());
+                    i += 1;
+                }
             }
+            **middle = out;
         }
-        *middle = out;
     }
 }
 
 /// Readings held raw by `units`.
 #[cfg(test)]
-pub(super) fn raw_readings(units: &[Unit]) -> usize {
+pub(super) fn raw_readings(units: &VecDeque<Unit>) -> usize {
     units
         .iter()
         .filter_map(|u| u.raw.as_ref())
         .map(Vec::len)
         .sum()
+}
+
+/// Coalesces the middle of `units`, all but the first and last, looking only at the ends short of its hours.
+pub(super) fn coalesce_ends(p: &kt::Params, c: Coalesce, units: &mut VecDeque<Unit>) {
+    let last = units.len() - 1;
+    let head = (1..last).find(|i| is_hour(&units[*i])).unwrap_or(last);
+    let tail = after_hours(units, head, last);
+    let ends = (1..head).chain(tail..last);
+    let held = |size: Nanos| {
+        ends.clone()
+            .filter(|i| units[*i].end - units[*i].start == size)
+            .count()
+    };
+    if held(MINUTE) <= c.minutes && held(QUARTER) <= c.quarters {
+        return;
+    }
+    let end = units.pop_back().expect("the tail");
+    let mut b: Vec<Unit> = units.drain(tail..).collect();
+    let mut a: Vec<Unit> = units.drain(1..head).collect();
+    coalesce_parts(p, c, &mut [&mut a, &mut b]);
+    let first = units.pop_front().expect("the head");
+    for u in a.into_iter().rev() {
+        units.push_front(u);
+    }
+    units.push_front(first);
+    units.extend(b);
+    units.push_back(end);
+}
+
+/// Makes every aligned hour of clean quarters among the units between the first and the last one unit.
+pub(super) fn join_quarters(p: &kt::Params, units: &mut VecDeque<Unit>) {
+    let c = Coalesce {
+        minutes: usize::MAX,
+        quarters: 0,
+    };
+    let end = units.pop_back().expect("the tail");
+    let mut middle: Vec<Unit> = units.drain(1..).collect();
+    coalesce(p, c, &mut middle);
+    units.extend(middle);
+    units.push_back(end);
+}
+
+pub(super) fn is_hour(u: &Unit) -> bool {
+    u.end - u.start == HOUR
+}
+
+/// The index after the last hour of `units[from..to]`, `to` when there is none.
+pub(super) fn after_hours(units: &VecDeque<Unit>, from: usize, to: usize) -> usize {
+    (from..to)
+        .rev()
+        .find(|i| is_hour(&units[*i]))
+        .map_or(to, |i| i + 1)
 }

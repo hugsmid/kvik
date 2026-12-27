@@ -21,6 +21,7 @@ mod merged;
 mod model_twin;
 mod pair;
 mod running;
+mod unindexed;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 
@@ -474,6 +475,50 @@ fn a_restored_file_damaged_again_is_marked_and_can_be_lost_again_under_the_same_
         [(n, true), (n, false)],
         "the later loss voids the first"
     );
+    assert_eq!(l.n(), l.plain);
+    l.w.shutdown().unwrap();
+}
+
+/// Under the lower identity its first record would still read as listed again, and no copy could be swapped in
+/// (Q-13109).
+#[test]
+fn a_restored_file_lost_again_beside_a_lower_loss_keeps_its_identity_and_its_copy_is_swapped_in() {
+    let l = lost("back-beside");
+    let own = l.identity();
+    l.source.set(Answer::Copy);
+    assert!(matches!(swap(&l.w), CopyStep::Swapped { .. }));
+    // A file the store holds no other record of, lost over a range that ends in this one's.
+    let below = (own.generation, own.sequence - 1);
+    let [_, record] = super::super::lost_file::w1_w2(&l.catalogue(), &l.f);
+    let Body::LostRange(record) = record else {
+        panic!("a lost range");
+    };
+    let beside = kvik_log::manifest::LostRange {
+        identity: below,
+        first: below,
+        last: (own.generation, own.sequence),
+        file_id: 1 << 50,
+        ..record
+    };
+    let wall = l.r.clock.wall().0;
+    let mut d = slot(&l.w).wait().unwrap();
+    d.append(Body::LostRange(beside), wall).unwrap();
+    drop(d);
+    damage(&l.r, &l.f);
+    let key = (l.f.generation, l.f.file_id);
+    l.w.latch.mark_damaged(key, "a read failed".into());
+    l.source.set(Answer::Unreachable);
+    give_up(&l.r, &l.w, &l.f);
+    let losses = l.w.losses();
+    let [one] = &losses[..] else {
+        panic!("one loss: {losses:?}");
+    };
+    assert_eq!(
+        (one.identity.sequence, &one.absorbed[..]),
+        (below.1, &[own][..])
+    );
+    l.source.set(Answer::Copy);
+    assert!(matches!(swap(&l.w), CopyStep::Swapped { .. }));
     assert_eq!(l.n(), l.plain);
     l.w.shutdown().unwrap();
 }

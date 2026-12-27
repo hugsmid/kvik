@@ -22,12 +22,10 @@ pub(super) struct GateFeed {
     specs: BTreeMap<u32, (String, Gate)>,
     /// The last transition handed out in this attachment.
     handed: Option<km::gate::TransitionId>,
-    /// The last transition ever handed out: one at or before it comes again flagged `replayed`.
-    seen: Option<km::gate::TransitionId>,
     /// The gate cursor: every transition at or before it is confirmed.
     confirmed: Option<km::gate::TransitionId>,
-    /// What the judgement held at the first take after the last store restart: replayed (spec §6 Gates, Resume).
-    pub(super) restart: Option<km::gate::Frontier>,
+    /// What the judgement held at the last take that resumed: replayed (spec §6 Gates, Resume).
+    pub(super) resumed: Option<km::gate::Frontier>,
     /// A model delivery taken to compare its position with the next transition's.
     pub(super) peeked: Option<km::engine::Envelope>,
     /// Every delivery handed out in this attachment and not confirmed, in order: a confirmation is cumulative
@@ -41,6 +39,11 @@ impl GateFeed {
         self.handed = self.confirmed;
         self.peeked = None;
         self.order.clear();
+    }
+
+    /// Deliveries handed out in this attachment and not confirmed.
+    pub(super) fn unconfirmed(&self) -> usize {
+        self.order.len()
     }
 
     pub(super) fn handed_out(&mut self, id: DeliveryId) {
@@ -288,13 +291,24 @@ impl Slot {
             .find(|t| handed.is_none_or(|h| t.id > h)))
     }
 
+    /// The position of the first transition not confirmed, handed out in this attachment or not.
+    pub(super) fn first_transition(&self, name: &str) -> Option<crate::types::Position> {
+        let handed = self.consumers[name]
+            .gates
+            .order
+            .iter()
+            .find_map(|d| match d {
+                DeliveryId::Transition(t) => Some(t.at),
+                _ => None,
+            });
+        handed.or_else(|| Some(pos(self.next_transition(name).ok()??.id.at)))
+    }
+
     /// Hands out a transition.
     pub(super) fn hand_transition(&mut self, name: &str, t: km::gate::Transition) -> Delivery {
         let c = self.consumers.get_mut(name).expect("a bound consumer");
-        let replayed = c.gates.seen.is_some_and(|s| t.id <= s)
-            || c.gates.restart.is_some_and(|f| f.covers(&t.id));
+        let replayed = c.gates.resumed.is_some_and(|f| f.covers(&t.id));
         c.gates.handed = Some(t.id);
-        c.gates.seen = c.gates.seen.max(Some(t.id));
         let transition = self.transition_out(name, &t);
         Delivery {
             id: DeliveryId::Transition(transition.id),

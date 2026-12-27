@@ -135,15 +135,15 @@ impl Core {
                 continue;
             }
             refused.remove(&s);
+            let seeded = if self.seeding {
+                seed::seed(&gate, id, s, now, at, &self.windows, history)?
+            } else {
+                None
+            };
             let state = if self.series.contains_key(&s) {
                 None
             } else {
                 Some(history.series(s, now, at)?)
-            };
-            let seeded = if self.seeding {
-                seed::seed(&gate, id, s, now, at, history)?
-            } else {
-                None
             };
             self.start(id, s, state, seeded, at, now, history, out)?;
             *total += 1;
@@ -174,12 +174,21 @@ impl Core {
                 series: s,
             };
             let seeded = if self.seeding {
-                seed::seed(&self.defs[&id], id, s, now, at, history)?
+                seed::seed(&self.defs[&id], id, s, now, at, &self.windows, history)?
             } else {
                 None
             };
             let inst = match seeded {
-                Some(i) => Inst { set_by: start, ..i },
+                Some(seeded) => {
+                    seeded
+                        .window
+                        .into_iter()
+                        .for_each(|w| self.windows.adopt(w));
+                    Inst {
+                        set_by: start,
+                        ..seeded.inst
+                    }
+                }
                 None => Inst::fresh(start, now),
             };
             self.instances.insert((id, s), inst);

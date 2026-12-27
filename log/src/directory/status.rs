@@ -23,12 +23,24 @@ pub mod health {
     pub const DEGRADED: u8 = 1;
     /// Critical.
     pub const CRITICAL: u8 = 2;
+    /// The store turned read-only: its last file, which counts at any age until a writer replaces it (Q-13676).
+    pub const READ_ONLY: u8 = 3;
 }
 
 /// Status flag bits (A.18).
 pub mod flag {
     /// The level covers only some of the store's reasons: a file of a writer that did not write them all.
     pub const PARTIAL: u8 = 1;
+}
+
+/// What the file says of the writer's stop (A.18, Q-13677); a reader takes any other value as [`stop::UNMARKED`].
+pub mod stop {
+    /// Nothing: a writer from before the mark.
+    pub const UNMARKED: u8 = 0;
+    /// The writer runs, and marks a clean stop in a later file.
+    pub const RUNNING: u8 = 1;
+    /// The last file of a clean stop.
+    pub const CLEAN: u8 = 2;
 }
 
 /// Counter ids (A.18). Every id is ignorable: a reader skips one it does not know.
@@ -103,6 +115,12 @@ pub mod reason {
     pub const FILES_REFUSED: u16 = 21;
     /// The manifest nears the length a reader refuses.
     pub const MANIFEST_LONG: u16 = 22;
+    /// The backup is near the size past which it cannot be restored.
+    pub const RESTORE_LIMIT_NEAR: u16 = 23;
+    /// A copy of a log segment lies under a further name.
+    pub const STRAY_FILE: u16 = 24;
+    /// A write of a consumer's cursor file is slow.
+    pub const CURSOR_WRITE_SLOW: u16 = 25;
     /// Any other reason.
     pub const OTHER: u16 = 0xffff;
 }
@@ -119,6 +137,8 @@ pub struct StatusFile {
     pub health: u8,
     /// Flags ([`flag`]).
     pub flags: u8,
+    /// Whether the writer stopped cleanly ([`stop`]).
+    pub stop: u8,
     /// The pressure flag (`format.md` A.18; set by roadmap 9.0g, clear before it).
     pub pressure: bool,
     /// When the flag was last set.
@@ -140,7 +160,7 @@ impl StatusFile {
         b.push(self.health);
         b.push(u8::from(self.pressure));
         b.push(self.flags);
-        b.push(0);
+        b.push(self.stop);
         b.extend_from_slice(&self.pressure_since.unwrap_or(0).to_le_bytes());
         b.extend_from_slice(&self.slot_count.to_le_bytes());
         b.extend_from_slice(&(self.reasons.len() as u32).to_le_bytes());
@@ -188,6 +208,7 @@ impl StatusFile {
                 mark_synced: position_at(body, 8),
                 health: body[20],
                 flags: body[22],
+                stop: body[23],
                 pressure: body[21] == 1,
                 pressure_since: (since != 0).then_some(since),
                 slot_count: u32_at(body, 32),
@@ -230,6 +251,7 @@ mod tests {
             },
             health: health::DEGRADED,
             flags: flag::PARTIAL,
+            stop: stop::CLEAN,
             pressure: true,
             pressure_since: Some(5),
             slot_count: 1,

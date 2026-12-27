@@ -189,10 +189,10 @@ pub(super) struct Sealed<'a> {
 }
 
 impl<'a> Sealed<'a> {
-    /// What it says, if its index may rule it out.
-    fn trusted(&self) -> Option<Read<'a>> {
-        self.read
-            .filter(|r| trusted(r.records) && self.last_sequence.is_some())
+    /// What it says, with its last sequence, if its index may rule it out.
+    fn trusted(&self) -> Option<(Read<'a>, u64)> {
+        let read = self.read.filter(|r| trusted(r.records))?;
+        Some((read, self.last_sequence?))
     }
 }
 
@@ -298,13 +298,13 @@ impl SealedSpans {
         }
         let slot = self.slots();
         let read = s.trusted();
-        if slot == u32::MAX || !room(self.room_for(slot, read.map_or(&[], |r| r.records))) {
+        if slot == u32::MAX || !room(self.room_for(slot, read.map_or(&[], |(r, _)| r.records))) {
             return Pushed::Full;
         }
         self.extend(slot, s);
         if (slot / self.run_len) as usize == self.bases.len() {
             let base = match read {
-                Some(r) => r.first_commit_time,
+                Some((r, _)) => r.first_commit_time,
                 None => self.bases.last().copied().unwrap_or(0),
             };
             grow(&mut self.bases);
@@ -315,7 +315,7 @@ impl SealedSpans {
             self.blocks.push(Block::empty());
         }
         match read {
-            Some(r) => self.summarise(slot, s, &r),
+            Some((r, last)) => self.summarise(slot, s, &r, last),
             None => {
                 let ends = Ends {
                     base: s.base_sequence > 0,
@@ -336,7 +336,7 @@ impl SealedSpans {
     }
 
     /// Joins the records of the segment of `slot` to its block.
-    fn summarise(&mut self, slot: u32, s: &Sealed<'_>, r: &Read<'_>) {
+    fn summarise(&mut self, slot: u32, s: &Sealed<'_>, r: &Read<'_>, last: u64) {
         if !self.dated {
             self.dated = true;
             self.bases.fill(r.first_commit_time);
@@ -348,7 +348,7 @@ impl SealedSpans {
         };
         let block = &mut self.blocks[(slot / self.block_len) as usize];
         block.first = block.first.min(at(s.base_sequence));
-        block.last = block.last.max(at(s.last_sequence.unwrap_or(u64::MAX)));
+        block.last = block.last.max(at(last));
         self.spans += absorb(
             &mut block.series,
             r.records.iter().map(|r| SeriesSpan::of(r, base)),

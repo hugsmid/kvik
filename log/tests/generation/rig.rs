@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvik_log::batch::SegmentIdentity;
+use kvik_log::block::encode_block;
 use kvik_log::content::Item;
 use kvik_log::entries::{
     Definition, Entry, IntervalLength, Kind, Retention, RouteOp, Routing, Selection, Timing,
@@ -13,15 +14,16 @@ use kvik_log::entries::{
 };
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType};
 use kvik_log::fs::{Fs, MemFs, OpenMode};
-use kvik_log::manifest::{LostRange, read_manifest};
+use kvik_log::manifest::{LostRange, RECORD_RESIDENCE, RECORD_SEALED, read_manifest};
 use kvik_log::mark::{MarkSlot, ResetStamp, read_mark};
 use kvik_log::name::SegmentName;
+use kvik_log::reader::{LogReader, ReaderConfig};
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::setaside::{RestoredEnd, SetAside};
 use kvik_log::store::{NewStore, StoreDir};
 use kvik_log::writer::{
     Call, CallSource as _, GenerationStart, IngestQueue, LogWriter, MarkSync, OpenError, Position,
-    StartOptions, StartReport, WriterConfig, create_segment, init_generation,
+    StartOptions, StartReport, SystemClock, WriterConfig, create_segment, init_generation,
     seal_segment_described,
 };
 
@@ -355,4 +357,109 @@ pub fn restored_from(files: &Files, start: GenerationStart, cfg: WriterConfig) -
 pub fn restored(cfg: WriterConfig) -> (Rig, u64) {
     let (files, end) = source();
     (restored_from(&files, generation_start(end), cfg), end)
+}
+
+pub fn reader(fs: Arc<dyn Fs>, set_aside: &SetAside, id: u8) -> LogReader {
+    let clock = Arc::new(SystemClock::default());
+    let mut cfg = ReaderConfig::new(dir(), fs, clock, Some([1; 16]), [id; 16]);
+    cfg.set_aside = set_aside.clone();
+    LogReader::open(cfg).unwrap()
+}
+
+/// `segments` sealed segments of six batches of two facts each.
+pub fn fill(r: &mut Rig, segments: i64) {
+    for k in 0..segments {
+        for j in 0..6 {
+            r.submit(vec![fact(5, 100 * k + j), fact(5, 100 * k + j + 50)]);
+            r.drain();
+        }
+        r.timed_seal();
+    }
+}
+
+/// A store restored from five segments of generation 0 up to `aside` positions before their end, with three segments of
+/// generation 1 and a batch in the open one.
+pub fn restored_log(aside: u64) -> (Rig, SetAside) {
+    let mut source = Rig::on(MemFs::new(), cfg(), None);
+    source.open();
+    source.submit(vec![interval_series(5)]);
+    source.drain();
+    fill(&mut source, 5);
+    let files = sealed_files(&source);
+    assert_eq!(files.len(), 5);
+    let end = source.acked.last().unwrap().sequence + 1 - aside;
+    let start = generation_start(end);
+    let set_aside = start.set_aside.clone();
+    let mut r = restored_from(&files, start, cfg());
+    r.open();
+    fill(&mut r, 3);
+    r.submit(vec![fact(5, 9_000)]);
+    r.drain();
+    assert_eq!(segments(&r, 0).len(), 5);
+    assert_eq!(segments(&r, 1).len(), 3);
+    (r, set_aside)
+}
+
+pub fn segments(r: &Rig, generation: u32) -> Vec<SegmentName> {
+    r.segments()
+        .into_iter()
+        .map(|s| s.0)
+        .filter(|n| n.sealed && n.generation == generation)
+        .collect()
+}
+
+pub fn remove(r: &Rig, n: SegmentName) {
+    r.fs.remove_file(&log_path(&n.to_string())).unwrap();
+}
+
+/// Overwrites the header of `n`.
+pub fn spoil_header(r: &Rig, n: SegmentName) {
+    r.fs.poke(&log_path(&n.to_string()), 0, &[0xff; 64]);
+}
+
+/// Records `n` as sealed in the manifest, the last sequence of its description left 0.
+pub fn list_sealed(r: &Rig, n: SegmentName) {
+    append(&r.fs, RECORD_SEALED, &[(1, description(n, 0))]);
+}
+
+/// Records `segments`, each with its last sequence, as released; `ranged`: with ranges in their descriptions.
+pub fn record_released(fs: &MemFs, segments: &[(SegmentName, u64)], ranged: bool) {
+    let named = segments.iter().map(|&(n, last)| {
+        let mut d = description(n, last);
+        d[2] = u8::from(ranged);
+        (1, d)
+    });
+    let fields: Vec<_> = named.chain([(2, vec![1])]).collect();
+    append(fs, RECORD_RESIDENCE, &fields);
+}
+
+fn description(n: SegmentName, last: u64) -> Vec<u8> {
+    let mut b = vec![0u8; 80];
+    b[0] = 1;
+    b[2] = 1;
+    for at in [4, 16, 28] {
+        b[at..at + 4].copy_from_slice(&n.generation.to_le_bytes());
+    }
+    b[8..16].copy_from_slice(&n.file_id.to_le_bytes());
+    b[32..40].copy_from_slice(&last.to_le_bytes());
+    b
+}
+
+/// Appends a manifest record of `record_type` with `fields`.
+fn append(fs: &MemFs, record_type: u8, fields: &[(u16, Vec<u8>)]) {
+    let path = dir().join("MANIFEST");
+    let bytes = fs.read(&path).unwrap();
+    let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
+    let mut body = epoch.to_le_bytes().to_vec();
+    body.extend_from_slice(&[0; 16]);
+    for (id, v) in fields {
+        body.extend_from_slice(&id.to_le_bytes());
+        body.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        body.extend_from_slice(v);
+    }
+    let mut block = Vec::new();
+    encode_block(record_type, 0, &body, &mut block).unwrap();
+    let f = fs.open(&path, OpenMode::ReadWrite).unwrap();
+    f.write_at(&block, bytes.len() as u64).unwrap();
+    f.sync_all().unwrap();
 }

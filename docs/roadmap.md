@@ -60,8 +60,10 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 - [x] 5.2 Routing table, conditions, consumer queues, durable cursors
 - [x] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
 - [x] 5.4 Live state and windowed operators over recent facts (live staleness: Q-16, Q-140; funnel
-  windows up to 24 hours, Q-8112)
-- [ ] 5.5 Differential tests against the model; routing and delivery benchmarks
+  windows up to 24 hours from recent facts, Q-8112; wider ones are 7.3)
+- [ ] 5.5 Differential tests against the model; routing and delivery benchmarks. Releases in the crash
+  differential and the delivery benchmarks ([container run](measurements/5.5-delivery.md)) are recorded; open: Q-12812
+  and Q-12814
 - [x] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
   rule 1, principle 3 and invariants 2 and 11 rewritten to keep complete flagged batches beyond the mark (Q-125)
 - [ ] 5.6 **Gate** — delivery looked at as a whole
@@ -97,13 +99,16 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
   `docs/format-tree.md`; exact node fields, signed zeros and distinct state names settled in Q-180 to Q-182)
 - [x] 7.1b Stored levels, tree files, checkpoints, rebuild-equals-live (moved from 7.1)
 - [ ] 7.2 Late and corrected data; revisions
-- [ ] 7.3 Calendar levels; windowed operators over the tree
+- [ ] 7.3 Calendar levels; windowed operators over the tree (as built: funnel operators up to 400 days from stored
+  quarter-hours, Q-8112; left: calendar levels, operators wider than 24 hours over interval series and series that
+  store no quarter-hours, Q-12759 and Q-12927, and gate windows wider than 24 hours, Q-12930)
 - [ ] 7.4 **Gate** — tree looked at as a whole
 
 ## 8. Tiers and backup
 - [ ] 8.1 Tier policy and verified eviction (the cold tier's records and catalogue; the local mover is after 1.0)
 - [x] 8.2 Backup sink interface with an S3-compatible implementation, tested against a local fake
-- [ ] 8.3 Restore and rebuild (partial restore is after 1.0)
+- [ ] 8.3 Restore and rebuild (partial restore is after 1.0; built: a restore record in parts, for a store
+  that lists more files than one record holds, `format.md` A.14 `0x25` field 19, Q-292)
 - [ ] 8.4 **Gate** — restore passes end to end
 - [ ] 8.5 Self-repair: a loss is restored from a verified copy, then offered to the application for re-sending, then
   closed by a record, with health back to OK; manual acknowledgement as a setting; scheduled hash check of local files
@@ -138,4 +143,3 @@ Moved out of 1.0; not counted above. The format keeps room for each.
   Q-13177); until then a sealed segment holding label changes is not released
 - Joined log files: sealed segments joined into one file (`format.md` A.14 `0x2C`; Q-13538)
 - The manifest snapshot: a manifest that begins with what its earlier records amount to (A.14 `0x2D`; Q-13539)
-- A restore record in parts, for a store that lists more files than one record holds (A.14 `0x25` field 19; Q-292)

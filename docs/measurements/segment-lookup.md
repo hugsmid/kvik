@@ -55,8 +55,9 @@ Medians, the worst run in brackets, in milliseconds.
 ## Reading them
 - The warm budget for an hour of one series and for a fact at a time is a median of 5 ms. All six figures at 105,120
   segments are within it, the slowest at 2.1 ms.
-- The tables are of `f19d45a9`. The warm runs were made again after later fixes to the reader, on a store built anew:
-  1.31, 2.04 and 2.71 ms for an hour (recent, middle, old; the worst run 7.69 ms) and 0.33, 0.57 and 0.52 ms for `at`.
+- The columns headed *before* are of `01361147`. All others, warm, cold and the rows of the first read, are of
+  `f19d45a9`. The warm runs alone were made again, after `e14b29c8`, on a store built anew: 1.31, 2.04 and 2.71 ms for an
+  hour (recent, middle, old; the worst run 7.69 ms) and 0.33, 0.57 and 0.52 ms for `at`.
 - The whole program again at `c04810cf`, on a store built anew of 105,120 segments, medians for recent, middle and old: an
   hour 1.14, 1.46 and 1.44 ms warm and 13.0, 11.1 and 11.3 ms cold, `at` 0.21, 0.50 and 0.52 ms warm and 4.6, 4.1 and
   4.3 ms cold. The first read took 1.7 s warm and 13.9 s cold and added 9.1 to 10.9 MB, most often 9.3 MB; the first after
@@ -71,7 +72,52 @@ Medians, the worst run in brackets, in milliseconds.
 - An hour whose pages are not in the page cache costs more than the warm figures: the old hours of the large store took
   a median of 5.4 ms when read soon after the page cache had been dropped, 2.0 ms with it filled.
 
+## A compacted store with a live tail
+A store that compacts and keeps its log holds most segments below what the compacted files cover. A read asks the log
+only above that, and the first one of a new reader used to open every kept segment for it. It now begins at the newest
+sealed segment at or below the lower bound (Q-13723) and lists the log by name, without a metadata read a file.
+
+- Store: 38 series, one reading a minute for ten days: 547,200 facts, 5,601 sealed segments, a segment every two to
+  three minutes, 12.6 MB of log, all of it compacted. *With a tail*: the same store with two more sealed segments and an
+  unsealed one above what the compacted files cover, five readings of each series in each.
+- Cold: the page cache of the container dropped, a new reader opened, its first read timed. Eight runs a pass, four
+  passes, before and after in turn. Before is `10333654`. The host's own cache could not be dropped.
+- Warm: the same read once more on the same reader.
+- The loading program is not in this repository.
+
+Median of the four passes' medians, the lowest and highest of them in brackets, in milliseconds.
+
+| Cold read | No tail, before | No tail | Tail, before | Tail |
+|---|---:|---:|---:|---:|
+| one series, a day, raw | 69.6 (49.3 to 71.8) | 59.3 (49.1 to 67.9) | 539 (536 to 572) | 80.4 (57.3 to 87.7) |
+| one series, a day at 15 min | 247 (234 to 282) | 254 (223 to 256) | 584 (570 to 622) | 259 (210 to 275) |
+| `at`, noon of that day | 67.5 (39.6 to 69.5) | 56.3 (49.7 to 66.1) | 525 (518 to 547) | 71.1 (52.2 to 76.8) |
+
+| Warm read | No tail, before | No tail | Tail, before | Tail |
+|---|---:|---:|---:|---:|
+| one series, a day, raw | 0.77 | 0.66 | 3.33 | 0.84 |
+| one series, a day at 15 min | 1.52 | 1.58 | 3.95 | 1.59 |
+| `at`, noon of that day | 0.11 | 0.10 | 0.21 | 0.16 |
+
+System calls on files of `log/` in one cold raw read with a tail:
+
+| | Before | After |
+|---|---:|---:|
+| opens | 6,095 | 50 |
+| reads | 23,115 | 48 |
+| metadata reads | 11,440 | 13 |
+
+- With a tail the raw day takes 1.17, 1.48, 1.31 and 1.22 times what it takes without, pass by pass. Without the
+  listing by name it took 1.6 to 2.2 times: the metadata of 5,600 files was most of what was left.
+- An estimate no longer counts the compacted facts (Q-13725), so an `at` no longer narrows its first span by them. It
+  is not slower here, cold or warm.
+- The 15-minute chart opens about 1,600 segments with or without a tail, before and after. They are most likely
+  those above the tree's checkpoint, read to know which buckets changed, which is not a lookup's work; not looked into.
+- The first read of each shape opens the same segments at 1,000 and at 10,000 kept below what the compacted files
+  cover: 10 opens of 5 segments for the facts of one series, 19 of 5 for a chart, 12 of 6 for four series.
+
 ## Limits
-One container and one virtual disk; no run on dedicated hardware. One shape of store: a series that is silent for most of
-the segments, facts that arrive late and compacted stores were not measured. `at` still searches back from the time asked
-for in doubling spans, so a series silent for long before it costs more than here.
+Nothing here was measured again after those runs; the reader has changed since. One container and one virtual disk; no
+run on dedicated hardware. One shape of store: a series that is silent for most of the segments, facts that arrive late
+and compacted stores of more than ten days were not measured. `at` still searches back from the time asked for in
+doubling spans, so a series silent for long before it costs more than here.

@@ -24,6 +24,7 @@ in a shared 4-core virtual machine and are indicative only. The budgets are in
 | [chunks-step4-merges.md](chunks-step4-merges.md) | The reads of step 2 with hour and day merges on |
 | [fanout.md](fanout.md) | The cost of push delivery as subscribers are added |
 | [fast-path.md](fast-path.md) | Provisional streams: scaling and reaction time before the sync |
+| [gate-seed-cost.md](gate-seed-cost.md) | How long a gate's start holds an emit back, by window, cadence and hold |
 | [gate-window-attach.md](gate-window-attach.md) | Time for a window gate's consumer to attach after a day away |
 | [profiling-sweep-1-wins.md](profiling-sweep-1-wins.md) | Instructions and CPU before and after the first profiling sweep |
 | [query-shapes.md](query-shapes.md) | Read shapes with compaction off, on and with segments released |

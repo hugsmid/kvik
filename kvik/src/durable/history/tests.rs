@@ -296,3 +296,20 @@ fn a_lower_claim_keeps_an_at_most_references_upper_bound() {
         }
     );
 }
+
+#[test]
+fn a_claim_keeps_a_fact_in_flight_that_leaves_the_window_or_the_revised_keys_for_the_slow_path() {
+    let mut h = History::default();
+    h.readable_below(4);
+    note(&mut h, (1, 10), fact(10, 3, true));
+    note(&mut h, (1, 20), fact(20, 4, true));
+    h.insert_revised((1, 5), vec![fact(5, 3, true), fact(5, 5, true)]);
+    h.claim_through(1, 20, WINDOW_SPAN);
+    let slow = |h: &History, t| match h.facts((1, t)) {
+        Facts::Slow(v) => v.iter().map(|k| k.call).collect::<Vec<_>>(),
+        Facts::Known(v) => panic!("{t}: {v:?}"),
+    };
+    assert_eq!([5, 10, 20].map(|t| slow(&h, t)), [vec![5], vec![], vec![4]]);
+    h.readable_below(6);
+    assert_eq!(h.held().overlay, 0);
+}

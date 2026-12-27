@@ -220,6 +220,23 @@ fn three_downloads_that_do_not_verify_are_a_deep_finding() {
 }
 
 #[test]
+fn an_object_sent_again_under_a_new_restatement_is_judged_by_its_own_tries() {
+    let mut r = Run::new(1, every(5 * MIN));
+    let old = r.key(0);
+    r.h.sink.mem.fault(&old, Some(SinkFault::Corrupt));
+    r.until(5 * MIN);
+    assert_eq!((r.downloads().len(), r.findings().len()), (2, 0));
+    r.h.restate(0, 1);
+    r.upload();
+    let new = Keys::new(ID).file(&r.file(0), 1);
+    r.h.sink.mem.fault(&new, Some(SinkFault::Corrupt));
+    r.pass();
+    let of = |k: &String| r.downloads().iter().filter(|d| *d == k).count();
+    assert_eq!((of(&old), of(&new)), (2, 3));
+    assert_eq!(r.findings().len(), 1);
+}
+
+#[test]
 fn a_pass_downloads_one_object_and_the_next_pass_another() {
     let mut r = Run::new(3, every(5 * MIN));
     for n in 1..=4 {

@@ -44,19 +44,7 @@ fn a_settle_does_not_wait_out_a_held_publish() {
     let (r, w, mut job) = held_publish("held-settle");
     job.settle_begin();
     let target = job.sealed_now().unwrap();
-    let mut reached = false;
-    for _ in 0..10_000 {
-        match job.settle_step(&target) {
-            SettleStep::Reached => {
-                reached = true;
-                break;
-            }
-            SettleStep::More => {}
-            SettleStep::Idle => break,
-            SettleStep::Failed(e) => panic!("{e}"),
-        }
-    }
-    assert!(reached, "the settle waited on the publish retry");
+    assert_eq!(settled(&mut job, &target), SettleStep::Reached);
     assert!(r.data().iter().any(|n| !n.ends_with(".tmp")));
     w.shutdown().unwrap();
 }

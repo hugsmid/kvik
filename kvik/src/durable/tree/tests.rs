@@ -20,23 +20,28 @@ use crate::health::{Health, Reason};
 use crate::series::{Kind, ParameterChange, RetentionClass, SeriesSpec, ValueType};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
-pub(super) struct Store {
-    pub(super) fs: MemFs,
-    pub(super) clock: ManualClock,
-    pub(super) dir: PathBuf,
-    pub(super) w: Arc<Writer>,
-    pub(super) id: SeriesId,
+pub(in crate::durable) struct Store {
+    pub(in crate::durable) fs: MemFs,
+    pub(in crate::durable) clock: ManualClock,
+    pub(in crate::durable) dir: PathBuf,
+    pub(in crate::durable) w: Arc<Writer>,
+    pub(in crate::durable) id: SeriesId,
     /// The current readings: `t` to value, `None` for bad quality.
     pub(super) current: BTreeMap<i64, Option<f64>>,
     /// Whether every open gives the tree job to the test to step (Q-2880).
-    pub(super) hand: bool,
+    pub(in crate::durable) hand: bool,
 }
 
 pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
     open_with(fs, clock, dir, true)
 }
 
-pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool) -> Arc<Writer> {
+pub(in crate::durable) fn open_with(
+    fs: &MemFs,
+    clock: &ManualClock,
+    dir: &Path,
+    tree: bool,
+) -> Arc<Writer> {
     open_marked(fs, clock, dir, tree, LogConfig::default().mark_sync)
 }
 
@@ -99,7 +104,7 @@ thread_local! {
 }
 
 /// A step time for a test that steps a job itself, `by` after the last, far after any the maintenance thread uses.
-pub(super) fn later(by: Duration) -> Duration {
+pub(in crate::durable) fn later(by: Duration) -> Duration {
     LATER.with(|n| {
         n.set(n.get() + by);
         n.get()
@@ -154,7 +159,7 @@ pub(super) fn wait_started_of(w: &Writer) {
     }
 }
 
-pub(super) fn wait(e: Emitted) {
+pub(in crate::durable) fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
         loop {
@@ -173,7 +178,7 @@ impl Store {
     }
 
     /// A store whose tree job only the test steps before its stop, in this open and every reopen (Q-2880).
-    pub(super) fn new_hand(name: &str) -> Self {
+    pub(in crate::durable) fn new_hand(name: &str) -> Self {
         Store::new_in(name, true, true)
     }
 
@@ -261,12 +266,12 @@ impl Store {
     }
 
     /// Opens the store's reader and reads up to the mark, as a process serving reads has.
-    pub(super) fn read_now(&self) {
+    pub(in crate::durable) fn read_now(&self) {
         self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     }
 
     /// The log's mark, synced now: a start must be given it, as `kvik-maint` does.
-    pub(super) fn synced(&self) -> kvik_log::writer::Position {
+    pub(in crate::durable) fn synced(&self) -> kvik_log::writer::Position {
         self.w.log().as_ref().unwrap().sync_mark().unwrap()
     }
 
@@ -636,10 +641,14 @@ fn step_at(st: &Store, hours: u64) {
     assert_eq!(job.behind(), None);
 }
 
-fn found_loss(st: &Store, first: u64, last: u64) {
+pub(in crate::durable) fn found_loss(st: &Store, first: u64, last: u64) {
+    found_loss_in(&st.w, first, last);
+}
+
+/// A find of `first..=last` of generation `g`.
+pub(in crate::durable) fn a_find(g: u32, first: u64, last: u64) -> crate::durable::loss::Find {
     use crate::health::{LossCause, LossKind, LossReport, MarkState};
     use crate::types::Position;
-    let g = st.w.log().as_ref().unwrap().stats().durable.generation;
     let report = LossReport {
         identity: Position::new(g, first),
         kind: LossKind::DataLost,
@@ -663,12 +672,18 @@ fn found_loss(st: &Store, first: u64, last: u64) {
         generation: g,
         sequence,
     };
-    st.w.latch.note(&[crate::durable::loss::Find {
+    crate::durable::loss::Find {
         report,
         file_id: 1,
         span: (0, 1),
         closed: (at(first), at(last)),
-    }]);
+    }
+}
+
+/// Has the writer's process find `first..=last` lost, with no byte damaged.
+pub(in crate::durable) fn found_loss_in(w: &Writer, first: u64, last: u64) {
+    let g = w.log().as_ref().unwrap().stats().durable.generation;
+    w.latch.note(&[a_find(g, first, last)]);
 }
 
 #[test]
@@ -745,7 +760,6 @@ fn a_shutdown_before_the_first_step_with_no_reader_open_does_not_start_the_tree(
         dir: dir.clone(),
         env,
         latch: Arc::default(),
-        recorded: Vec::new(),
         id: kvik_tree::write::Identity {
             generation: 1,
             reset: Default::default(),
@@ -806,14 +820,11 @@ fn a_call_whose_outcome_is_unknown_keeps_its_pairs_marked() {
 }
 
 #[test]
-fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
+fn a_node_changing_entry_committed_as_given_marks_its_series() {
     let st = Store::new("held");
     let t_r = st.clock.wall().0;
-    st.w.commit_entry_held(
-        &mut lock(&st.w.decider),
-        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
-    )
-    .unwrap();
+    st.w.commit_given(kvik_log::entries::Entry::Retirement { id: st.id.0, t_r })
+        .unwrap();
     assert!(st.w.dirty.take().2.contains(&st.id.0));
     st.w.shutdown().unwrap();
 }
@@ -830,11 +841,8 @@ fn with_the_tree_off_the_dirty_set_stays_empty_and_nothing_is_written_under_tree
     let id = st.id;
     st.w.retire(id, st.clock.wall()).unwrap();
     let t_r = st.clock.wall().0;
-    st.w.commit_entry_held(
-        &mut lock(&st.w.decider),
-        kvik_log::entries::Entry::Retirement { id: id.0, t_r },
-    )
-    .unwrap();
+    st.w.commit_given(kvik_log::entries::Entry::Retirement { id: id.0, t_r })
+        .unwrap();
     st.w.reader().unwrap();
     assert_eq!(st.w.dirty.len(), 0);
     assert!(
@@ -874,10 +882,8 @@ fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_throug
         std::io::ErrorKind::Other,
     );
     let t_r = st.clock.wall().0;
-    let r = st.w.commit_entry_held(
-        &mut lock(&st.w.decider),
-        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
-    );
+    let r =
+        st.w.commit_given(kvik_log::entries::Entry::Retirement { id: st.id.0, t_r });
     assert!(r.is_err(), "the sync failed");
     let (_, _, series) = st.w.dirty.take();
     let top = kvik_log::writer::Position {

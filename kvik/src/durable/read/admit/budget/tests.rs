@@ -48,6 +48,7 @@ impl Rig {
             mark_synced: Default::default(),
             health: 0,
             flags: 0,
+            stop: 0,
             pressure: true,
             pressure_since: Some(1),
             slot_count: 1,

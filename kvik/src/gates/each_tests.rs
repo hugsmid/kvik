@@ -294,6 +294,7 @@ fn the_largest_checkpoint_a_consumer_can_hold_fits_one_block() {
     let c = Checkpoint {
         through: pos,
         now: i64::MAX,
+        lost: u32::MAX,
         instances: (0..u32::try_from(n).unwrap())
             .map(|k| CheckpointInstance {
                 gate: k,

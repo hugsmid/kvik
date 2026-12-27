@@ -36,6 +36,8 @@ pub(crate) struct Find {
 struct Met<'a> {
     file_id: u64,
     generation: u32,
+    /// The generation is before the mark's, whatever the read's own end.
+    earlier: bool,
     region: &'a InvalidRegion,
     /// The last sequence it can have lost, where the next batch read, in any segment, or in a generation before the
     /// mark's the segment's end gives one.
@@ -92,6 +94,7 @@ impl Finder {
                 ReadEvent::Corruption {
                     file_id,
                     generation,
+                    earlier,
                     region,
                     through,
                 } => {
@@ -99,6 +102,7 @@ impl Finder {
                     let met = Met {
                         file_id: *file_id,
                         generation: *generation,
+                        earlier: *earlier,
                         region,
                         through: through.iter().copied().chain(next).min(),
                     };
@@ -137,6 +141,14 @@ impl Finder {
         self.recoveries.extend(entries);
     }
 
+    /// As [`Finder::seed_recoveries`], from the entries compacted files hold below the kept log (Q-12810).
+    pub(crate) fn seed_below(&mut self, rows: &[(LogPos, i64, Entry)]) {
+        self.seed_recoveries(rows.iter().filter_map(|(p, _, e)| match e {
+            Entry::Recovery(r) => Some((*p, r.clone())),
+            _ => None,
+        }));
+    }
+
     /// For a reader that reads the log only above `through`: the last valid position before what it reads, with no
     /// commit time known.
     pub(crate) fn seed_floor(&mut self, through: LogPos) {
@@ -160,6 +172,7 @@ impl Finder {
         let Met {
             file_id,
             generation: g,
+            earlier,
             region,
             through,
         } = met;
@@ -170,11 +183,7 @@ impl Finder {
             .map_or(1, |s| s.saturating_add(1));
         let last = match region.first_sequence_after {
             Some(s) => s.saturating_sub(1).min(through.unwrap_or(u64::MAX)),
-            None => through.unwrap_or(if g < durable.generation {
-                first
-            } else {
-                durable.sequence
-            }),
+            None => through.unwrap_or(if earlier { first } else { durable.sequence }),
         };
         if last < first {
             return None;

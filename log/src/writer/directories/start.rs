@@ -149,6 +149,13 @@ impl Directories {
             .is_none_or(|s| s.again || !s.not_begun())
     }
 
+    /// Whether the start's first step has listed the derived files.
+    pub(super) fn listed(&self) -> bool {
+        self.starting
+            .as_ref()
+            .is_none_or(|s| !matches!(s.stage, Stage::Begin))
+    }
+
     /// Runs the start's first step now if it has not run, whatever the backoff; `false` if it fails.
     pub(super) fn begun(&mut self) -> bool {
         let Some(mut s) = self.starting.take() else {
@@ -281,6 +288,7 @@ impl Directories {
             .into_iter()
             .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
             .map(|n| (n.file_id, n.generation))
+            .filter(|n| !self.strays.contains(n))
             .collect();
         names.sort_unstable();
         s.names = names;

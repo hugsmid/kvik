@@ -507,8 +507,9 @@ pub enum ManifestOp {
         stamp: Option<ResetStamp>,
     },
     /// A file recorded lost (`format.md` A.14 `0x23` fields 14 and 15): a
-    /// file-scoped part of the loss `identity`, acknowledged only once its
-    /// finding is seen (Q-7030).
+    /// file-scoped part of the loss `identity`, closed only once its finding is
+    /// seen or a later closing record of the engine covers it (Q-7030,
+    /// Q-10425).
     FileLost {
         /// The file.
         file: FileId,
@@ -4015,44 +4016,53 @@ impl Model {
 
     /// Starts a consumer's resume after downtime (§6 Restart and resume): the
     /// entries after its cursor up to the last committed position are
-    /// replayed through catch-up, then `resync` follows. If any of them is
-    /// not in a local log segment, the cursor is too far behind: `resync`
-    /// replaces the replay, carrying `forget_above` = the cursor (§4 Resync,
-    /// §8 Behind consumers). At each reset point above the cursor the replay
-    /// pauses for a `resync` carrying `forget_above` (§4 Resync).
+    /// replayed through catch-up, then `resync` follows. At each reset point
+    /// above the cursor the replay pauses for a `resync` carrying
+    /// `forget_above` (§4 Resync). Catch-up finds a cursor behind the local
+    /// log, so its `resync` is at the head of that moment (Q-12808).
     fn begin_resume(&mut self, i: usize, cursor: Position) {
         if self.vol.as_ref().expect("up").recovery_failed {
             return;
         }
         let stop = self.head().unwrap_or(cursor).max(cursor);
-        let local = self.local_log_positions();
         let reset = self.reset_points().iter().any(|r| r.id > cursor);
         let v = self.vol.as_mut().expect("up");
-        let behind: Vec<Position> = v.entries.range(cursor.next()..).map(|(p, _)| *p).collect();
+        let behind = v.entries.range(cursor.next()..).next().is_some();
         let c = &mut v.consumers[i];
         c.awaiting = None;
         c.pending = None;
-        if behind.is_empty() && !reset {
+        if !behind && !reset {
             c.mode = Mode::Live;
             self.issue_resync(i, stop, None, None, ResyncCause::Resume);
-        } else if behind.iter().all(|p| local.contains(p)) {
+        } else {
             c.mode = Mode::CatchUp {
                 next: cursor.next(),
             };
             c.resume = Some(stop);
-        } else {
-            // It carries `forget_above`: nothing further until it is
-            // confirmed, also past reset points it covers.
-            c.mode = Mode::CatchUp { next: stop.next() };
-            c.awaiting = Some(stop);
-            self.issue_resync(
-                i,
-                stop,
-                Some((cursor, stop)),
-                Some(cursor),
-                ResyncCause::CursorBehindLog,
-            );
         }
+    }
+
+    /// Ends the replay of a consumer whose entry after `cursor` is not in the local log: one `resync` at the last
+    /// position with the state now, live from there on (§4 Resync, Replay; Q-11001). It carries the lowest
+    /// `forget_above` of the reset points passed over, and is then held to its confirmation; with none it asks for no
+    /// forgetting (Q-8090, Q-10448).
+    fn behind_log(&mut self, i: usize, cursor: Position) {
+        let head = self.head().unwrap_or(cursor).max(cursor);
+        let mut points = self.reset_points();
+        points.retain(|r| r.id > cursor);
+        let c = &mut self.vol.as_mut().expect("up").consumers[i];
+        points.extend(c.pending.take());
+        let stop = points.iter().map(|r| r.id).fold(head, Position::max);
+        let forget_above = points.iter().map(|r| r.forget_above).min();
+        c.mode = Mode::Live;
+        c.awaiting = forget_above.map(|_| stop);
+        self.issue_resync(
+            i,
+            stop,
+            Some((cursor, stop)),
+            forget_above,
+            ResyncCause::CursorBehindLog,
+        );
     }
 
     /// Queues any `generation_changed` owed, then `resync` with the live
@@ -4194,6 +4204,11 @@ impl Model {
         let Some(i) = self.consumer_index(id) else {
             return Ok(());
         };
+        let c = &self.vol()?.consumers[i];
+        if !matches!(c.mode, Mode::CatchUp { .. }) || c.awaiting.is_some() {
+            return Ok(());
+        }
+        let local = self.local_log_positions();
         let points = self.reset_points();
         // Positions restored in full into a lost range are not sent: the
         // reset point's `resync` covers them (§8 Self-repair stage 1).
@@ -4226,8 +4241,13 @@ impl Model {
                 }
             };
             let mut paused = false;
+            let mut released = false;
             let mut flush = None;
             for (p, e) in v.entries.range(next..) {
+                if !local.contains(p) {
+                    released = true;
+                    break;
+                }
                 if c.resume.is_some_and(|stop| *p > stop) {
                     break;
                 }
@@ -4257,6 +4277,12 @@ impl Model {
                 }
                 next = p.next();
             }
+            if released {
+                c.pending = pending;
+                let cursor = Position::new(next.generation, next.sequence.saturating_sub(1));
+                self.behind_log(i, cursor);
+                return Ok(());
+            }
             if paused {
                 c.mode = Mode::CatchUp { next };
                 c.pending = pending;
@@ -4279,6 +4305,13 @@ impl Model {
             {
                 // The `resync` that ends the resume, carrying a reset point
                 // at the last position.
+                // It is made up once the queue has room for it, with the state
+                // then (Q-13325).
+                if c.queue.len() >= c.decl.capacity {
+                    c.mode = Mode::CatchUp { next };
+                    c.pending = flush;
+                    return Ok(());
+                }
                 let position = flush.map_or(stop, |rp| rp.id.max(stop));
                 c.mode = Mode::CatchUp {
                     next: position.next(),
@@ -4350,7 +4383,9 @@ impl Model {
                 .position(|d| d.position == a && d.resync().is_some())
                 .map_or(0, |k| k + 1)
         });
-        let n = max.min(held.unwrap_or(c.queue.len()));
+        // At most as many as the queue holds are taken and not confirmed (§4 Consumer state).
+        let room = c.decl.capacity.saturating_sub(c.unconfirmed.len());
+        let n = max.min(held.unwrap_or(c.queue.len())).min(room);
         let out: Vec<Envelope> = c.queue.drain(..n).collect();
         let session = c.session;
         for d in &out {
@@ -4559,6 +4594,17 @@ impl Model {
                 .iter()
                 .any(|c| c.decl.id == id && matches!(c.mode, Mode::CatchUp { .. }))
         })
+    }
+
+    /// The first delivery the consumer has not confirmed, taken or queued.
+    pub fn first_unconfirmed(&self, id: ConsumerId) -> Option<&Envelope> {
+        let c = self
+            .vol
+            .as_ref()?
+            .consumers
+            .iter()
+            .find(|c| c.decl.id == id)?;
+        c.unconfirmed.first().or(c.queue.front())
     }
 
     /// Runs catch-up, receiving and confirming for every consumer until all

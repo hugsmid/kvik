@@ -571,22 +571,57 @@ impl Model {
             &self.disk.acknowledged(),
             |l| self.loss_stage(l),
         );
-        // Q-7030: a loss with files is acknowledged only once every file's
-        // finding is seen, whatever its range's acknowledgement says.
-        let lost = self.disk.lost_files();
+        // Q-7030, Q-10425: a loss with files is closed only once every file's
+        // part is, whatever its range's closing records cover. The part of a
+        // file listed again since counts too: a swap closes no loss that is
+        // still open for another file (Q-13134).
+        let lost = self.disk.last_lost_records();
         if !lost.is_empty() {
             let seen = self.seen();
-            for l in &mut out {
-                let unseen = lost.iter().any(|(f, id, e)| {
-                    (*id == l.identity || l.absorbed.contains(id))
+            for l in out.iter_mut().filter(|l| l.acknowledged) {
+                let open = lost.iter().any(|(f, id, e)| {
+                    l.identities().any(|i| i == *id)
                         && !seen.contains(&super::Corruption::File(*f, Some(*e)))
+                        && !self.closed_by_engine(*f, l)
                 });
-                if unseen {
+                if open {
                     l.acknowledged = false;
+                    l.state = Some(if l.recorded {
+                        self.loss_stage(l)
+                    } else {
+                        LossState::Found
+                    });
                 }
             }
         }
         out
+    }
+
+    /// Whether a closing record of the engine written after the latest record
+    /// of `f` lost covers its part of `l` (Q-10425). With a backup the loss may
+    /// hold fewer positions than the file spans (Q-9261).
+    fn closed_by_engine(&self, f: FileId, l: &Loss) -> bool {
+        let lost_at = self.disk.manifest.iter().rev().find_map(|r| {
+            matches!(r.op, ManifestOp::FileLost { file, .. } if file == f).then_some(r.epoch)
+        });
+        let (Some(lost_at), Some((lo, hi))) = (lost_at, self.disk.span(f)) else {
+            return false;
+        };
+        let (lo, hi) = (Some(lo).max(l.first), Some(hi).min(l.last));
+        self.disk.acknowledged().iter().any(|(epoch, a)| {
+            let void = || {
+                self.disk
+                    .lost_records()
+                    .iter()
+                    .any(|r| r.epoch > *epoch && r.from <= a.to && a.from <= r.to)
+            };
+            let by_engine = match a.outcome {
+                Outcome::Operator => false,
+                Outcome::ResendEnded => true,
+                Outcome::Restored(_) => !void(),
+            };
+            by_engine && *epoch > lost_at && Some(a.from) <= lo && hi <= Some(a.to)
+        })
     }
 
     /// Acknowledges the `data_lost` losses named by their identities (§8
@@ -599,11 +634,11 @@ impl Model {
         if self.vol()?.read_only {
             return Err(Error::ReadOnly);
         }
+        // A loss whose copy is being brought back closes as restored in full
+        // (Q-248).
         let closed: Vec<Loss> = self
             .losses()
             .into_iter()
-            // A loss whose copy is being brought back closes as restored in
-            // full (Q-248).
             .filter(|l| {
                 l.kind == LossKind::DataLost
                     && !l.acknowledged
@@ -622,7 +657,21 @@ impl Model {
                 })
             })
             .collect();
-        let seen = self.unseen_corruptions_of(identities);
+        // Nor is a finding of a file of such a loss named: a lost file's could
+        // close it, and one of a file already back would end an alert while
+        // the rest is still away (Q-13717).
+        let copying: Vec<Position> = self
+            .losses()
+            .iter()
+            .filter(|l| l.state == Some(LossState::Copying))
+            .map(|l| l.identities().collect::<Vec<_>>())
+            .filter(|ids| !self.disk.files_of_loss(ids).is_empty())
+            .flatten()
+            .collect();
+        let named: Vec<Position> = (identities.iter().copied())
+            .filter(|id| !copying.contains(id))
+            .collect();
+        let seen = self.unseen_corruptions_of(&named);
         if losses.is_empty() && seen.is_empty() {
             return Ok(());
         }
@@ -635,6 +684,7 @@ impl Model {
             at: self.wall,
             op: ManifestOp::Acknowledge { losses, seen },
         });
+        // Q-13714: the note of `repair_done` ends with an operator's close too.
         for l in &closed {
             self.forget_done(l);
         }

@@ -77,21 +77,33 @@ fn complete(s: &Shared, done: Vec<Done>) {
 }
 
 fn publish(s: &Shared, w: &mut LogWriter) {
-    let (waiters, changed) = {
+    let (waiters, changed, faulted) = {
         let mut i = lock(&s.info);
         let before = (i.stats.sealed_segments, i.fault.is_some());
         i.stats = w.stats().clone();
         i.reasons = w.reasons();
+        i.waiting_since = w
+            .waiting()
+            .map(|_| i.waiting_since.unwrap_or_else(|| s.clock.monotonic()));
         i.fault = w.fault().cloned();
         i.progress += 1;
         i.sealed.extend(w.take_sealed());
         i.en_route = w.en_route();
         let changed = before != (i.stats.sealed_segments, i.fault.is_some());
-        (i.progress_waiters > 0, changed)
+        (
+            i.progress_waiters > 0,
+            changed,
+            before.1 != i.fault.is_some(),
+        )
     };
     s.progressed_if(waiters);
     if changed {
         s.changed();
+    }
+    if faulted {
+        // Under its lock, so that `kvik-maint` is not between its look at the halt and its wait.
+        drop(lock(&s.maint));
+        s.notify_maint();
     }
     let mut f = lock(&s.front);
     f.read_only = w.fault().is_some();
@@ -370,6 +382,7 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
     let mut dirs_next: Option<Duration> = dirs.as_ref().map(|_| Duration::ZERO);
     let mut task = task.map(|t| Stepper::new(t, s.clock.monotonic()));
     let mut task_next: Option<Duration> = task.as_ref().map(|_| Duration::ZERO);
+    let mut halted = false;
     loop {
         let mut m = lock(&s.maint);
         loop {
@@ -378,6 +391,9 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
                 m.describe = None;
             }
             if m.request.is_some() || !m.jobs.is_empty() || m.describe.is_some() || m.stop {
+                break;
+            }
+            if s.halt.is_set() && !halted {
                 break;
             }
             if std::mem::take(&mut m.derived_now) && dirs_next.is_some() {
@@ -410,22 +426,22 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
                 }
             }
         }
-        // After a fault no file operation starts (`spec.md` §3 Write or sync failure); dropped work stays as it is.
+        // After a fault no file operation starts (`spec.md` §3 Write or sync failure) but the last status file's
+        // (Q-13673); dropped work stays as it is.
         if s.halt.is_set() {
             m.request = None;
             m.requested_at = None;
             m.jobs.clear();
             m.job_times.clear();
             m.describe = None;
-            if m.stop {
+            let stop = m.stop;
+            drop(m);
+            halted = true;
+            dirs_next = dirs.as_mut().and_then(|d| last_status(s, d, stop));
+            task_next = None;
+            if stop {
                 return;
             }
-            dirs_next = None;
-            task_next = None;
-            m.idle = true;
-            m = s.maint_cv.wait(m).unwrap_or_else(PoisonError::into_inner);
-            m.idle = false;
-            drop(m);
             continue;
         }
         let now = s.clock.monotonic();
@@ -467,8 +483,17 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             drop(m);
             if let Some(d) = dirs.as_mut() {
                 if stop {
-                    let synced = lock(&s.info).stats.mark_synced;
+                    let (synced, stopped) = {
+                        let i = lock(&s.info);
+                        (i.stats.mark_synced, i.stopped)
+                    };
                     d.finish(synced, s.clock.monotonic(), s.clock.wall());
+                    // `Log::detach` does not wait for the writer, whose shutdown may still fail.
+                    if s.halt.is_set() {
+                        last_status(s, d, true);
+                    } else if stopped && s.shut_down.load(Ordering::SeqCst) {
+                        d.clean_stop(synced, s.clock.monotonic(), s.clock.wall());
+                    }
                     return;
                 }
                 if dirs_next.is_some_and(|t| t <= now) {
@@ -540,6 +565,18 @@ impl Stepper {
             }
         }
     }
+}
+
+/// Tries the last status file of a store that turned read-only; returns when to try again. `halted` is told rather than
+/// read from the published fault, which lags the halt.
+fn last_status(s: &Shared, d: &mut Directories, stop: bool) -> Option<Duration> {
+    let synced = lock(&s.info).stats.mark_synced;
+    let (now, wall) = (s.clock.monotonic(), s.clock.wall());
+    if stop {
+        d.stop_status(true, synced, now, wall);
+        return None;
+    }
+    d.last_status(true, synced, now, wall).map(|t| now + t)
 }
 
 /// Runs the derived files' due work; asks the writer for a mark sync when a sealed segment waits for one (`spec.md`

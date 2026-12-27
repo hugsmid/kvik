@@ -29,7 +29,7 @@ fn a_read_up_to_the_mark_writes_only_the_header_and_the_bytes_from_the_resume_po
 }
 
 #[test]
-fn a_read_to_the_end_zeroes_the_gap_and_bytes_past_the_end_of_the_file() {
+fn a_read_to_the_end_zeroes_the_gap_and_ends_where_the_file_does() {
     let f = file(3_000);
     let mut b = vec![0xAA; 4_096];
     read_part(&mut b, &*f, 2_048, 3_072, true, false).unwrap();
@@ -37,11 +37,11 @@ fn a_read_to_the_end_zeroes_the_gap_and_bytes_past_the_end_of_the_file() {
     f.read_at(&mut want, 0).unwrap();
     assert_eq!(b[..HEADER_LEN], want[..HEADER_LEN]);
     assert!(b[HEADER_LEN..2_048].iter().all(|&x| x == 0));
-    assert_eq!(b[2_048..3_000], want[2_048..]);
-    assert!(b[3_000..].iter().all(|&x| x == 0));
+    assert_eq!(b[2_048..], want[2_048..]);
     let short = file(40);
     let mut b = vec![0xAA; 128];
     read_part(&mut b, &*short, HEADER_LEN as u64, 128, false, false).unwrap();
+    assert_eq!(b.len(), HEADER_LEN);
     assert!(b[40..].iter().all(|&x| x == 0));
 }
 
@@ -140,6 +140,7 @@ fn the_kept_bytes_are_those_of_the_followed_segment_and_a_whole_file_read_is_fre
 }
 
 mod continuity;
+mod copies;
 mod far_gap;
 mod listed_reads;
 mod listing_errors;

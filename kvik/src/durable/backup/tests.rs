@@ -949,6 +949,7 @@ mod copy_source;
 mod drill;
 mod gauge;
 mod quarantine;
+mod restore_limit;
 mod runs;
 mod stall;
 mod superseded;

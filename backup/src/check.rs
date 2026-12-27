@@ -28,7 +28,7 @@ mod state;
 
 pub use ask::AskStep;
 pub use pass::Listing;
-use pass::{Due, Job, Pass};
+use pass::{Due, Job, Pass, Tries};
 use state::{Key, State};
 
 /// How long the wall clock must stay behind the last pass's start before a new pass starts, as for the check of the
@@ -151,8 +151,9 @@ pub struct BucketCheck<S, E> {
     /// `state` holds what its file does not yet.
     unsaved: bool,
     pass: Option<Pass>,
-    /// Each file's tries in this process; a restart starts them again (Q-82).
-    tries: BTreeMap<FileRef, FetchState>,
+    /// Each file's tries in this process, and the restatement of the copy they are of: one sent since is another object.
+    /// A restart starts them again (Q-82).
+    tries: Tries,
     /// The back-off of listings.
     listing: FetchState,
     /// The damaged files no copy record names, by key.
@@ -422,7 +423,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         let (Some(pass), Some(file)) = (self.pass.as_mut(), snap.file(f).and_then(copy_of)) else {
             return Ok(CheckStep::LookedUp);
         };
-        let state = self.tries.entry(f).or_default();
+        let state = pass::tries_of(&mut self.tries, &file);
         let judge = &self.cfg.judge;
         let open = snap.bucket_finding(f).map(|(_, r)| r);
         self.figures.lookups += 1;
@@ -461,7 +462,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             return Ok(CheckStep::LookedUp);
         };
         let (env, judge) = (&self.envelope, &self.cfg.judge);
-        let state = self.tries.entry(f).or_default();
+        let state = pass::tries_of(&mut self.tries, &file);
         let key = Key::of(&file.description);
         let step = match fetch(&self.sink, env, &self.keys, judge, &file, state, mono).await {
             Tried::Plain(_) => {

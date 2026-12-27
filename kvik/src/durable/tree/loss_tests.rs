@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use kvik_log::directory::Family;
 use kvik_log::fs::Fs;
-use kvik_log::reader::{LogReader, ReadEvent};
 use kvik_tree::root::Root;
 
 use super::job::HAND_STEPPED_AT_OPEN;
@@ -25,6 +24,10 @@ use crate::read::{
 use crate::time::{LocalDate, Span, TimeRange, Timestamp, ZoneName};
 use crate::types::Intent;
 use crate::{LiveSession, Reader};
+
+mod again;
+pub(in crate::durable) mod found;
+mod walks;
 
 const HOUR: Duration = Duration::from_secs(3_600);
 
@@ -108,41 +111,7 @@ fn reader(st: &Store) -> Arc<DurableReader> {
 
 /// Damages the last batch of facts but one in the log.
 fn damage(st: &Store) {
-    let mut log = LogReader::open(kvik_log::reader::ReaderConfig::new(
-        &st.dir,
-        Arc::new(st.fs.clone()),
-        Arc::new(kvik_log::writer::SystemClock::default()),
-        Some([1; 16]),
-        [0xac; 16],
-    ))
-    .unwrap();
-    let events = log.refresh().unwrap().events;
-    let _ = log.close();
-    let (file_id, offset) = events
-        .iter()
-        .filter_map(|e| match e {
-            ReadEvent::Batch(b) => Some(b),
-            _ => None,
-        })
-        .filter(|b| {
-            let items = &b.content.items;
-            items
-                .iter()
-                .any(|i| matches!(i, kvik_log::content::Item::Fact(_)))
-        })
-        .nth_back(1)
-        .map(|b| (b.file_id, b.offset))
-        .expect("a batch of facts");
-    let segment = st
-        .fs
-        .paths()
-        .into_iter()
-        .find(|p| {
-            p.starts_with(st.dir.join("log"))
-                && p.to_string_lossy().contains(&format!("{file_id:016x}"))
-        })
-        .unwrap();
-    st.fs.poke(&segment, offset as usize + 40, b"XXXXXXXX");
+    found::damage_batch(&st.fs, &st.dir, 1);
 }
 
 /// A read of the store's series.
@@ -589,20 +558,4 @@ fn a_tree_rebuilt_after_a_recorded_loss_is_kept_by_the_next_start() {
             st.w.shutdown().unwrap();
         }
     }
-}
-
-/// Q-13287: accepted as it is; a change to it is to be deliberate.
-#[test]
-fn a_reader_over_damage_no_start_has_recorded_answers_a_day_from_the_tree_with_the_lost_facts() {
-    let (st, _, before) = damaged("loss-unrecorded");
-    let r = reader(&st);
-    let (got, want, used) = day(&st, &r);
-    assert!(!r.seeded(), "it read the whole log, the damage with it");
-    let v = r.snapshot().unwrap();
-    assert!(v.lost_ranges().is_empty());
-    r.end(v).unwrap();
-    assert!(used > 0, "from the tree");
-    assert_eq!(got, before, "with the lost facts");
-    assert_ne!(want, before, "the facts are without them");
-    assert!(before[0].contains("count: 103") && want[0].contains("count: 101"));
 }

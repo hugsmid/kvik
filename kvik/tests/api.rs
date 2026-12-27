@@ -791,15 +791,10 @@ fn back_pressure_and_call_limits_on(b: Backend) {
     let woken = Arc::new(Flag::default());
     let mut emit = std::pin::pin!(s.emit(&host));
     assert!(poll_once(emit.as_mut(), &woken).is_pending());
-    if b == Backend::Durable {
-        // The call waits until the clock is synchronised, then commits.
-        clock.set_synchronised(true);
-        assert_eq!(block_on(emit.as_mut()).unwrap().recorded(), 1);
-        assert_eq!(s.stats().ingest.waits[&Wait::UnsyncedClock], 2);
-        return;
-    }
     // The wait is named in statistics and health while it lasts.
-    assert_eq!(s.stats().ingest.waiting, Some(Wait::UnsyncedClock));
+    let st = s.stats().ingest;
+    assert_eq!(st.waiting, Some(Wait::UnsyncedClock));
+    assert_eq!(st.waiting_calls, 1);
     assert!(matches!(
         s.health(),
         Health::Degraded { reasons } if reasons == vec![Reason::IngestWaiting(Wait::UnsyncedClock)]
@@ -807,11 +802,17 @@ fn back_pressure_and_call_limits_on(b: Backend) {
     clock.set_synchronised(true);
     s.tick().unwrap();
     assert!(woken.take(), "{b:?}");
-    match poll_once(emit.as_mut(), &woken) {
-        Poll::Ready(Ok(ack)) => assert_eq!(ack.recorded(), 1),
-        other => panic!("{other:?}"),
+    if b == Backend::Durable {
+        assert_eq!(block_on(emit.as_mut()).unwrap().recorded(), 1);
+    } else {
+        match poll_once(emit.as_mut(), &woken) {
+            Poll::Ready(Ok(ack)) => assert_eq!(ack.recorded(), 1),
+            other => panic!("{other:?}"),
+        }
     }
-    assert_eq!(s.stats().ingest.waiting, None);
+    let st = s.stats().ingest;
+    assert_eq!((st.waiting, st.waiting_calls), (None, 0));
+    assert!(matches!(s.health(), Health::Ok));
     assert_eq!(s.stats().ingest.waits[&Wait::UnsyncedClock], 2);
 }
 

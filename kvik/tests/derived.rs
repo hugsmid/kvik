@@ -206,7 +206,7 @@ fn an_idle_store_gets_a_status_file() {
 }
 
 #[test]
-fn a_store_read_only_by_a_fault_of_its_own_writes_no_status_file() {
+fn a_store_read_only_by_a_fault_of_its_own_writes_one_status_file_that_says_so() {
     let w = World::new("derived-own-fault");
     let s = open(&w);
     block_on(s.define_series(gauge("site/dev/m0"))).unwrap();
@@ -230,7 +230,7 @@ fn a_store_read_only_by_a_fault_of_its_own_writes_no_status_file() {
     );
     let s = open(&w);
     assert!(block_on(s.define_series(gauge("site/dev/m1"))).is_err());
-    // The start's work ends with the root; a store that may report writes its status file in that same run.
+    // The start's work ends with the root, and the status file follows in that same run (Q-13673).
     let deadline = Instant::now() + Duration::from_secs(60);
     while read_latest(&*w.fs, dir, Family::Root, |b| logdir::Root::decode(b, &id))
         .unwrap()
@@ -239,10 +239,19 @@ fn a_store_read_only_by_a_fault_of_its_own_writes_no_status_file() {
         assert!(Instant::now() < deadline, "no root");
         std::thread::sleep(Duration::from_millis(20));
     }
+    let status = || {
+        read_latest(&*w.fs, dir, Family::Status, |b| StatusFile::decode(b, &id))
+            .unwrap()
+            .map(|(f, s)| (f.file_id, s.health))
+    };
+    while status().is_none() {
+        assert!(Instant::now() < deadline, "no status file");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(status(), Some((1, health::READ_ONLY)));
     std::thread::sleep(Duration::from_secs(2));
-    let st = read_latest(&*w.fs, dir, Family::Status, |b| StatusFile::decode(b, &id)).unwrap();
-    assert!(st.is_none(), "a read-only store reported {st:?}");
     let _ = block_on(s.shutdown());
+    assert_eq!(status(), Some((1, health::READ_ONLY)));
 }
 
 fn data_lost(s: &Store) -> usize {

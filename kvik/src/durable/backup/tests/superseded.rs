@@ -178,13 +178,20 @@ fn a_superseded_store_runs_no_compaction_and_no_tree_work() {
     w(&s).supersede(4);
     until("the log never stopped", || log_stopped(&s));
     let runs = s.stats().maintenance.runs;
-    let ops = r.fs.ops().len();
+    let before = r.fs.ops().len();
     for _ in 0..40 {
         r.clock.advance(Duration::from_secs(30));
         let _ = s.tick();
     }
     assert_eq!(s.stats().maintenance.runs, runs);
-    assert_eq!(r.fs.ops().len(), ops, "{:?}", &r.fs.ops()[ops..]);
+    // The last status file (Q-13673) is written by `kvik-maint`, which may see the stop after this thread.
+    let status = |p: &Path| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("status-")
+    };
+    let mut ops = r.fs.ops().split_off(before);
+    ops.retain(|o| !status(&o.path));
+    assert!(ops.is_empty(), "{ops:?}");
     assert!(superseded_health(&s, 4));
 }
 

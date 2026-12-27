@@ -18,7 +18,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use super::loss::{Finder, Latch, Regions, recorded_holds};
+use super::loss::{Find, Finder, Latch, Regions, recorded_holds};
 use super::start::{PART, log_reader};
 use crate::env::Env;
 
@@ -124,14 +124,15 @@ pub(crate) fn scan_below(
         // This reader stops at the seed, so a region no batch follows ends there at the latest; what begins above the
         // seed is the start's pass's to report (Q-937).
         let mut found = finder.apply(&u.events, u.state.durable.min(through));
-        found.retain(|f| {
-            f.report.first.is_some_and(|p| p <= at)
-                && !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1)
-        });
+        found.retain(|f| f.report.first.is_some_and(|p| p <= at));
+        let held = |f: &Find| recorded_holds(&recorded, f.file_id, f.span.0, f.span.1);
+        latch.read_lost(found.iter().filter(|f| held(f)));
+        found.retain(|f| !held(f));
         out.below |= !found.is_empty();
         if !found.is_empty() {
             latch.note(&found);
         }
+        latch.read_events(&recorded, &u.events);
         for e in &u.events {
             if let ReadEvent::Corruption {
                 file_id, region, ..

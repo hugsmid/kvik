@@ -18,7 +18,10 @@ use kvik_backup::plan::{PlanMode, check_chain};
 use kvik_backup::upload::{BackupDriver, Refused, Step, UploadConfig, UploadError, Uploader};
 use kvik_backup::uploaded::UploadedRecord;
 use kvik_files::appender::{Appender, Opened};
+use kvik_files::catalogue::Catalogue;
+use kvik_files::image;
 use kvik_files::record::Body;
+use kvik_files::restore::record_bytes;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::manifest::encode_initial;
 use support::*;
@@ -260,4 +263,38 @@ fn the_upload_driver_over_a_restored_directory_repeats_the_restore_record_byte_f
         markers[2].summary,
         Summary::of(records.iter().map(|u| &u.record))
     );
+}
+
+/// Q-13746: also while the bucket does not answer, and again for each record added.
+#[test]
+fn progress_gives_the_size_of_the_record_a_restore_would_write() {
+    let mut src = source(ID, 3, false);
+    let sink = Arc::new(mem_with(&bucket(&mut src)));
+    let fs = MemFs::new();
+    restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
+    let want = || {
+        let bytes = fs.read(&Path::new(DIR).join(kvik_files::MANIFEST)).unwrap();
+        record_bytes(&Catalogue::replay(image::read(&bytes, &ID).unwrap().records()).unwrap())
+    };
+    let mut d = attach(sink.clone(), &fs);
+    assert_eq!(d.progress().restore_bytes, 0);
+    sink.kill_at(Some(0));
+    let step = block_on(d.step(Duration::ZERO));
+    assert!(matches!(step, Step::Retry { .. }), "{step:?}");
+    let before = want();
+    assert_eq!(d.progress().restore_bytes, before);
+    sink.kill_at(None);
+    idle(&mut d);
+    drop(d);
+    let Opened::Ready(mut app) = Appender::open(&fs, Path::new(DIR), ID, 0).unwrap() else {
+        panic!("a corrupt manifest");
+    };
+    let mut more = src.segments[0].0.clone();
+    (more.generation, more.file_id, more.range) = (1, 9, Some(((1, 1), (1, 10))));
+    app.append(Body::Sealed(vec![more]), 200).unwrap();
+    drop(app);
+    let mut d = attach(sink, &fs);
+    d.recount();
+    assert_eq!(d.progress().restore_bytes, want());
+    assert!(want() > before + 100);
 }

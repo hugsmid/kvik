@@ -96,17 +96,7 @@ pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &
     let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
         return true;
     };
-    let Ok(entries) = fs.read_dir(&dir.join(kvik_log::store::LOG_DIR)) else {
-        return true;
-    };
-    let present: std::collections::BTreeSet<(u32, u64)> = entries
-        .into_iter()
-        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name))
-        .map(|n| (n.generation, n.file_id))
-        .collect();
-    kvik_log::manifest::listed_segments(&bytes, &read)
-        .iter()
-        .any(|s| !present.contains(s))
+    kvik_log::manifest::segment_gone(fs, dir, &bytes, &read)
 }
 
 /// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time,
@@ -122,18 +112,30 @@ pub(crate) fn compacted_entries(
         .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 
-/// The greatest `t` of each series the live compacted files hold (Q-11597); a damaged one is passed over (Q-7750).
+/// What the live compacted files' indexes say of each series, whole and at positions below `bound`; a damaged one is
+/// passed over (Q-7750).
 pub(crate) fn compacted_latest(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
-) -> Result<std::collections::BTreeMap<u32, i64>, OpenError> {
+    bound: LogPos,
+) -> Result<read::chunk_source::Compacted, OpenError> {
     let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
         .map_err(|_| unreadable_manifest(dir))?;
-    read::chunk_source::latest_by_series(fs, dir, store_id, &chunks, |_, e| {
-        read::chunk_source::damaged(e)
+    let mut damaged_below = false;
+    let (latest, below) =
+        read::chunk_source::latest_by_series(fs, dir, store_id, &chunks, bound, |f, e| {
+            let damaged = read::chunk_source::damaged(e);
+            damaged_below |= damaged && f.range.0 < bound;
+            damaged
+        })
+        .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))?;
+    Ok(read::chunk_source::Compacted {
+        chunks,
+        latest,
+        below,
+        damaged_below,
     })
-    .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 
 /// Whether the live compacted files cover every position up to `through` (C(g), spec §3).

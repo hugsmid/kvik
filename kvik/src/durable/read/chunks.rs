@@ -7,11 +7,12 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use kvik_files::catalogue::{Catalogue, FileEntry};
+use kvik_files::catalogue::{Catalogue, FileEntry, LostFile};
 use kvik_files::compaction::{Judgement, compacted_through, judge};
 use kvik_files::desc::{FileClass, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_log::fs::{FileIdentity, Fs, FsFile, OpenMode};
+use kvik_log::manifest::RecordPosition;
 use kvik_log::reader::ManifestWitness;
 use kvik_log::store::MANIFEST;
 use kvik_log::writer::Position as LogPos;
@@ -46,6 +47,8 @@ pub(crate) struct Chunks {
     /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
     /// C-1) and compacted files recorded lost.
     withheld: Arc<[(LogPos, LogPos)]>,
+    /// Ranges of the compacted files recorded lost and listed again since, retired or not (Q-13257).
+    back: Arc<[(LogPos, LogPos)]>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -67,6 +70,25 @@ fn unlinear(n: u128) -> LogPos {
         generation: u32::try_from(n >> 64).expect("from a position"),
         sequence: n as u64,
     }
+}
+
+/// The recorded losses a rebuild in place cut off the ends of a segment's described range: a file that took the
+/// segments on both sides spans them and holds none of their positions (Q-13071).
+fn cut_off(c: &Catalogue) -> impl Iterator<Item = (RecordPosition, RecordPosition)> + '_ {
+    c.losses().flat_map(move |l| {
+        let ends = l.log_spans.iter().filter_map(move |s| {
+            let r = l.log.as_ref()?;
+            let f = c.file(FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: s.0,
+            })?;
+            let (a, b) = f.description.range.filter(|_| f.restatement > 0)?;
+            let below = a.1.checked_sub(1).map(|s| (r.first, r.last.min((a.0, s))));
+            let above = b.1.checked_add(1).map(|s| (r.first.max((b.0, s)), r.last));
+            Some([below, above].into_iter().flatten())
+        });
+        ends.flatten().filter(|(a, z)| a <= z)
+    })
 }
 
 impl Chunks {
@@ -117,6 +139,7 @@ impl Chunks {
             below: PMap::from_sorted(below),
             through,
             withheld: withheld_of(c),
+            back: back_of(c),
             witness: None,
         })
     }
@@ -272,6 +295,11 @@ impl Chunks {
         &self.withheld
     }
 
+    /// Ranges of files that are back: see the field.
+    pub(crate) fn back(&self) -> &[(LogPos, LogPos)] {
+        &self.back
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
@@ -372,6 +400,23 @@ impl Described {
     }
 }
 
+/// The range of a lost file: its description's, else that of its record.
+fn range_of(c: &Catalogue, l: &LostFile) -> ((u32, u64), (u32, u64)) {
+    c.file(l.file)
+        .and_then(|e| e.description.range)
+        .unwrap_or((l.record.first, l.record.last))
+}
+
+/// [`Chunks::back`] of `c`.
+fn back_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
+    c.losses()
+        .flat_map(|l| l.files.iter())
+        .filter(|f| c.is_back(f))
+        .map(|l| range_of(c, l))
+        .map(|(a, b)| (pos(a), pos(b)))
+        .collect()
+}
+
 /// [`Chunks::withheld`] of `c`: the log segments in `file_id` order, then the lost files.
 fn withheld_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
     let mut left_out: Vec<_> = c
@@ -390,15 +435,12 @@ fn withheld_of(c: &Catalogue) -> Arc<[(LogPos, LogPos)]> {
     let lost = c
         .lost_files()
         .filter(|l| l.file.kind == kind::COMPACTED)
-        .map(|l| {
-            c.file(l.file)
-                .and_then(|e| e.description.range)
-                .unwrap_or((l.record.first, l.record.last))
-        });
+        .map(|l| range_of(c, l));
     left_out
         .into_iter()
         .map(|(_, range)| range)
         .chain(lost)
+        .chain(cut_off(c))
         .map(|(a, b)| (pos(a), pos(b)))
         .collect()
 }

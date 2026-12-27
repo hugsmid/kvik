@@ -3,17 +3,28 @@
 use super::*;
 
 impl Writer {
-    /// Decides a call and queues it in the log. With `wait`, waits while the ingest queue is full; without, a
-    /// wait is [`EmitError::Busy`] with nothing queued.
+    /// Decides a call and queues it in the log. With `wait`, waits while the ingest queue is full or an entry is being
+    /// committed; without, a wait is [`EmitError::Busy`] with nothing queued.
     pub(crate) fn emit(
         self: &Arc<Self>,
         readings: &[Reading],
         intent: Intent,
         wait: bool,
     ) -> Result<Emitted, EmitError> {
+        self.emit_as(readings, intent, wait.then(|| self.waiting.call()).as_mut())
+    }
+
+    /// [`Writer::emit`] for a call that waits as `call`, or not at all. An unsynchronised clock is
+    /// [`EmitError::Busy`] either way: the caller asks again, and `call` waits until it does.
+    pub(crate) fn emit_as(
+        self: &Arc<Self>,
+        readings: &[Reading],
+        intent: Intent,
+        mut call: Option<&mut waiting::Call<'_>>,
+    ) -> Result<Emitted, EmitError> {
         self.writable().map_err(|e| e.emit(&self.dir))?;
         // Timers due run before a call is decided, as the model backend runs them.
-        self.run_timers();
+        self.owe_timers();
         let bytes: usize = readings
             .iter()
             .map(|r| {
@@ -38,23 +49,32 @@ impl Writer {
         };
         // Host-stamped readings wait until the clock is synchronised (spec §2.5).
         if !clock.synced && readings.iter().any(|r| r.source == TimeSource::Host) {
-            return self.busy(Wait::UnsyncedClock);
+            return self.busy(Wait::UnsyncedClock, call);
+        }
+        if let Some(c) = call.as_deref_mut() {
+            c.end();
         }
         let started = Instant::now();
         // Decided and queued in call order under the decision lock; a full queue is waited for with no lock held,
         // and the call decided again.
         let mut provisional = None;
         let mut marked: Vec<tree::dirty::Key> = Vec::new();
-        let (mut d, call, mut plan, refreshes, queued) = loop {
-            let mut d = lock(&self.decider);
-            let call = self.next_call.fetch_add(1, Ordering::SeqCst);
-            self.settle(&mut d, call);
+        let (mut d, number, mut plan, refreshes, queued) = loop {
+            let mut d = match call.as_deref_mut() {
+                Some(c) => self.decision(c),
+                None => match self.try_decision() {
+                    Some(d) => d,
+                    None => return self.busy(Wait::EntryInProgress, None),
+                },
+            };
+            let number = self.next_call.fetch_add(1, Ordering::SeqCst);
+            self.settle(&mut d, number);
             let mut plan = {
                 let mut local = lock(&self.local);
-                d.plan(readings, intent, clock, call, &mut **local)
+                d.plan(readings, intent, clock, number, &mut **local)
             };
             if plan.items.is_empty() {
-                break (d, call, plan, Vec::new(), None);
+                break (d, number, plan, Vec::new(), None);
             }
             let refreshes = refreshing(&plan);
             // The log's read guard is dropped before an error is mapped, which reads the log's fault again.
@@ -73,7 +93,7 @@ impl Writer {
                 }
                 #[cfg(test)]
                 pause::at(&self.dir, pause::Point::BeforeOffer);
-                if wait {
+                if call.is_some() {
                     log.offer_driven(items)
                 } else {
                     log.try_submit_driven(items)
@@ -82,21 +102,21 @@ impl Writer {
             if r.is_err() {
                 self.dirty.settle(&std::mem::take(&mut marked), Ok(None));
             }
-            let e = match r {
-                Ok(p) => break (d, call, plan, refreshes, Some(p)),
-                Err(SubmitError::Busy(LogWait::QueueFull)) if wait => {
+            let e = match (r, call.as_deref_mut()) {
+                (Ok(p), _) => break (d, number, plan, refreshes, Some(p)),
+                (Err(SubmitError::Busy(LogWait::QueueFull)), Some(call)) => {
                     drop(d);
                     #[cfg(test)]
                     pause::at(&self.dir, pause::Point::WaitingForRoom);
-                    match self.wait_room(len) {
+                    match self.wait_room(len, call) {
                         Ok(()) => continue,
                         Err(e) => e,
                     }
                 }
-                Err(e) => e,
+                (Err(e), _) => e,
             };
             return match e {
-                SubmitError::Busy(w) => self.busy(wait_out(w)),
+                SubmitError::Busy(w) => self.busy(wait_out(w), call),
                 SubmitError::ReadOnly => Err(EmitError::ReadOnly(self.fault_now())),
                 SubmitError::ShutDown => Err(EmitError::Closed),
                 SubmitError::Call(_) => Err(EmitError::TooLarge {
@@ -105,9 +125,6 @@ impl Writer {
                 }),
             };
         };
-        if wait {
-            self.note_waited(started.elapsed());
-        }
         d.apply(&mut plan);
         // The call is tracked before the decision lock is released, so a later call that duplicates one of its
         // readings always finds it (lock order: decisions, then calls in flight).
@@ -136,7 +153,7 @@ impl Writer {
                         );
                     }),
                 );
-                inflight.insert(call, c.clone());
+                inflight.insert(number, c.clone());
                 if let Some((facts, floor)) = provisional.take() {
                     ring = Some(self.fast.publish(facts, floor, c.clone()));
                 }
@@ -194,8 +211,9 @@ impl Writer {
     }
 
     /// Takes into the decisions the calls acknowledged since the last decision, in call order up to the first still
-    /// pending, and the ranges the scanning readers of this process found lost (Q-923); `next` is the call being
-    /// decided. Calls known to be acknowledged need no tracking: a later outcome resting on them is final.
+    /// pending, the ranges the scanning readers of this process found lost (Q-923), and the files listed again
+    /// (Q-13257); `next` is the call being decided. Calls known to be acknowledged need no tracking: a later outcome
+    /// resting on them is final.
     fn settle(&self, d: &mut Decider, next: u64) {
         let mut inflight = lock(&self.inflight);
         let acks = inflight.iter().map(|(call, c)| {
@@ -209,24 +227,18 @@ impl Writer {
         for call in seen {
             inflight.remove(&call);
         }
-    }
-
-    /// The wait a call meets.
-    fn busy(&self, w: Wait) -> Result<Emitted, EmitError> {
-        Err(EmitError::Busy(w))
-    }
-
-    /// Counts a call that waits (`IngestStats::waits`), once per call.
-    pub(crate) fn count_wait(&self, w: Wait) {
-        *lock(&self.counters).waits.entry(w).or_insert(0) += 1;
-    }
-
-    /// Adds the time a queued call spent waiting for room in the ingest queue.
-    fn note_waited(&self, d: Duration) {
-        // A submit that found room at once did not wait.
-        if d > Duration::from_millis(1) {
-            lock(&self.counters).waited += d;
+        for newest in self.latch.take_claims() {
+            d.claim(&newest);
         }
+    }
+
+    /// The wait a call meets, counted once per call: it runs on for one that waits.
+    fn busy(&self, w: Wait, call: Option<&mut waiting::Call<'_>>) -> Result<Emitted, EmitError> {
+        match call {
+            Some(c) => c.begin(w),
+            None => self.waiting.count(w),
+        }
+        Err(EmitError::Busy(w))
     }
 
     fn note_latency(&self, d: Duration) {
@@ -488,6 +500,54 @@ mod tests {
         ));
         clear_hook(&dir);
         fs.set_sync_hook(None);
+    }
+
+    /// Blocks the thread that wakes it until the test lets it go on.
+    struct Held(Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>);
+
+    impl std::task::Wake for Held {
+        fn wake(self: Arc<Self>) {
+            self.0.lock().unwrap().send(()).unwrap();
+            let _ = self.1.lock().unwrap().recv();
+        }
+    }
+
+    /// Staleness is measured from the acknowledgement ([`crate::durable::clock`]): a caller that has it and moves its
+    /// clock on must not have the refresh fall after the move.
+    #[test]
+    fn a_call_is_acknowledged_only_once_its_refresh_is_noted() {
+        let fs = MemFs::new();
+        let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+        let mut env = Env::test(clock.clone());
+        env.fs = Arc::new(fs.clone());
+        let config = StoreConfig::new("durable-unit/refresh", "Europe/London")
+            .create_if_missing(true)
+            .env(env);
+        let w = Writer::open(&config).unwrap();
+        let kind = Kind::Gauge {
+            value: ValueType::F64,
+        };
+        let id = w.define(&SeriesSpec::new("a/b/c", kind, "W")).unwrap();
+        // The log's thread resolves the call, as its sync ends after the emit returned.
+        let (sync, synced) = mpsc::channel::<()>();
+        let synced = Mutex::new(synced);
+        fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
+            let _ = synced.lock().unwrap().recv();
+        })));
+        let ((entered, noting), (go_on, held)) = (mpsc::channel(), mpsc::channel());
+        let held = Arc::new(Held(Mutex::new(entered), Mutex::new(held)));
+        w.clocks.on_refresh(Waker::from(held));
+        let reading = [Reading::new(id, clock.wall(), Value::F64(1.0))];
+        let Ok(Emitted::Queued(mut q)) = w.emit(&reading, Intent::Normal, false) else {
+            panic!("acknowledged before its sync");
+        };
+        drop(sync);
+        noting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let early = q.poll(&mut cx).is_ready();
+        drop(go_on);
+        assert!(!early, "acknowledged while its refresh was being noted");
+        wait(q).unwrap();
     }
 
     /// The calls in flight are a memory bound: a call taken in as acknowledged is no longer tracked.

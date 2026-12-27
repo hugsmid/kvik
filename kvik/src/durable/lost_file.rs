@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::io;
 
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, Loss};
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
@@ -13,6 +13,7 @@ use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Publish};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use kvik_log::store::LOG_DIR;
 
+use super::acks::identities;
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
 use super::manifest::{DriveError, StoreManifest};
@@ -98,8 +99,9 @@ impl Writer {
             return Err(LostRefusal::NotCompacted.into());
         }
         if c.is_lost_file(f) && entry.is_some_and(|e| !e.is_live()) {
+            let ids = naming(c, f);
             drop(d);
-            return self.report_of(f).map(|r| (Some(r), none()));
+            return self.report_of(&ids).map(|r| (Some(r), none()));
         }
         // Q-11303: a file not known as damaged is read back first; the check, which reads nothing, takes it as damaged.
         let known = accept.is_none() || Damaged::of(self.marks(c), c).contains(&f);
@@ -116,8 +118,9 @@ impl Writer {
             }
             retire(&mut d, f, self.env.clock.wall().0).map_err(|_| self.append_failed())?;
             self.latch.mark_lost((file.generation, f.file_id));
+            let ids = naming(d.appender().catalogue(), f);
             drop(d);
-            return self.report_of(f).map(|r| (Some(r), none()));
+            return self.report_of(&ids).map(|r| (Some(r), none()));
         }
         let Some(desc) = entry
             .filter(|e| e.is_live() && e.description.kind == kind::COMPACTED)
@@ -156,8 +159,9 @@ impl Writer {
                 .map(|(_, n)| *n)
                 .sum()
         });
+        let (identity, extends) = identity_of(d.appender().catalogue(), f, (first, last));
         let lost = LostRange {
-            identity: first,
+            identity,
             first,
             last,
             file_id: f.file_id,
@@ -168,17 +172,19 @@ impl Writer {
             id_floor: 0,
             time_before: None,
             time_after: None,
-            extends: false,
+            extends,
             stamp: None,
             positions: Some(positions),
         };
-        d.append(Body::LostRange(lost), wall)
+        d.append(Body::LostRange(lost.clone()), wall)
             .map_err(|_| self.append_failed())?;
+        self.latch.push_recorded(lost);
         retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
         self.latch.mark_lost((judged.desc.generation, f.file_id));
+        let ids = naming(d.appender().catalogue(), f);
         drop(d);
         drop(job);
-        self.report_of(f).map(|r| (Some(r), abandoned))
+        self.report_of(&ids).map(|r| (Some(r), abandoned))
     }
 
     /// Refuses `Backup` while a copy of the live file `f` may still come: asked before a known damaged file is read and
@@ -327,7 +333,13 @@ impl Writer {
         };
         fs.sync_dir(&self.dir.join(LOG_DIR)).map_err(failed)?;
         fs.sync_dir(&self.dir.join(DATA_DIR)).map_err(failed)?;
-        Ok(listed(fs, &self.dir, m.appender().catalogue(), g)?)
+        Ok(listed(
+            fs,
+            &self.dir,
+            self.store_id,
+            m.appender().catalogue(),
+            g,
+        )?)
     }
 
     fn file_len(&self, d: &FileDescription) -> u64 {
@@ -347,15 +359,40 @@ impl Writer {
         Error::SyncFailed.write(&self.dir).into()
     }
 
-    /// The loss report the records give for `f` (W4: the watch catches up from the manifest first).
-    fn report_of(&self, f: FileRef) -> Result<LossReport, RecordLostError> {
-        let losses = self.losses();
-        losses
-            .iter()
-            .find(|l| l.file_id == Some(f.file_id) && l.recorded)
-            .cloned()
+    /// The loss report the records give for a file named under `ids` (W4: the watch catches up from the manifest
+    /// first): a loss of several files gives one `file_id` only, and may be reported under a lower identity, unrecorded
+    /// where an unrecorded one made it longer (Q-200).
+    fn report_of(&self, ids: &BTreeSet<Position>) -> Result<LossReport, RecordLostError> {
+        self.losses()
+            .into_iter()
+            .find(|l| identities(l).any(|i| ids.contains(&i)))
             .ok_or_else(|| self.append_failed())
     }
+}
+
+/// The identities of the losses that name `f`.
+fn naming(c: &Catalogue, f: FileRef) -> BTreeSet<Position> {
+    c.losses()
+        .filter(|l| l.files.iter().any(|x| x.file == f))
+        .map(|l| Position::new(l.identity().0, l.identity().1))
+        .collect()
+}
+
+/// The identity a lost range of `f` over `first..=last` takes, and whether a loss has it already (`docs/spec.md` §3
+/// Order of a start, step 4; Q-13109). A file lost again keeps its own: a copy is swapped in only while every loss
+/// naming it holds it lost.
+pub(super) fn identity_of(
+    c: &Catalogue,
+    f: FileRef,
+    (first, last): (RecordPosition, RecordPosition),
+) -> (RecordPosition, bool) {
+    let own = naming(c, f).first().map(|p| (p.generation, p.sequence));
+    let meets = |l: &&Loss| {
+        let (a, z) = l.extent();
+        a <= last && first <= z
+    };
+    own.or_else(|| c.losses().filter(meets).map(Loss::identity).min())
+        .map_or((first, false), |i| (i, true))
 }
 
 /// The files `c` knows that this run marked damaged.
@@ -379,13 +416,14 @@ fn desc_generation(d: &FileDescription) -> u32 {
 fn listed(
     fs: &dyn kvik_log::fs::Fs,
     dir: &std::path::Path,
+    store_id: [u8; 16],
     c: &Catalogue,
     g: u32,
 ) -> Result<(BTreeSet<FileRef>, BTreeSet<FileRef>), LostRefusal> {
     let failed = |e: io::Error| LostRefusal::ListingFailed {
         error: e.to_string(),
     };
-    let local = super::release_executor::local_sealed(fs, dir, g)
+    let local = super::release_executor::local_sealed(fs, dir, store_id, c, g)
         .map_err(failed)?
         .into_iter()
         .map(|file_id| FileRef {
@@ -433,12 +471,13 @@ fn abandons(
 pub(crate) fn check_read_only(
     fs: &dyn kvik_log::fs::Fs,
     dir: &std::path::Path,
+    store_id: [u8; 16],
     c: &Catalogue,
     desc: &FileDescription,
     abandon: bool,
 ) -> Result<Abandoned, LostRefusal> {
     let range = desc.range.ok_or(LostRefusal::RangeUnsupported)?;
-    let (local, on_disk) = listed(fs, dir, c, desc_generation(desc))?;
+    let (local, on_disk) = listed(fs, dir, store_id, c, desc_generation(desc))?;
     abandons(
         c,
         desc.file_ref(),

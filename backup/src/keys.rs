@@ -28,7 +28,7 @@ pub enum ObjectName {
         file: FileRef,
         /// Its generation.
         generation: u32,
-        /// Its restatement; always 0 outside the log (self-repair A2.11).
+        /// Its restatement; always 0 outside the log.
         restatement: u32,
     },
     /// A manifest record.

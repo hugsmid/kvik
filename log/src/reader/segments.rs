@@ -65,6 +65,25 @@ impl Gone {
         self.set().remove(&of);
     }
 
+    /// Forgets the segments of `generation`, for each to be looked for again; whether there was one. Not those of a run
+    /// of `limit` or more: past as many names a listing is taken each time, and shows one that is back.
+    pub(super) fn forget(&self, generation: u32, limit: u64) -> bool {
+        let mut set = self.set();
+        let ids: Vec<u64> = set
+            .range((generation, 0)..=(generation, u64::MAX))
+            .map(|of| of.1)
+            .collect();
+        let before = set.len();
+        for run in ids.chunk_by(|a, b| a + 1 == *b) {
+            if (run.len() as u64) < limit {
+                for &id in run {
+                    set.remove(&(generation, id));
+                }
+            }
+        }
+        set.len() < before
+    }
+
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.set().len()
@@ -179,20 +198,67 @@ impl LogReader {
         file_id: u64,
         mark: &MarkSlot,
     ) -> Result<Option<OpenSegment>, ReaderError> {
-        let limit = usize::try_from(self.probe_limit).unwrap_or(usize::MAX);
-        for id in (file_id.saturating_add(1)..=mark.file_id).take(limit) {
-            if let Some(s) = self.probe(id, mark.generation)? {
+        let look = |id| self.probe(id, mark.generation);
+        self.next_by(file_id, mark.segment(), &[mark.generation], look)
+    }
+
+    /// The next segment above `file_id` that `look` finds by its id, up to `last`, the generation and file id of the
+    /// mark's: by name, and past the names a pass looks for by a listing of `generations` taken twice (Q-13159).
+    pub(super) fn next_by(
+        &self,
+        file_id: u64,
+        last: (u32, u64),
+        generations: &[u32],
+        look: impl Fn(u64) -> Result<Option<OpenSegment>, ReaderError>,
+    ) -> Result<Option<OpenSegment>, ReaderError> {
+        for id in (file_id.saturating_add(1)..=last.1).take(self.names_tried()) {
+            if let Some(s) = look(id)? {
                 return Ok(Some(s));
             }
         }
-        if !self.far(file_id, mark)? {
+        if !self.far(file_id, last)? {
             return Ok(None);
         }
-        let listed = self.listed_ids(mark.generation, mark.file_id)?;
-        match listed.range(file_id.saturating_add(1)..).next() {
-            Some(id) => self.probe(*id, mark.generation),
-            None => Ok(None),
+        let mut listed = BTreeSet::new();
+        for &g in generations {
+            listed.append(&mut self.listed_ids(g, last.1)?);
         }
+        for &id in listed.range(file_id.saturating_add(1)..) {
+            generations.iter().for_each(|&g| self.gone.is_back((g, id)));
+            if let Some(s) = look(id)? {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The segment of `generation` before `file_id`, which is below the mark's: as [`LogReader::next_by`], with the
+    /// absent ones remembered in [`Gone`].
+    pub(super) fn previous_present(
+        &self,
+        file_id: u64,
+        generation: u32,
+    ) -> Result<Option<OpenSegment>, ReaderError> {
+        let look = |id| self.probe_once(id, generation, file_id);
+        for id in (1..file_id).rev().take(self.names_tried()) {
+            if let Some(s) = look(id)? {
+                return Ok(Some(s));
+            }
+        }
+        if file_id.saturating_sub(1) < self.probe_limit {
+            return Ok(None);
+        }
+        for id in self.listed_ids(generation, file_id - 1)?.into_iter().rev() {
+            self.gone.is_back((generation, id));
+            if let Some(s) = look(id)? {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
+    }
+
+    fn names_tried(&self) -> usize {
+        usize::try_from(self.probe_limit).unwrap_or(usize::MAX)
     }
 
     /// The file ids of `generation` up to `last`, the mark's, by a listing taken twice ([`LogReader::list_again`]).
@@ -213,10 +279,10 @@ impl LogReader {
         Ok(ids)
     }
 
-    /// Whether more ids lie between `from` and the mark's segment, which is there, than are looked for by name.
-    pub(super) fn far(&self, from: u64, mark: &MarkSlot) -> Result<bool, ReaderError> {
-        Ok(mark.file_id.saturating_sub(from) > self.probe_limit
-            && self.probe(mark.file_id, mark.generation)?.is_some())
+    /// Whether more ids lie between `from` and the mark's segment (its generation and file id), which is there, than are
+    /// looked for by name.
+    pub(super) fn far(&self, from: u64, mark: (u32, u64)) -> Result<bool, ReaderError> {
+        Ok(mark.1.saturating_sub(from) > self.probe_limit && self.probe(mark.1, mark.0)?.is_some())
     }
 
     /// The segments of a listing up to the mark's, filled by name and the mark's required; the listing is taken

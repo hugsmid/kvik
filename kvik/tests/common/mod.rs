@@ -5,7 +5,9 @@
 
 pub mod crash_bridge;
 pub mod durable;
+pub mod release;
 pub mod settle;
+pub mod strays;
 pub mod world;
 
 use std::future::Future;
@@ -54,6 +56,23 @@ pub fn block_on<F: Future>(f: F) -> F::Output {
         assert!(!left.is_zero(), "the future did not complete");
         thread::park_timeout(left);
     }
+}
+
+/// Runs `f` on another thread and gives its value, or `None` if it has not returned within `limit`.
+pub fn value_within<T: Send + 'static>(
+    limit: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(limit).ok()
+}
+
+/// Runs `f` on another thread; whether it returned within `limit`.
+pub fn returns_within(limit: Duration, f: impl FnOnce() + Send + 'static) -> bool {
+    value_within(limit, f).is_some()
 }
 
 /// Polls a pinned future once with a waker that records whether it was woken.

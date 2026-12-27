@@ -10,6 +10,9 @@ use crate::durable::read::chunks::Chunks;
 use crate::durable::seed::Seed;
 use kvik_log::facts::FactRow;
 
+/// The log could not be read as far as an answer needs.
+struct Unreadable;
+
 impl Deliverer {
     /// Takes the state at the seed: the registry entries, routes and reset points up to it, each series' recent
     /// window empty above its latest `t`, and its last arrival where the series directory decides it.
@@ -70,6 +73,9 @@ impl Deliverer {
     /// Takes the batch at the seed, which the writer's pass reads first, for its commit time alone.
     pub(crate) fn seed_commit(&mut self, at_seed: &ReadEvent) {
         let _ = self.finder.apply(std::slice::from_ref(at_seed), self.head);
+        if let ReadEvent::Batch(b) = at_seed {
+            self.last_commit_time = self.last_commit_time.max(b.commit_time);
+        }
     }
 
     /// Takes a part of the log above the seed, as the writer's pass read it.
@@ -88,15 +94,28 @@ impl Deliverer {
     }
 
     /// The receive time of a series' last fact that was not outranked (`spec.md` §6 Restart and resume): for a series
-    /// whose last fact at the seed may have been outranked, read from the log once.
-    pub(super) fn last_arrival_of(&self, s: u32, ctx: &Ctx<'_>) -> Option<i64> {
+    /// whose last fact at the seed may have been outranked, or with one below the kept log only, read once (Q-13823).
+    pub(crate) fn last_arrival_of(&self, s: u32, ctx: &Ctx<'_>) -> Option<i64> {
         if let Some(r) = self.last_arrival.get(s) {
             return Some(*r);
         }
         let mut unknown = self.arrival_unknown.borrow_mut();
+        // A start from the log knows every arrival the log holds, and which series the compacted files hold facts of.
+        if self.seeded.is_none() && self.recent.floor(s) > i64::MIN {
+            unknown.entry(s).or_insert(None);
+        }
         let slot = unknown.get_mut(&s)?;
         if slot.is_none() {
-            *slot = Some(self.read_last_arrival(s, ctx));
+            let logged = match self.seeded {
+                Some(through) => self.read_last_arrival(s, through, ctx),
+                None => Ok(None),
+            };
+            let through = self.seeded.unwrap_or(self.head);
+            *slot = Some(match logged {
+                Ok(None) => self.chunks.borrow().last_arrival(s, through),
+                Ok(at) => at,
+                Err(Unreadable) => None,
+            });
         }
         slot.flatten()
     }
@@ -105,8 +124,12 @@ impl Deliverer {
     /// last one by position that no earlier fact of its key outranks (`spec.md` §4 Outranked facts). The log is read
     /// back from the seed a window at a time, and each candidate's key looked up, so an answer near the seed reads
     /// little of the log.
-    fn read_last_arrival(&self, s: u32, ctx: &Ctx<'_>) -> Option<i64> {
-        let through = self.seeded?;
+    fn read_last_arrival(
+        &self,
+        s: u32,
+        through: LogPos,
+        ctx: &Ctx<'_>,
+    ) -> Result<Option<i64>, Unreadable> {
         self.slow.set(self.slow.get() + 1);
         let mut span = BACK_WINDOW;
         loop {
@@ -135,15 +158,16 @@ impl Deliverer {
                         ReadEvent::Corruption { .. } => {}
                     }
                 }
-            })?;
+            })
+            .ok_or(Unreadable)?;
             for (position, received_at, row) in facts.iter().rev() {
                 let Some(c) = row.changed_at else {
-                    return Some(*received_at);
+                    return Ok(Some(*received_at));
                 };
-                self.local()?;
+                drop(self.local().ok_or(Unreadable)?);
                 let found = self.keys_found(&[(s, row.t)]);
                 if !found.unreadable.is_empty() {
-                    return None;
+                    return Err(Unreadable);
                 }
                 let outranked = found
                     .facts
@@ -153,11 +177,11 @@ impl Deliverer {
                     .filter(|f| f.position < *position)
                     .any(|f| f.row.changed_at.is_some_and(|b| b > c));
                 if !outranked {
-                    return Some(*received_at);
+                    return Ok(Some(*received_at));
                 }
             }
             if whole {
-                return None;
+                return Ok(None);
             }
             span = span.saturating_mul(2);
         }
@@ -213,7 +237,7 @@ pub(super) fn read_window(
         None => true,
     };
     let read = loop {
-        let Ok((u, more)) = reader.refresh_upto(LOAD_PART, through) else {
+        let Ok((u, more)) = reader.refresh_upto(super::opening::LOAD_PART, through) else {
             break None;
         };
         take(&u.events);

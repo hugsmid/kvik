@@ -68,7 +68,13 @@ fn copy_of(r: Rig, quarantine: bool) -> (Rig, FileDescription, Vec<u8>) {
     w.shutdown().unwrap();
     drop(w);
     let plain = r.fs.read(&n_path(&r, &f)).unwrap();
-    let mut a = appender(&r);
+    copy_verified(&r, &f, &plain, quarantine);
+    (r, f, plain)
+}
+
+/// The verified deep copy of `f`, then `f` damaged on disk, and named by a quarantine record if `quarantine`.
+fn copy_verified(r: &Rig, f: &FileDescription, plain: &[u8], quarantine: bool) {
+    let mut a = appender(r);
     let cv = CopyVerified {
         file: f.clone(),
         tier: Tier::Deep,
@@ -88,8 +94,7 @@ fn copy_of(r: Rig, quarantine: bool) -> (Rig, FileDescription, Vec<u8>) {
         a.append(q.to_body(), 12).unwrap();
     }
     drop(a);
-    damage(&r, &f);
-    (r, f, plain)
+    damage(r, f);
 }
 
 pub(super) fn open_with(r: &Rig, source: &Arc<Fake>) -> Arc<Writer> {

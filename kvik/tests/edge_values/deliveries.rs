@@ -96,8 +96,7 @@ impl Watch {
 }
 
 /// The input is the live value, or a window with a cadence of zero or a second and up: below that only the durable
-/// backend refuses it (Q-8153). Over a window of more than a day the cadence is an hour at least, for the cost of a
-/// hold's look-back (Q-13449).
+/// backend refuses it (Q-8153).
 pub fn watch() -> impl Strategy<Value = Watch> {
     let cadence = gate_duration().prop_map(|d| match d.as_nanos() {
         1..1_000_000_000 => Duration::from_secs(1),
@@ -106,11 +105,7 @@ pub fn watch() -> impl Strategy<Value = Watch> {
     let share = prop::sample::select(vec![0, 1, 500, 1_000, 1_001, u16::MAX]);
     let input = prop_oneof![
         2 => Just(None),
-        1 => (gate_duration(), aggregate(), share, cadence).prop_map(|(width, a, share, cadence)| {
-            let hour = Duration::from_secs(3_600);
-            let short = width > DAY && !cadence.is_zero() && cadence < hour;
-            Some((width, a, share, if short { hour } else { cadence }))
-        }),
+        1 => (gate_duration(), aggregate(), share, cadence).prop_map(Some),
     ];
     let hold = gate_duration;
     let kind = prop_oneof![

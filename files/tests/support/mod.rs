@@ -14,7 +14,9 @@ use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::rebuild::{FoundLoss, LocalFile, Place, Verdict, Verifier};
-use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Rebuild, Record};
+use kvik_files::record::{
+    AckedLoss, Acknowledgement, Body, FIELD_LEFT_OUT, Publish, Rebuild, Record,
+};
 use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::{CopyVerified, DeepCopy, TierGone, tier_of};
@@ -661,6 +663,11 @@ pub fn record() -> impl Strategy<Value = Record> {
         .prop_map(|(epoch, generation, written_at, old_epoch, body, ign)| {
             let ignorable = match body {
                 Body::Other { .. } => Vec::new(),
+                // `encode` refuses a publish's own field 0x8001 given as ignorable.
+                Body::Publish(_) => ign
+                    .into_iter()
+                    .filter(|(id, _)| *id != FIELD_LEFT_OUT)
+                    .collect(),
                 _ => ign.into_iter().collect(),
             };
             Record {

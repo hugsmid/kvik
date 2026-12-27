@@ -47,7 +47,7 @@ pub(super) fn row_12(seen: bool) -> Vec<Step> {
     if seen {
         steps.extend([Step::See(ONE), Step::See(TWO)]);
     }
-    // 30 days after the first, a corruption still counts. A `tick` closes the second loss (Q-13115).
+    // 30 days after the first, a corruption still counts.
     steps.extend([
         Step::Pass(DAY.saturating_mul(25)),
         Step::Tick,

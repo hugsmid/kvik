@@ -385,7 +385,7 @@ impl Record {
                 crate::withdrawn::SegmentWithdrawn::from_body(&self.body)
                     .transpose()
                     .map_err(|_| EncodeError::Invalid("an invalid segment withdrawn record"))?;
-                if let Some(Err(e)) = crate::restore::RestoreRecord::from_body(&self.body) {
+                if let Some(Err(e)) = crate::restore::PartRecord::from_body(&self.body) {
                     return Err(EncodeError::Invalid(match e {
                         RecordError::Invalid(why) => why,
                         RecordError::Unsupported(_) => {
@@ -616,7 +616,7 @@ impl Record {
         if let Some(e) = crate::quarantine::undefined_field(&body) {
             return Err(RecordError::Unsupported(e));
         }
-        crate::restore::RestoreRecord::from_body(&body).transpose()?;
+        crate::restore::PartRecord::from_body(&body).transpose()?;
         let mut ignorable: Vec<(u16, Vec<u8>)> = if known {
             fields::iter(list)
                 .filter(|&(id, _)| id >= 0x8000)

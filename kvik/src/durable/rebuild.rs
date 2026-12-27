@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::writer::Position as LogPos;
 
-use super::{Writer, lock};
+use super::Writer;
 use crate::BackupError;
 
 /// The marker of an unfinished rebuild, in the store directory.
@@ -58,7 +58,8 @@ impl Writer {
 
     /// Marks every series, retired or not, for the tree job to rebuild from the facts at or below `at`.
     pub(crate) fn mark_every_series(&self, at: LogPos) {
-        let series: BTreeMap<u32, LogPos> = lock(&self.decider)
+        let series: BTreeMap<u32, LogPos> = self
+            .decision(&mut self.waiting.call())
             .registry
             .iter()
             .map(|s| (s.def.id, at))

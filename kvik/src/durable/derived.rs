@@ -9,11 +9,12 @@
 //! [`SeriesEntry::pending_more`]) and a reader finds the fact in force instead.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kvik_log::content::Item;
 use kvik_log::directory::series::SeriesEntry;
-use kvik_log::directory::status::{counter, reason};
+use kvik_log::directory::status::{counter, health, reason};
 use kvik_log::entries::{Entry, Versioning};
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadBatch;
@@ -22,6 +23,7 @@ use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusConten
 use super::index::log_pos;
 use super::loss::Latch;
 use super::reasons::Sources;
+use super::repair::rebuild::Lost;
 use crate::health::LossKind;
 use state::State;
 
@@ -61,6 +63,11 @@ struct Fold {
 }
 
 impl Fold {
+    fn taken(&self) -> LogPos {
+        let queued = self.queued.back();
+        queued.map_or(self.applied, |q| q.last.max(self.applied))
+    }
+
     fn take(&mut self, received_at: i64, last: LogPos, items: &[(LogPos, &Item)]) {
         self.horizon = self.horizon.max(received_at);
         for (p, item) in items {
@@ -162,12 +169,21 @@ impl SeriesFold {
         let Some(latch) = self.latch.get() else {
             return;
         };
-        let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
+        // Q-13774: the fold may have been seeded above a region that reads whole again, whose facts it then lacks.
+        f.broken |= latch.holds_any();
+        let taken = f.taken();
         for (first, last) in latch.closed_since(&mut f.closed_seen) {
             if first <= taken && !positions_recorded(&f.recorded, first, last) {
                 f.broken = true;
             }
         }
+    }
+
+    /// Breaks the fold where one of `lost` reaches what it took.
+    fn lose<'a>(&self, mut lost: impl Iterator<Item = &'a Lost>) {
+        let mut f = lock(&self.fold);
+        let taken = f.taken();
+        f.broken |= lost.any(|(first, _)| *first <= (taken.generation, taken.sequence));
     }
 
     /// The highest position of an entry taken that changes the registry.
@@ -186,8 +202,39 @@ impl SeriesFold {
             .collect();
     }
 
-    /// Takes the registry entries at or below a seeded start's seed, which the fold is not given as batches: the
-    /// series defined and the last entry (`spec.md` §3 Order of a start).
+    /// Whether the fold continues a series directory.
+    pub(crate) fn continued(&self) -> bool {
+        lock(&self.fold).applied != LogPos::default()
+    }
+
+    /// Drops a directory continued that ends below `through`: the fold is then as at a start with none.
+    pub(crate) fn restart_below(&self, through: LogPos) {
+        let mut f = lock(&self.fold);
+        if f.applied < through {
+            f.applied = LogPos::default();
+            f.series.clear();
+        }
+    }
+
+    /// Takes the states of the facts below the kept log, before its first batch (`format.md` A.18): `applied` stays
+    /// at the origin, so that every kept fact is folded on them. They are judged at `now`, and nothing after earlier.
+    pub(crate) fn below(&self, states: BTreeMap<u32, State>, now: i64) {
+        let mut f = lock(&self.fold);
+        f.horizon = f.horizon.max(now);
+        f.series = states;
+    }
+
+    /// The last arrival of each series whose last fact cannot have been outranked.
+    pub(crate) fn arrivals(&self) -> BTreeMap<u32, i64> {
+        lock(&self.fold)
+            .series
+            .iter()
+            .filter_map(|(id, s)| Some((*id, s.last_arrival()?)))
+            .collect()
+    }
+
+    /// Takes the registry entries the fold is not given as batches, those at or below a seeded start's seed or below
+    /// the kept log: the series defined and the last entry (`spec.md` §3 Order of a start).
     pub(crate) fn seed_entries<'a>(&self, entries: impl IntoIterator<Item = (LogPos, &'a Entry)>) {
         let mut f = lock(&self.fold);
         for (p, e) in entries {
@@ -259,8 +306,8 @@ impl SeriesFold {
         }
     }
 
-    /// The entries as of a position at or below `limit`, judged at the later of `written_at` and every receive
-    /// time folded.
+    /// The entries as of a position at or below `limit`, judged at the latest of `written_at`, every receive
+    /// time folded and the time [`SeriesFold::below`] was given.
     pub(crate) fn entries(&self, limit: LogPos, written_at: i64) -> Option<SeriesEntries> {
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);
@@ -294,6 +341,8 @@ impl SeriesFold {
 struct Parts {
     sources: Arc<Sources>,
     slot_count: u32,
+    /// The codes last given for the file: a store that turned read-only gives them again (Q-13673).
+    codes: Mutex<Vec<u16>>,
 }
 
 /// The seal hook of a durable store.
@@ -305,6 +354,10 @@ pub(crate) struct Hook {
     /// The summary tree's checkpoint job, stepped after the log's derived files.
     tree: OnceLock<Arc<super::tree::Job>>,
     wake: OnceLock<kvik_log::writer::MaintWake>,
+    /// The log directory is to be read again.
+    reread: AtomicBool,
+    /// The lost ranges recorded before the fold took anything.
+    recorded: OnceLock<Vec<Lost>>,
 }
 
 /// See [`Hook::registry`].
@@ -321,11 +374,28 @@ impl std::fmt::Debug for Hook {
 }
 
 impl Hook {
+    /// A second hook over a running store's `sources`, for a test to ask.
+    #[cfg(test)]
+    pub(crate) fn over(sources: Arc<Sources>) -> Hook {
+        let hook = Hook {
+            fold: Arc::new(SeriesFold::new(LogPos::default())),
+            parts: OnceLock::new(),
+            registry: OnceLock::new(),
+            tree: OnceLock::new(),
+            wake: OnceLock::new(),
+            reread: AtomicBool::new(false),
+            recorded: OnceLock::new(),
+        };
+        hook.share(sources, 0);
+        hook
+    }
+
     /// Gives the hook what the status file is made from, once the log runs.
     pub(crate) fn share(&self, sources: Arc<Sources>, slot_count: u32) {
         let _ = self.parts.set(Parts {
             sources,
             slot_count,
+            codes: Mutex::default(),
         });
     }
 }
@@ -344,10 +414,44 @@ fn pressure_follows_ingest_waiting_and_no_other_reason() {
 impl Parts {
     /// The level and codes the file carries (A.18), or `None` while the loss reports were never read.
     fn health(&self) -> Option<(u8, Vec<u16>)> {
-        self.sources.kept().map(|r| super::reasons::status(&r))
+        let waited = self.sources.reports.log.ingest_waited().unwrap_or_default();
+        self.sources
+            .kept()
+            .map(|r| super::reasons::status(&r, waited))
     }
 
-    /// A store that cannot write writes no status file either: a fault of the log's, its own or a cursor file's.
+    /// The process's counts, from memory.
+    fn counters(&self) -> Vec<(u16, u64)> {
+        let s = &self.sources;
+        let log = &s.reports.log;
+        let st = log.stats();
+        let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        let (p50, p99, max) = {
+            let c = lock(&s.counters);
+            let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
+            sorted.sort_unstable();
+            let pct = |q: usize| {
+                sorted
+                    .get((sorted.len() * q / 100).min(sorted.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or_default()
+            };
+            (pct(50), pct(99), c.max_latency)
+        };
+        vec![
+            (counter::QUEUE_DEPTH, log.queue_depth() as u64),
+            (counter::WAITED_NS, ns(s.calls.now().waited)),
+            (counter::BATCHES, st.batches),
+            (counter::SYNCS, st.syncs),
+            (counter::COMMIT_P50_NS, ns(p50)),
+            (counter::COMMIT_P99_NS, ns(p99)),
+            (counter::COMMIT_MAX_NS, ns(max)),
+            (counter::SEALED_SEGMENTS, st.sealed_segments),
+        ]
+    }
+
+    /// Whether a fault made the store read-only: one of the log's, its own or a cursor file's. It then writes one
+    /// last status file (Q-13673).
     fn read_only(&self) -> bool {
         let r = &self.sources.reports;
         r.log.fault().is_some()
@@ -372,6 +476,23 @@ impl Hook {
     }
 }
 
+impl Hook {
+    /// Has the log directory read again (`format.md` A.18), now that `MANIFEST` describes a sealed segment anew over
+    /// the recorded losses `lost`. A loss the fold did not start with ends it: the reading counts that loss in every
+    /// series directory written later, which would vouch for facts that are gone.
+    pub(crate) fn ask_reread(&self, lost: &[Lost]) {
+        let known = self.recorded.get().map_or(&[][..], Vec::as_slice);
+        self.fold.lose(
+            lost.iter()
+                .filter(|l| !known.iter().any(|k| k.0 <= l.0 && l.1 <= k.1)),
+        );
+        self.reread.store(true, Ordering::SeqCst);
+        if let Some(w) = self.wake.get() {
+            w.wake();
+        }
+    }
+}
+
 impl SealHook for Hook {
     /// No series directory names a position the registry file is not at or above (Q-1001): a reader takes the
     /// registry from the file and the log above the directory's `through`, and a seeded start gives way to the whole
@@ -386,6 +507,10 @@ impl SealHook for Hook {
 
     fn series_void(&self) -> bool {
         self.fold.broken()
+    }
+
+    fn reread(&self) -> bool {
+        self.reread.swap(false, Ordering::SeqCst)
     }
 
     fn step(
@@ -418,41 +543,45 @@ impl SealHook for Hook {
     fn status(&self) -> Option<StatusContent> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
         let (level, reasons) = p.health()?;
-        let s = &p.sources;
-        let log = &s.reports.log;
-        let st = log.stats();
-        let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        let (waited, p50, p99, max) = {
-            let c = lock(&s.counters);
-            let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
-            sorted.sort_unstable();
-            let pct = |q: usize| {
-                sorted
-                    .get((sorted.len() * q / 100).min(sorted.len().saturating_sub(1)))
-                    .copied()
-                    .unwrap_or_default()
-            };
-            (c.waited, pct(50), pct(99), c.max_latency)
-        };
+        lock(&p.codes).clone_from(&reasons);
+        let r = &p.sources.reports;
+        let mut counters = p.counters();
+        let free = r.env.fs.space(&r.dir).map_or(0, |s| s.free);
+        counters.push((counter::DISK_FREE, free));
         Some(StatusContent {
             health: level,
             partial: false,
             pressure: ingest_pressure(&reasons),
             reasons,
-            counters: vec![
-                (counter::QUEUE_DEPTH, log.queue_depth() as u64),
-                (counter::WAITED_NS, ns(waited)),
-                (counter::BATCHES, st.batches),
-                (counter::SYNCS, st.syncs),
-                (counter::COMMIT_P50_NS, ns(p50)),
-                (counter::COMMIT_P99_NS, ns(p99)),
-                (counter::COMMIT_MAX_NS, ns(max)),
-                (counter::SEALED_SEGMENTS, st.sealed_segments),
-                (
-                    counter::DISK_FREE,
-                    s.reports.env.fs.space(&s.reports.dir).map_or(0, |s| s.free),
-                ),
-            ],
+            counters,
+            slot_count: p.slot_count,
+        })
+    }
+
+    /// Where the losses were never read, as in a store closed at once, the file is partial.
+    fn stop_status(&self) -> Option<StatusContent> {
+        self.status().or_else(|| {
+            let p = self.parts.get().filter(|p| !p.read_only())?;
+            Some(StatusContent {
+                health: health::OK,
+                partial: true,
+                pressure: false,
+                reasons: Vec::new(),
+                counters: p.counters(),
+                slot_count: p.slot_count,
+            })
+        })
+    }
+
+    /// The codes are the last file's: making them again can read the log and write the growth sample.
+    fn last_status(&self, halted: bool) -> Option<StatusContent> {
+        let p = self.parts.get().filter(|p| halted || p.read_only())?;
+        Some(StatusContent {
+            health: health::READ_ONLY,
+            partial: false,
+            pressure: false,
+            reasons: lock(&p.codes).clone(),
+            counters: p.counters(),
             slot_count: p.slot_count,
         })
     }
@@ -498,6 +627,8 @@ pub(crate) fn seeded_hook(
         registry: OnceLock::new(),
         tree: OnceLock::new(),
         wake: OnceLock::new(),
+        reread: AtomicBool::new(false),
+        recorded: OnceLock::new(),
     })
 }
 
@@ -507,16 +638,21 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     if lost_since(&latch.found(), recorded, END) {
         lock(&hook.fold.fold).broken = true;
     }
+    let _ = hook
+        .recorded
+        .set(recorded.iter().map(|r| (r.first, r.last)).collect());
     hook.fold.watch_losses(latch.clone(), recorded);
 }
 
-/// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
-/// directory and voids those on disk; every reader then seeds from the kept log and meets the gap (Q-12015).
+/// A start that passed over a missing segment (Q-11661) or could not read released facts (Q-13621): the fold never met
+/// its facts, so it writes no series directory and voids those on disk; every reader then seeds from the kept log and
+/// meets the gap (Q-12015).
 pub(crate) fn passed_over(hook: &Hook) {
     hook.fold.give_up();
 }
 
-const END: LogPos = LogPos {
+/// Above every position.
+pub(crate) const END: LogPos = LogPos {
     generation: u32::MAX,
     sequence: u64::MAX,
 };
@@ -528,19 +664,21 @@ fn of_fold(fold: SeriesFold, latch: &Arc<Latch>, recorded: &[LostRange]) -> Arc<
         registry: OnceLock::new(),
         tree: OnceLock::new(),
         wake: OnceLock::new(),
+        reread: AtomicBool::new(false),
+        recorded: OnceLock::new(),
     });
     settle(&hook, latch, recorded);
     hook
 }
 
 /// Whether a lost range in `found` begins at or below `through` and no lost range of the manifest holds it.
-pub(crate) fn lost_since(
-    found: &[crate::health::LossReport],
+pub(crate) fn lost_since<'a>(
+    found: impl IntoIterator<Item = &'a crate::health::LossReport>,
     recorded: &[LostRange],
     through: LogPos,
 ) -> bool {
     found
-        .iter()
+        .into_iter()
         .filter(|l| l.kind == LossKind::DataLost)
         .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
         .any(|(first, last)| first <= through && !positions_recorded(recorded, first, last))

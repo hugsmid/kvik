@@ -42,6 +42,7 @@ pub(super) fn take(
         if !found.is_empty() {
             latch.note(&found);
         }
+        latch.read_events(log.lost_ranges(), &update.events);
         if !more {
             return Ok(Ok(()));
         }

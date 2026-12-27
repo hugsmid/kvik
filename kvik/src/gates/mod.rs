@@ -5,6 +5,7 @@
 mod checkpoint;
 mod each;
 mod engine;
+mod look_back;
 mod replay;
 mod rules;
 mod seed;
@@ -15,6 +16,8 @@ mod windows;
 mod differential;
 #[cfg(test)]
 mod each_tests;
+#[cfg(test)]
+mod seed_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

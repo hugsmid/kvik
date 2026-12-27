@@ -18,6 +18,7 @@ fn with(through: &[(u32, u64)]) -> Chunks {
         files: Default::default(),
         below: Default::default(),
         withheld: Default::default(),
+        back: Default::default(),
         witness: None,
     }
 }
@@ -70,7 +71,7 @@ proptest! {
         above in proptest::option::of((0u32..4, 0u64..14)),
         upto in (0u32..4, 0u64..14),
     ) {
-        let c = Chunks { epoch: 1, through, files: Default::default(), below: Default::default(), withheld: Default::default(), witness: None };
+        let c = Chunks { epoch: 1, through, files: Default::default(), below: Default::default(), withheld: Default::default(), back: Default::default(), witness: None };
         let (above, upto) = (above.map(|(g, s)| p(g, s)), p(upto.0, upto.1));
         let spans = c.tail_spans(above, upto);
         for w in spans.windows(2) {

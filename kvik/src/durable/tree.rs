@@ -11,7 +11,7 @@ mod drop_tests;
 pub(crate) mod gauge;
 pub(crate) mod job;
 #[cfg(test)]
-mod loss_tests;
+pub(super) mod loss_tests;
 #[cfg(test)]
 mod mark_tests;
 #[cfg(test)]
@@ -43,7 +43,7 @@ mod storm_store_tests;
 mod storm_tests;
 pub(crate) mod stretch;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 pub(crate) use dirty::{Dirty, Relisted};
 pub(crate) use job::Job;

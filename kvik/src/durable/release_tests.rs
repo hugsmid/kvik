@@ -240,6 +240,13 @@ fn release_does_not_count_a_kept_damaged_file_as_a_sealed_segment() {
         sealed: true,
     };
     write(&fs, &log.join(format!("{damaged_only}.damaged-2")), b"old");
-    let got = super::super::release_executor::local_sealed(&fs, dir, 1).unwrap();
+    let got = super::super::release_executor::local_sealed(
+        &fs,
+        dir,
+        [1; 16],
+        &kvik_files::catalogue::Catalogue::new(),
+        1,
+    )
+    .unwrap();
     assert_eq!(got.into_iter().collect::<Vec<_>>(), [4]);
 }

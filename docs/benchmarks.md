@@ -205,7 +205,7 @@ Planned as a workspace crate, `bench/`, kept out of the engine's dependencies.
 | Stage | After | Scope |
 |---|---|---|
 | Preview 1 | roadmap 4.8 (log benchmarks); now due, not part of 4.8 | L1, L3, L4 (kill loop and fault injection only) and L8 on W2, against SQLite and one other tool |
-| Preview 2 | roadmap 5.5 (delivery benchmarks) | L2 and L6 on W1, against the message-log pairing |
+| Preview 2 | roadmap 5.5 (delivery benchmarks) | L2 and L6 on W1, against the message-log pairing; [kvik's side recorded](measurements/5.5-delivery.md) |
 | Full run | roadmap 10.1 (scale test) | every workload and metric, every candidate, real power cuts; roadmap 10.2 |
 
 Previews are published as previews: partial, on an unfinished engine, and replaced by the full run. Each uses the

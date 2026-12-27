@@ -8,11 +8,13 @@ use kvik_log::FormatError;
 use kvik_log::batch::{Batch, DataBlock, SegmentIdentity};
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, RawBlock};
 use kvik_log::body::{Commit, DataPrefix};
-use kvik_log::content::BatchContent;
+use kvik_log::content::{BatchContent, Item};
 use kvik_log::fs::{Fs, FsFile, OpenMode};
 use kvik_log::reader::MAX_SEGMENT_FILE;
-use kvik_log::scan::{HeaderState, ScanLimit, SealState, scan};
+use kvik_log::reseal::KeptBatch;
+use kvik_log::scan::{HeaderState, ScanLimit, ScanReport, SealState, scan};
 
+use super::gap::Gaps;
 use super::plan::Candidate;
 use super::{Cause, RunError, Stall};
 
@@ -191,52 +193,13 @@ impl Segment {
 
     fn scan(&mut self, store_id: [u8; 16]) -> Result<(), RunError> {
         let c = &self.candidate;
-        c.gaps
-            .check_hash(&self.bytes)
-            .map_err(|cause| self.stall(cause))?;
         let id = SegmentIdentity {
             store_id,
             file_id: c.file_id,
             generation: c.generation,
         };
-        let bytes = &self.bytes;
-        let report = scan(bytes, &id, ScanLimit::End).map_err(|e| match e {
-            FormatError::Unsupported { .. } => self.stall(Cause::Unknown),
-            _ => self.stall(Cause::Unreadable("refused by the scan")),
-        })?;
-        let seal = report
-            .seal
-            .as_ref()
-            .filter(|s| s.state == SealState::Sealed && s.file_crc_matches(bytes));
-        let (Some(seal), HeaderState::Valid(_), true) =
-            (seal, report.header, report.tail.is_none())
-        else {
-            return Err(self.stall(Cause::Unreadable("not sealed whole")));
-        };
-        let t = &seal.trailer;
-        let left_out = c
-            .gaps
-            .admit(
-                c.file_id,
-                &report.regions,
-                (t.first_sequence, t.last_sequence, t.entry_count),
-            )
-            .map_err(|cause| self.stall(cause))?;
-        let Some(Some(index)) = &seal.index else {
-            return Err(self.stall(Cause::Unreadable("no segment index")));
-        };
-        self.sealed = Sealed {
-            first: seal.trailer.first_sequence,
-            last: seal.trailer.last_sequence,
-            positions: seal.trailer.entry_count,
-            left_out,
-            facts: index
-                .records
-                .iter()
-                .map(|r| (r.series_id, u64::from(r.fact_count)))
-                .filter(|&(_, n)| n > 0)
-                .collect(),
-        };
+        let (report, sealed) =
+            checked(&self.bytes, &id, &c.gaps).map_err(|cause| self.stall(cause))?;
         let shapes: Vec<Shape> = report
             .batches
             .iter()
@@ -257,8 +220,91 @@ impl Segment {
                 commit: b.commit,
             })
             .collect();
+        self.sealed = sealed;
         self.shapes_held = shapes.iter().map(Shape::cost).sum();
         self.shapes = Some(shapes);
         Ok(())
     }
+}
+
+/// What the job asks of a segment's bytes before it decodes them: the described file where a loss or finding names it,
+/// sealed whole, and nothing left out but what `gaps` holds.
+fn checked<'a>(
+    bytes: &'a [u8],
+    id: &SegmentIdentity,
+    gaps: &Gaps,
+) -> Result<(ScanReport<'a>, Sealed), Cause> {
+    gaps.check_hash(bytes)?;
+    let report = scan(bytes, id, ScanLimit::End).map_err(|e| match e {
+        FormatError::Unsupported { .. } => Cause::Unknown,
+        _ => Cause::Unreadable("refused by the scan"),
+    })?;
+    let seal = report
+        .seal
+        .as_ref()
+        .filter(|s| s.state == SealState::Sealed && s.file_crc_matches(bytes));
+    let (Some(seal), HeaderState::Valid(_), true) = (seal, report.header, report.tail.is_none())
+    else {
+        return Err(Cause::Unreadable("not sealed whole"));
+    };
+    let t = &seal.trailer;
+    let counts = (t.first_sequence, t.last_sequence, t.entry_count);
+    let left_out = gaps.admit(id.file_id, &report.regions, counts)?;
+    let Some(Some(index)) = &seal.index else {
+        return Err(Cause::Unreadable("no segment index"));
+    };
+    let sealed = Sealed {
+        first: t.first_sequence,
+        last: t.last_sequence,
+        positions: t.entry_count,
+        left_out,
+        facts: index
+            .records
+            .iter()
+            .map(|r| (r.series_id, u64::from(r.fact_count)))
+            .filter(|&(_, n)| n > 0)
+            .collect(),
+    };
+    Ok((report, sealed))
+}
+
+/// Whether the job would take `bytes` whole, every batch decoded and counted against the seal; its batches.
+pub(crate) fn admitted(
+    bytes: &[u8],
+    id: &SegmentIdentity,
+    gaps: &Gaps,
+) -> Result<Vec<KeptBatch>, Cause> {
+    let (report, sealed) = checked(bytes, id, gaps)?;
+    let mut positions = 0u64;
+    let mut facts: BTreeMap<u32, u64> = BTreeMap::new();
+    for b in &report.batches {
+        let content = BatchContent::decode_canonical(b).map_err(|e| match e {
+            BodyError::NonCanonical => Cause::Unknown,
+            _ => Cause::Unreadable("a batch body"),
+        })?;
+        if (content.first_sequence, content.last_sequence())
+            != (b.commit.first_sequence, b.commit.last_sequence)
+        {
+            return Err(Cause::Unreadable("a batch disagrees with its commit"));
+        }
+        for item in &content.items {
+            positions += item.sequences();
+            if let Item::Fact(r) = item {
+                *facts.entry(r.series_id).or_default() += 1;
+            }
+        }
+    }
+    if (positions, &facts) != (sealed.positions, &sealed.facts) {
+        return Err(Cause::Unreadable("counts disagree with its seal"));
+    }
+    Ok(report
+        .batches
+        .iter()
+        .map(|b| KeptBatch {
+            offset: b.offset,
+            end: b.end(),
+            first_sequence: b.commit.first_sequence,
+            last_sequence: b.commit.last_sequence,
+        })
+        .collect())
 }

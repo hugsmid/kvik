@@ -135,6 +135,7 @@ fn checkpoint() -> Checkpoint {
     Checkpoint {
         through: p(12),
         now: CREATED + 90_000_000_000,
+        lost: 0,
         instances: vec![CheckpointInstance {
             gate: 6,
             series: 8,

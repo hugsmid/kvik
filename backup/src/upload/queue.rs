@@ -8,7 +8,7 @@ use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::quarantine::{Quarantine, Reason};
 use kvik_files::record::{Body, Record};
 use kvik_files::release::live_meeting;
-use kvik_files::restore::RestoreRecord;
+use kvik_files::restore::PartRecord;
 use kvik_files::tier::CopyVerified;
 
 use super::driver::Cursor;
@@ -114,12 +114,15 @@ fn fresh_bucket_finding(r: &Record) -> Option<FileRef> {
     }
 }
 
-/// The files a fresh (uncarried) restore record lists.
+/// The files a fresh (uncarried) restore record, or this part of one, lists.
 fn fresh_restore(r: &Record) -> Vec<FileRef> {
-    match RestoreRecord::from_body(&r.body) {
-        Some(Ok(rr)) if r.old_epoch.is_none() => {
-            rr.files.iter().map(|f| f.description.file_ref()).collect()
-        }
+    match PartRecord::from_body(&r.body) {
+        Some(Ok(p)) if r.old_epoch.is_none() => p
+            .record
+            .files
+            .iter()
+            .map(|f| f.description.file_ref())
+            .collect(),
         _ => Vec::new(),
     }
 }

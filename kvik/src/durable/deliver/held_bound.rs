@@ -182,6 +182,17 @@ fn a_consumer_a_day_behind_at_the_open_catches_up_within_the_bound_once_in_order
     block_on(s.shutdown()).unwrap();
 }
 
+/// Until the derived files' start work has ended, before which a stop writes no series directory (`format.md` A.18):
+/// the run's first status file follows it.
+fn started(env: &Env, dir: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let status = kvik_log::directory::Family::Status;
+    while kvik_log::directory::generations(&*env.fs, dir.as_ref(), status).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no status file");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// `Env::delivery_records`, without which the tests that set it would hold the default at a seeded start.
 #[test]
 fn a_seeded_start_holds_the_records_the_environment_gives() {
@@ -189,6 +200,7 @@ fn a_seeded_start_holds_the_records_the_environment_gives() {
     let dir = "held-bound-seeded";
     let s = open(&env, dir);
     emit(&s, 0, DAY);
+    started(&env, dir);
     block_on(s.shutdown()).unwrap();
     let s = open_with(&env, dir, |c| c.env.delivery_records = Some(100));
     assert!(s.stats().ingest.start_seeded);

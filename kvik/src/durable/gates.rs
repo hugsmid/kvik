@@ -5,15 +5,15 @@
 use std::sync::atomic::Ordering;
 
 use kvik_log::entries::{
-    GateKind as EntryKind, GateLevel, GateSelector, GateSpec, GateValue, GateWindow, RouteGate,
-    RouteOp, Routing, StateArg,
+    Entry, GateKind as EntryKind, GateLevel, GateSelector, GateSpec, GateValue, GateWindow,
+    RouteGate, RouteOp, Routing, StateArg,
 };
 
 use kvik_model as km;
 
 use super::registry::Registry;
 use super::routing::View;
-use super::{Writer, lock};
+use super::{Decided, Writer};
 use crate::backend::gates::state_member;
 use crate::backend::{Error, convert};
 use crate::gate::{
@@ -384,101 +384,105 @@ impl Writer {
     }
 
     /// Watches a gate: routing change 4, at its position. An equal spec under the name is the gate in force and
-    /// writes nothing (Q-91 (c)).
+    /// writes nothing (Q-91 (c)). Returns once the gate is judged, a window's off the writer's lock (Q-13449).
     pub(crate) fn watch(&self, consumer: &str, name: &str, gate: &Gate) -> Result<GateId, Error> {
         check_name(name).map_err(Error::Gate)?;
         gate.check().map_err(Error::Gate)?;
         let hub = self.hub()?.clone();
         self.writable()?;
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Result<Routing, GateId>, Error> {
-            dl.pump(c);
-            if !dl.is_bound(consumer) {
-                return Err(Error::Closed);
-            }
-            let view = dl.view();
-            if gate
-                .input
-                .window
-                .as_ref()
-                .is_some_and(|w| w.cadence < MIN_CADENCE)
-            {
-                return Err(Error::NotSupportedYet(
-                    "a window input to a gate with a cadence below 1 s on the durable backend (Q-8153)",
-                ));
-            }
-            let spec = entry_spec(&view.registry, name, gate)?;
-            let routes = view.consumers.get(consumer);
-            if let Some((id, g)) =
-                routes.and_then(|r| r.gates.iter().find(|(_, g)| g.spec.name == name))
-            {
-                return if g.spec == spec {
-                    Ok(Err(GateId(*id)))
-                } else {
-                    Err(Error::Gate(GateError::NameInUse))
-                };
-            }
-            let id = admit(view, consumer)?;
-            Ok(Ok(Routing {
-                consumer: consumer.to_string(),
-                op: RouteOp::Watch,
-                funnel: None,
-                selection: None,
-                operator: None,
-                emits: view.emits(consumer),
-                condition: None,
-                gate: Some(Box::new(RouteGate {
-                    id,
-                    spec: Some(spec),
-                })),
-            }))
-        })?;
-        let change = match change {
-            Ok(c) => c,
-            Err(existing) => return Ok(existing),
-        };
-        if !self.gates_live.load(Ordering::SeqCst) {
+        let mut starter = hub.starter(consumer);
+        if gate
+            .input
+            .window
+            .as_ref()
+            .is_some_and(|w| w.cadence < MIN_CADENCE)
+        {
             return Err(Error::NotSupportedYet(
-                "gates on the durable backend while its gate engine is off",
+                "a window input to a gate with a cadence below 1 s on the durable backend (Q-8153)",
             ));
         }
-        let id = change.gate.as_ref().map_or(0, |g| g.id);
-        self.commit_routing(&mut d, change)?;
-        drop(d);
+        let id = self.commit_prepared(|| {
+            hub.run_quiet(|dl, c| {
+                dl.pump(c);
+                if !dl.is_bound(consumer) {
+                    return Err(Error::Closed);
+                }
+                let view = dl.view();
+                let spec = entry_spec(&view.registry, name, gate)?;
+                let routes = view.consumers.get(consumer);
+                if let Some((id, g)) =
+                    routes.and_then(|r| r.gates.iter().find(|(_, g)| g.spec.name == name))
+                {
+                    return if g.spec == spec {
+                        Ok(Decided::Done(GateId(*id)))
+                    } else {
+                        Err(Error::Gate(GateError::NameInUse))
+                    };
+                }
+                let id = admit(view, consumer)?;
+                if !self.gates_live.load(Ordering::SeqCst) {
+                    return Err(Error::NotSupportedYet(
+                        "gates on the durable backend while its gate engine is off",
+                    ));
+                }
+                let change = Routing {
+                    consumer: consumer.to_string(),
+                    op: RouteOp::Watch,
+                    funnel: None,
+                    selection: None,
+                    operator: None,
+                    emits: view.emits(consumer),
+                    condition: None,
+                    gate: Some(Box::new(RouteGate {
+                        id,
+                        spec: Some(spec),
+                    })),
+                };
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), GateId(id)))
+            })
+        })?;
+        // In force in the view since its entry was acknowledged; one unwatched meanwhile has nothing left to judge.
+        let watched = hub.run_quiet(|dl, _| {
+            let routes = dl.view().consumers.get(consumer)?;
+            routes.gates.get(&id.0).map(|g| g.watched_at)
+        });
+        if let Some(at) = watched {
+            starter.judge(Some(at));
+        }
         hub.run(|_, _| ());
-        Ok(GateId(id))
+        Ok(id)
     }
 
     /// Unwatches a gate by name: routing change 5, at its position.
     pub(crate) fn unwatch(&self, consumer: &str, name: &str) -> Result<(), Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        let mut d = lock(&self.decider);
-        let change = hub.run(|dl, c| -> Result<Routing, Error> {
-            dl.pump(c);
-            if !dl.is_bound(consumer) {
-                return Err(Error::Closed);
-            }
-            let view = dl.view();
-            let id = view
-                .consumers
-                .get(consumer)
-                .and_then(|r| r.gates.iter().find(|(_, g)| g.spec.name == name))
-                .map(|(id, _)| *id)
-                .ok_or(Error::Gate(GateError::NoSuchGate))?;
-            Ok(Routing {
-                consumer: consumer.to_string(),
-                op: RouteOp::Unwatch,
-                funnel: None,
-                selection: None,
-                operator: None,
-                emits: view.emits(consumer),
-                condition: None,
-                gate: Some(Box::new(RouteGate { id, spec: None })),
+        self.commit_prepared(|| {
+            hub.run_quiet(|dl, c| {
+                dl.pump(c);
+                if !dl.is_bound(consumer) {
+                    return Err(Error::Closed);
+                }
+                let view = dl.view();
+                let id = view
+                    .consumers
+                    .get(consumer)
+                    .and_then(|r| r.gates.iter().find(|(_, g)| g.spec.name == name))
+                    .map(|(id, _)| *id)
+                    .ok_or(Error::Gate(GateError::NoSuchGate))?;
+                let change = Routing {
+                    consumer: consumer.to_string(),
+                    op: RouteOp::Unwatch,
+                    funnel: None,
+                    selection: None,
+                    operator: None,
+                    emits: view.emits(consumer),
+                    condition: None,
+                    gate: Some(Box::new(RouteGate { id, spec: None })),
+                };
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), ()))
             })
         })?;
-        self.commit_routing(&mut d, change)?;
-        drop(d);
         hub.run(|_, _| ());
         Ok(())
     }
@@ -505,5 +509,9 @@ impl Writer {
     }
 }
 
+#[cfg(test)]
+mod overflow_tests;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod tests;

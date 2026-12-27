@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 use kvik_files::desc::FileClass;
 use kvik_files::quarantine::CopyTried;
 use kvik_files::residence::{RELEASED_DEEP, Residence};
-use kvik_files::restore::RestoredFile;
+use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
 use kvik_log::mark::ResetStamp;
 
@@ -23,6 +23,10 @@ fn segment() -> FileDescription {
 }
 
 fn restore_body() -> Body {
+    restore_record().to_body()
+}
+
+fn restore_record() -> RestoreRecord {
     RestoreRecord {
         generation: 1,
         stamp: ResetStamp {
@@ -49,7 +53,6 @@ fn restore_body() -> Body {
         log_loss_acks: Vec::new(),
         drill: false,
     }
-    .to_body()
 }
 
 fn record(epoch: u64, old_epoch: Option<u64>, body: Body) -> Record {
@@ -112,6 +115,26 @@ fn q342_a_carried_restore_record_does_not_count_its_files_as_copied() {
     let mut c = cursor();
     take(&mut c, vec![record(2, Some(1), restore_body())], &snap);
     assert!(c.copied_at.is_empty());
+}
+
+#[test]
+fn each_part_of_a_fresh_restore_record_counts_its_own_files_as_copied_at_its_epoch() {
+    let mut r = restore_record();
+    let mut second = r.files[0].clone();
+    second.description.file_id = 2;
+    second.description.range = Some(((0, 10), (0, 19)));
+    r.files.push(second);
+    let records: Vec<Record> = (1..)
+        .zip(r.to_bodies(200))
+        .map(|(e, b)| record(e, None, b))
+        .collect();
+    assert_eq!(records.len(), 2);
+    let snap = snapshot(&records, true);
+    let mut c = cursor();
+    take(&mut c, records, &snap);
+    let at: Vec<_> = c.copied_at.iter().map(|(f, e)| (f.file_id, *e)).collect();
+    assert_eq!(at, [(1, 1), (2, 2)]);
+    assert_eq!(c.pending.len(), 2);
 }
 
 #[test]

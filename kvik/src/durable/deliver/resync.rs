@@ -3,11 +3,14 @@
 //! out.
 
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use kvik_log::writer::Position as LogPos;
 use kvik_model::condition::{ConditionState as MState, Runner};
 
+use super::catch_read::{Job, ReadBack, just_failed};
 use super::confirm::{state_in, state_out};
+use super::doubt::Doubt;
 use super::gate_history::log_pos;
 use super::gates::{GatePoint, transition_delivery};
 use super::intake::Catch;
@@ -21,6 +24,31 @@ use crate::consume::{
 use crate::durable::index::{fact_out, pos};
 use crate::durable::routing::{View, model_condition};
 use crate::time::Timestamp;
+
+impl Pend {
+    /// A reset point's resync; its gate states are taken as it is handed out.
+    pub(super) fn reset_point(forget_above: LogPos, position: LogPos) -> Pend {
+        Pend::Resync {
+            cause: ResyncCause::ResetPoint,
+            forget_above: Some(forget_above),
+            position,
+            funnels: Vec::new(),
+            gates: Vec::new(),
+            gate_frontier: None,
+            reset: true,
+            unchecked: false,
+        }
+    }
+}
+
+/// What a poll comes to.
+#[derive(Debug)]
+pub(crate) enum Polled {
+    Ready(Delivery),
+    Nothing,
+    /// The log is to be read first ([`Hub::read_back`](super::Hub::read_back)).
+    Read(Job),
+}
 
 impl Deliverer {
     /// Queues a resync at `position` with the state now of every funnel in force (`spec.md` §4 Resync, §6 Restart
@@ -39,7 +67,8 @@ impl Deliverer {
         let mut states = Vec::new();
         let mut runners = BTreeMap::new();
         let mut emitted = BTreeMap::new();
-        self.incomplete.set(false);
+        let mut doubt = Doubt::default();
+        self.take_doubt();
         let latches = self
             .consumers
             .get(name)
@@ -60,13 +89,17 @@ impl Deliverer {
                         .filter(|l| l.incarnation == f.incarnation)
                         .map(|l| state_in(l.state));
                     let history = self.resume_history(c, s, ctx);
-                    let mut runner = Runner::resume(
-                        cond.clone(),
-                        ctx.mono,
-                        self.value_of(f, s, ctx.now).0,
-                        latch.as_ref(),
-                        history,
-                    );
+                    let mut value = self.value_of(f, s, ctx.now).0;
+                    if self.deferred.replace(false) {
+                        doubt.deferred = true;
+                        // Not known, which is not "no value": on change goes on from its latch, as a threshold does
+                        // without a value (Q-12929).
+                        if let Some(MState::Value(latched)) = &latch {
+                            value = *latched;
+                        }
+                    }
+                    let mut runner =
+                        Runner::resume(cond.clone(), ctx.mono, value, latch.as_ref(), history);
                     if let Some(since) = self.scheduled_since(c, s, ctx.now) {
                         runner.on_scheduled(since);
                     }
@@ -85,7 +118,7 @@ impl Deliverer {
                 condition,
             });
         }
-        let unchecked = self.incomplete.get();
+        doubt.incomplete = self.take_doubt().incomplete;
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
         };
@@ -97,9 +130,9 @@ impl Deliverer {
             gates: Vec::new(),
             gate_frontier: None,
             reset,
-            unchecked,
+            unchecked: doubt.any(),
         });
-        self.unchecked += u64::from(unchecked);
+        self.doubted.delivery(doubt);
         self.gate_resynced(name);
         let rt = self.consumers.get_mut(name).expect("looked up above");
         rt.evaluated = runners.keys().map(|id| (*id, ctx.now)).collect();
@@ -121,28 +154,44 @@ impl Deliverer {
 
     /// Reads the log for a consumer that is behind into its queue, as far as its queue allows: replayed facts with
     /// the routes in force at each position, a resync at each reset point (consecutive ones with nothing routed
-    /// between them as one), the resync that ends a resume, and back to live at the last position taken.
-    pub(super) fn catch_up(&mut self, name: &str, ctx: &Ctx<'_>) {
+    /// between them as one), the resync that ends a resume, and back to live at the last position taken. Returns the
+    /// read of the log it needs to go on, made with the deliverer free and given to the next call as `read`; none for
+    /// one that `waits` while its last read has just failed.
+    pub(super) fn catch_up(
+        &mut self,
+        name: &str,
+        mut read: Option<ReadBack>,
+        waits: bool,
+        ctx: &Ctx<'_>,
+    ) -> Option<Job> {
         loop {
-            let Some(rt) = self.consumers.get(name) else {
-                return;
-            };
-            let Some(mut at) = rt.behind else { return };
+            let rt = self.consumers.get(name)?;
+            let mut at = rt.behind?;
             if rt.paused || rt.dormant {
-                return;
+                return None;
             }
             let limit = rt.resume.unwrap_or(self.head);
             let queued = rt.queue.len();
-            let side = match self.records_from(name, at, queued, ctx) {
+            let failed = rt.read_failed;
+            let side = match self.records_from(name, at, queued, read.take()) {
                 Ok(Catch::Held) => None,
                 Ok(Catch::Side(s)) => Some(s),
-                Ok(Catch::Wait) | Err(Unread::Failed) => return,
+                Ok(Catch::Wait) => return None,
+                Ok(Catch::Read(_)) if waits && just_failed(failed) => return None,
+                Ok(Catch::Read(job)) => return Some(job),
+                Err(Unread::Failed) => {
+                    let rt = self.consumers.get_mut(name).expect("looked up above");
+                    rt.read_failed = Some(Instant::now());
+                    return None;
+                }
                 Err(Unread::Below) => {
                     self.behind_log(name, ctx);
-                    return;
+                    return None;
                 }
             };
-            let mut view = match self.consumers.get_mut(name).and_then(|rt| rt.view.take()) {
+            let rt = self.consumers.get_mut(name).expect("looked up above");
+            rt.read_failed = None;
+            let mut view = match rt.view.take() {
                 Some((p, v)) if p == at => v,
                 _ => self.view_before(at),
             };
@@ -173,16 +222,7 @@ impl Deliverer {
                             *position = (*position).max(p);
                         }
                         _ => {
-                            rt.queue.push_back(Pend::Resync {
-                                cause: ResyncCause::ResetPoint,
-                                forget_above: Some(fa),
-                                position: p,
-                                funnels: Vec::new(),
-                                gates: Vec::new(),
-                                gate_frontier: None,
-                                reset: true,
-                                unchecked: false,
-                            });
+                            rt.queue.push_back(Pend::reset_point(fa, p));
                             rt.reset_open = true;
                         }
                     }
@@ -211,7 +251,7 @@ impl Deliverer {
             if paused {
                 rt.behind = Some(at);
                 rt.view = Some((at, view));
-                return;
+                return None;
             }
             if reach < limit {
                 at = at.max(next(reach));
@@ -240,11 +280,16 @@ impl Deliverer {
                         }
                         _ => {
                             rt.paused = true;
-                            return;
+                            return None;
                         }
                     }
                 }
                 self.gate_flush(name, Some(stop), false);
+                // Made up once the queue has room for it, with the state then (Q-13325). A reset point's had its own.
+                let rt = self.consumers.get_mut(name).expect("looked up above");
+                if forget.is_none() && rt.queue.len() >= self.capacity {
+                    return None;
+                }
                 self.issue_resync(
                     name,
                     ResyncCause::Resume,
@@ -257,7 +302,7 @@ impl Deliverer {
             }
             if rt.reset_open {
                 rt.paused = true;
-                return;
+                return None;
             }
             rt.behind = None;
             rt.view = None;
@@ -266,7 +311,7 @@ impl Deliverer {
                 self.issue_resync(name, ResyncCause::Resume, None, at, false, ctx);
             }
             self.reattach(name, ctx);
-            return;
+            return None;
         }
     }
 
@@ -313,37 +358,55 @@ impl Deliverer {
             .map(|(id, r)| (*id, r.state()))
             .collect();
         for (id, state) in changed {
+            self.take_doubt();
             let window = self
                 .view
                 .funnels(name)
                 .find(|(i, _)| *i == id)
                 .and_then(|(_, f)| self.value_of(f, f.condition_series()?, ctx.now).1);
-            self.emit_trigger(name, id, state, TriggerCause::Reattach, false, window);
+            let doubt = self.take_doubt();
+            self.emit_trigger(name, id, state, TriggerCause::Reattach, doubt, window);
         }
     }
 
     /// The next delivery for a bound consumer, if one is ready: the next part of a resync being handed out, else,
-    /// unless a resync awaits confirmation, the next from its queue after running timers and catch-up.
-    pub(crate) fn poll(&mut self, name: &str, ctx: &Ctx<'_>) -> Result<Option<Delivery>, Error> {
+    /// unless a resync awaits confirmation, the next from its queue after running timers and catch-up. `read` is the
+    /// read the last call asked for; `waits`, whether the caller waits to be woken rather than asking again itself.
+    pub(crate) fn poll(
+        &mut self,
+        name: &str,
+        read: Option<ReadBack>,
+        waits: bool,
+        ctx: &Ctx<'_>,
+    ) -> Result<Polled, Error> {
         self.bound(name)?;
-        self.writable()?;
         if let Some(d) = self.hand_out(name) {
-            return Ok(Some(d));
+            return Ok(Polled::Ready(d));
         }
-        // Nothing further while a resync awaits confirmation, nor while as many deliveries as the queue holds are
-        // handed out and not confirmed.
+        // Nothing further while a resync awaits confirmation or its cursor file, nor while as many deliveries as the
+        // queue holds are handed out and not confirmed.
         let rt = &self.consumers[name];
-        if rt.gate.is_some() || rt.unconfirmed.len() >= self.capacity {
-            return Ok(None);
+        if rt.gate.is_some() || rt.closing.is_some() || rt.unconfirmed.len() >= self.capacity {
+            return Ok(Polled::Nothing);
         }
-        self.tick(ctx);
-        self.catch_up(name, ctx);
+        if read.is_none() {
+            self.tick(ctx);
+        }
+        if self.gate_attaching(name) {
+            return Ok(Polled::Nothing);
+        }
+        if let Some(job) = self.catch_up(name, read, waits, ctx) {
+            return Ok(Polled::Read(job));
+        }
+        if self.gate_withholds(name) {
+            return Ok(Polled::Nothing);
+        }
         let Some(mut p) = self
             .consumers
             .get_mut(name)
             .and_then(|rt| rt.queue.pop_front())
         else {
-            return Ok(None);
+            return Ok(Polled::Nothing);
         };
         // Gate states are those now, as the resync is handed out (spec §6 Gates, Resume).
         if let Pend::Resync {
@@ -358,7 +421,7 @@ impl Deliverer {
         let parts = self.deliveries(name, p, ctx);
         let rt = self.consumers.get_mut(name).expect("bound above");
         rt.parts.extend(parts);
-        Ok(self.hand_out(name))
+        Ok(self.hand_out(name).map_or(Polled::Nothing, Polled::Ready))
     }
 
     pub(super) fn hand_out(&mut self, name: &str) -> Option<Delivery> {
@@ -369,14 +432,7 @@ impl Deliverer {
         {
             rt.gate = Some(p.part);
         }
-        let handed = match (&d.kind, out.gate) {
-            (DeliveryKind::Transition(_), Some(GatePoint::Transition(id))) => Some(id),
-            _ => None,
-        };
         rt.unconfirmed.push(out);
-        if let Some(id) = handed {
-            self.gate_handed(name, id);
-        }
         Some(d)
     }
 

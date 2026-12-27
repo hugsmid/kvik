@@ -19,6 +19,11 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
+    /// The series its instances read.
+    pub fn series_held(&self) -> impl Iterator<Item = SeriesId> + '_ {
+        self.series.keys().copied()
+    }
+
     /// The frontier it was taken at.
     pub fn frontier(&self) -> Frontier {
         self.frontier

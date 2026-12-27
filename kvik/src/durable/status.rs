@@ -44,7 +44,7 @@ impl Writer {
             },
         );
         self.acknowledge(losses, seen)?;
-        // Q-12171: every closing record ends `repair_done`'s note, and a refused one keeps it.
+        // Q-12171, Q-13714: every closing record ends `repair_done`'s note, and a refused one keeps it.
         for l in closed {
             self.driver.forget(l);
         }
@@ -190,13 +190,20 @@ impl Writer {
         let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
         let maintenance = self.maintenance_stats(waits);
-        // Before the counters are taken: each may wait or read, and the status file's hook takes the counters.
+        // Before the counters are taken: each may wait, read or write, and the status file's hook takes the counters.
         let delivery = self
             .hub
             .as_ref()
-            .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
+            .map(|h| h.delivery_stats())
             .unwrap_or_default();
         let backup = self.backup.stats(|| self.sources.waiting());
+        let calls = self.waiting.now();
+        let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
+        let paths = self
+            .sources
+            .disk_look(true)
+            .map(|(_, p)| vec![p])
+            .unwrap_or_default();
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -206,18 +213,13 @@ impl Writer {
                 .copied()
                 .unwrap_or_default()
         };
-        let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
-        let paths = self
-            .sources
-            .disk_look(true)
-            .map(|(_, p)| vec![p])
-            .unwrap_or_default();
         Stats {
             ingest: IngestStats {
                 queue_depth,
-                waiting,
-                waited: c.waited,
-                waits: c.waits.clone(),
+                waiting: waiting.or(calls.reasons.first().copied()),
+                waiting_calls: calls.calls,
+                waited: calls.waited,
+                waits: calls.waits,
                 batches: ls.as_ref().map_or(0, |s| s.batches),
                 syncs: ls.as_ref().map_or(0, |s| s.syncs),
                 sync_holds: ls.as_ref().map_or(0, |s| s.sync_holds),

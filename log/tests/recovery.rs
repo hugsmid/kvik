@@ -3197,8 +3197,8 @@ fn a_damaged_header_beyond_the_mark_is_a_reset_point_only_with_bytes_after_it() 
 }
 
 /// A damaged header and a damaged only batch in the mark's segment, the start cut at every operation and then killed
-/// or remounted: the positions up to the mark's are a recorded `data_lost`, with no reset point, before and after the
-/// segment is deleted (`spec.md` §3 Recovery rule 2).
+/// or remounted: the positions up to the mark's are a recorded `data_lost`, before and after the segment is deleted
+/// (`spec.md` §3 Recovery rule 2), and one recovery entry moves the mark off the segment (rule 1, Q-13592).
 #[test]
 fn a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_cut() {
     let seg = log_path("00000000-0000000000000001.open");
@@ -3216,21 +3216,33 @@ fn a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_
             r.fs.poke(&seg, 64 + 40, &[0xff; 8]);
             r.kill();
             r.fs.crash_after(n);
+            let mut torn = 0;
             if r.open().is_none() {
                 r.w = None;
                 if let Some(seed) = remount {
                     r.fs.power_loss_partial(seed);
                 }
                 r.fs.restart();
+                torn = r.unused_bytes_beyond(r.mark());
                 r.open().expect("the next start finishes");
             }
             let m = read_manifest(&r.fs.read(&dir().join("MANIFEST")).unwrap(), &STORE_ID).unwrap();
             let lost: Vec<_> = m.lost_ranges().map(|l| (l.first, l.last)).collect();
             assert_eq!(lost, vec![((0, 1), (0, 1))], "cut after {n}, {remount:?}");
-            assert!(
-                recovery_entries(&r).is_empty(),
-                "cut after {n}, {remount:?}"
+            let entries = recovery_entries(&r);
+            let [e] = &entries[..] else {
+                panic!("cut after {n}, {remount:?}: {entries:?}");
+            };
+            assert_eq!(
+                (e.after, e.mark_state, e.boot_id, e.consumers.len()),
+                (1, MarkState::Readable, r.boot_id(), 0)
             );
+            assert!(e.stamp.is_some());
+            // Only a remount that tears the first start's own entry leaves bytes for the next one to report.
+            assert_eq!(e.tail_bytes, torn, "cut after {n}, {remount:?}");
+            assert!(torn > 0 || e.readable_commits == 0, "cut after {n}");
+            assert!(r.mark().unwrap().file_id > 1, "cut after {n}");
+            assert!(torn == 0 || remount.is_some(), "cut after {n}");
         }
     }
 }

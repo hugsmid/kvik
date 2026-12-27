@@ -402,7 +402,8 @@ pub struct Fault {
 }
 
 /// The read-only flag shared by the writer and the maintenance work: set at the site of the first write or sync
-/// failure, on either thread, and checked before every file operation, so none starts after a fault is known.
+/// failure, on either thread, and checked before every file operation, so none starts after a fault is known but those
+/// of the last status file (`format.md` A.18, Q-13673).
 #[derive(Debug, Default)]
 pub struct Halt {
     set: AtomicBool,
@@ -1530,7 +1531,8 @@ impl LogWriter {
         let fits = self
             .open
             .as_ref()
-            .is_some_and(|o| o.len - o.write_offset >= batch_len);
+            .and_then(|o| o.len.checked_sub(o.write_offset))
+            .is_some_and(|left| left >= batch_len);
         let mut next = None;
         if !fits {
             // Q-3600 (c): a segment created ahead too short for this batch is replaced by one of `segment_size`.

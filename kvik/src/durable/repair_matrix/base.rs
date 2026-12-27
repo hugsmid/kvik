@@ -13,11 +13,12 @@ use std::time::{Duration, Instant};
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::desc::{FileDescription, kind};
 use kvik_files::record::Body;
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::fs::Fs;
 use kvik_log::name::SegmentName;
 use kvik_log::store::LOG_DIR;
 
+use super::bucket::{Bucket, Copies, Objects};
 use super::twin::Twin;
 use crate::config::{LogConfig, RepairConfig, StoreConfig};
 use crate::durable::manifest::listing::LISTS;
@@ -48,12 +49,17 @@ pub(super) const FILES: usize = 5;
 pub(super) enum Base {
     Kept,
     Released,
+    /// Released once every listed file was copied to the bucket.
+    Copied,
 }
 
-/// The two stopped stores and what a case needs to go on from one.
+/// The stopped stores and what a case needs to go on from one.
 pub(super) struct Built {
     kept: (MemFs, Twin),
     released: (MemFs, Twin),
+    copied: (MemFs, Twin),
+    /// The bucket of [`Base::Copied`].
+    pub(super) objects: Objects,
     pub(super) wall: Timestamp,
     pub(super) power: SeriesId,
     pub(super) note: SeriesId,
@@ -69,6 +75,7 @@ impl Built {
         let (fs, twin) = match base {
             Base::Kept => &self.kept,
             Base::Released => &self.released,
+            Base::Copied => &self.copied,
         };
         (fs.snapshot(), twin.clone())
     }
@@ -243,19 +250,41 @@ fn build() -> Built {
     LOG_ON_ENV_CLOCK.set(false);
     b.twin.model.advance(wall.0 - T0);
     let kept = (fs.snapshot(), b.twin.clone());
-    release(&fs, id, wall);
+    let (fs_copied, objects) = copied(&kept.0, wall);
+    release(&fs_copied, id, wall, RELEASED_DEEP);
+    let mut twin_copied = kept.1.clone();
+    // First: an object of a released segment would hold every position a file loses.
+    twin_copied.release();
+    twin_copied.model.disk.bucket.reachable = true;
+    assert!(twin_copied.model.upload() > 0);
+    release(&fs, id, wall, RELEASED_NO_COPY);
     b.twin.release();
     Built {
         kept,
         released: (fs.snapshot(), b.twin),
+        copied: (fs_copied, twin_copied),
+        objects,
         wall,
         power: rig.ids[0],
         note: rig.ids[1],
     }
 }
 
+/// A copy of the stopped store `kept` whose every listed file is in a bucket, and the bucket's objects.
+fn copied(kept: &MemFs, wall: Timestamp) -> (MemFs, Objects) {
+    let fs = kept.snapshot();
+    let clock = ManualClock::new(wall);
+    let w = open(&config(&fs, &clock, RepairConfig::default()));
+    let bucket = Arc::new(Bucket::default());
+    let mut copies = Copies::new(&w, bucket.clone());
+    assert_eq!(copies.upload(&w), None);
+    drop(copies);
+    w.shutdown().unwrap();
+    (fs.snapshot(), bucket.objects())
+}
+
 /// Releases the compacted segments of the stopped store below the highest: one residence record, then the unlinks.
-fn release(fs: &MemFs, store_id: [u8; 16], wall: Timestamp) {
+fn release(fs: &MemFs, store_id: [u8; 16], wall: Timestamp, residence: u8) {
     let Opened::Ready(mut a) = Appender::open(fs, Path::new(DIR), store_id, 0).unwrap() else {
         panic!("the manifest is whole");
     };
@@ -270,7 +299,7 @@ fn release(fs: &MemFs, store_id: [u8; 16], wall: Timestamp) {
     assert_eq!(segments.len(), 5);
     let record = Residence {
         segments: segments.clone(),
-        residence: RELEASED_NO_COPY,
+        residence,
     };
     let body: Body = record.to_body();
     a.append(body, wall.0).unwrap();

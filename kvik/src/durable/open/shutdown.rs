@@ -23,7 +23,7 @@ impl Writer {
                 d.close();
                 r
             });
-            if let Err(e) = flushed {
+            if let Err(super::deliver::CursorError::File(e)) = flushed {
                 h.failed(&e);
             }
         }

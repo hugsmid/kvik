@@ -85,6 +85,10 @@ pub enum Wait {
     /// Segments wait to be sealed: 8 seals are blocked (Q-115 (n)).
     #[error("segment seals blocked")]
     SealBlocked,
+    /// A definition, a change of a series or of the site zone, or a routing change is being committed, and the next
+    /// call is decided after it (Q-202). Never with the model backend.
+    #[error("an entry is being committed")]
+    EntryInProgress,
 }
 
 /// A fault: a failed write or sync. The store is read-only after one.

@@ -101,14 +101,13 @@ fn a_region_carries_the_generation_of_its_segment_and_the_last_position_it_can_h
             } else {
                 SetAside::default()
             };
-            assert_eq!(
-                regions(&r, aside),
-                [
-                    (0, before, after, Some(through)),
-                    (1, Some(1), Some(3), None)
-                ],
-                "end {end}, batch {k}"
-            );
+            let mut want = vec![(0, before, after, Some(through))];
+            // Restored positions no segment holds are of one gone whole (Q-13639).
+            if end > last {
+                want.push((0, Some(last), None, Some(end)));
+            }
+            want.push((1, Some(1), Some(3), None));
+            assert_eq!(regions(&r, aside), want, "end {end}, batch {k}");
         }
     }
 }

@@ -56,7 +56,8 @@ pub fn newest_root_from(
             return usable(h).then(|| (h.clone(), false));
         }
         let r = Root::decode(&read_file(fs, &dir.join(name), MAX_BLOCK_FILE).ok()?).ok()?;
-        usable(&r).then_some((r, true))
+        // A copy under another root's name is not that root (docs/format-tree.md T.12).
+        (r.seq == seq && usable(&r)).then_some((r, true))
     })
 }
 

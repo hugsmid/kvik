@@ -6,11 +6,16 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason as QReason};
 
 use super::*;
 use crate::durable::loss::Latch;
-use crate::durable::repair::segment::{Examine, Parts as ExamineParts, SlotSegments};
+use crate::durable::repair::segment::{
+    Examine, OWN_EXAMINATION, Parts as ExamineParts, SlotSegments,
+};
 use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
 
 mod loss;
 mod matrix;
+mod rebuild;
+mod rebuild_crash;
+mod rebuild_directory;
 mod withdrawn;
 
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
@@ -78,29 +83,90 @@ fn examine_with(r: &Rig, w: &Writer, d: &FileDescription, latch: Arc<Latch>) -> 
         }),
         latch,
         check: Some(check),
+        rebuild: None,
     })
 }
 
-/// Steps until the examination has decided `file_id` and is idle; a slot the writer drives rests it a turn.
-fn settle(r: &Rig, e: &mut Examine, file_id: u64) {
-    r.until("the examination decided", || {
-        if e.next() == Next::Idle {
-            // A driven slot rests one turn only, so what is left to record shows at the second look.
-            return e.next() == Next::Idle && e.examined(file_id).is_some();
+/// While it lives, a store opened on this thread leaves its segments to the examination a test steps. The store's own
+/// restates a segment it rebuilds; a hand-stepped one that read the segment before has nothing left to decide.
+struct ByHand;
+
+impl ByHand {
+    fn new() -> Self {
+        OWN_EXAMINATION.set(false);
+        Self
+    }
+}
+
+impl Drop for ByHand {
+    fn drop(&mut self) {
+        OWN_EXAMINATION.set(true);
+    }
+}
+
+/// Steps the examination, or finds it idle; a slot the writer drives rests it a turn.
+fn idle(e: &mut Examine) -> bool {
+    if e.next() == Next::Idle {
+        // A driven slot rests one turn only, so what is left to record shows at the second look.
+        return e.next() == Next::Idle;
+    }
+    e.step();
+    false
+}
+
+/// Steps until the examination has decided `file_id` and is idle. Where the segment can be rebuilt, the store is to be
+/// opened under [`ByHand`].
+fn settle(e: &mut Examine, file_id: u64) {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !(idle(e) && e.examined(file_id).is_some()) {
+        assert!(
+            Instant::now() < deadline,
+            "segment {file_id} is undecided {}",
+            e.state()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The store's own examination rebuilds the segment between the read of another and its record.
+#[test]
+fn an_examination_whose_segment_was_restated_after_its_read_records_nothing_and_ends() {
+    let r = listed_store("examine-restated");
+    let gate = Arc::new(crate::durable::scan::Gate::default());
+    lock(&crate::durable::scan::SCAN_GATES).insert(r.dir.clone(), gate.clone());
+    let w = r.open(Job::ListOnly);
+    let id = w.store_id;
+    let d = first_listed(&r, &id);
+    damage(&r, &d);
+    let mut e = examine(&r, &w, &d);
+    r.until("the read has begun", || {
+        if !e.reading() && e.next() != Next::Idle {
+            e.step();
         }
-        e.step();
-        false
+        e.reading()
     });
+    gate.open();
+    r.until("rebuilt", || rebuild::restated(&r, &id) == 1);
+    for _ in 0..2 {
+        r.until("idle", || idle(&mut e));
+        assert_eq!(e.examined(d.file_id), None, "{}", e.state());
+        r.clock.advance(kvik_log::writer::DESCRIBE_RETRY_MAX);
+    }
+    assert_eq!(quarantines(&r, &id, &d).len(), 1);
+    assert_eq!(loss::losses(&r, &id, &d).len(), 1);
+    assert_eq!(rebuild::restated(&r, &id), 1);
+    w.shutdown().unwrap();
 }
 
 #[test]
 fn a_damaged_listed_segment_is_quarantined_once_through_the_manifest() {
+    let _by_hand = ByHand::new();
     let r = listed_store("examine-quarantine");
     let w = r.open(Job::ListOnly);
     let d = first_listed(&r, &w.store_id);
     damage(&r, &d);
     let mut e = examine(&r, &w, &d);
-    settle(&r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     assert_eq!(e.examined(d.file_id).map(|x| x.row()), Some(3));
     let q = quarantines(&r, &w.store_id, &d);
     assert_eq!(q.len(), 1);
@@ -108,7 +174,7 @@ fn a_damaged_listed_segment_is_quarantined_once_through_the_manifest() {
     assert_eq!(q[0].copy_tried, CopyTried::None);
     assert_eq!(q[0].file, d, "built from the catalogue's entry");
     let mut again = examine(&r, &w, &d);
-    settle(&r, &mut again, d.file_id);
+    settle(&mut again, d.file_id);
     assert_eq!(quarantines(&r, &w.store_id, &d).len(), 1, "named once");
     w.shutdown().unwrap();
 }
@@ -117,12 +183,13 @@ fn a_damaged_listed_segment_is_quarantined_once_through_the_manifest() {
 fn ops_of_a_quarantine(r: &Rig, w: &Writer, d: &FileDescription) -> usize {
     let mut e = examine(r, w, d);
     r.fs.clear_ops();
-    settle(r, &mut e, d.file_id);
+    settle(&mut e, d.file_id);
     r.fs.ops().len()
 }
 
 #[test]
 fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_next_run_one() {
+    let _by_hand = ByHand::new();
     let twin = listed_store("examine-crash-twin");
     let w = twin.open(Job::ListOnly);
     let d = first_listed(&twin, &w.store_id);
@@ -139,16 +206,20 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
         let r = listed_store(&format!("examine-crash-{n}"));
         let w = r.open(Job::ListOnly);
         let d = first_listed(&r, &w.store_id);
-        // Before the damage: the writer's maintenance quarantines a damaged segment it reads.
         await_segment_ahead(&r);
         damage(&r, &d);
         let mut e = examine(&r, &w, &d);
         r.fs.crash_after(n);
-        for _ in 0..50 {
-            if e.next() == Next::Idle {
+        let until = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < until {
+            if e.next() != Next::Idle {
+                e.step();
+            } else if r.fs.crashed() || e.examined(d.file_id).is_some() && e.next() == Next::Idle {
                 break;
+            } else {
+                // The writer drives the slot.
+                std::thread::sleep(Duration::from_millis(1));
             }
-            e.step();
         }
         let crashed = r.fs.crashed();
         last_done.extend(crashed_after(&r.fs));
@@ -161,7 +232,7 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
         assert!(before <= 1, "n = {n}: {before} records");
         recorded += before;
         let mut e = examine(&r, &w, &d);
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         assert_eq!(
             quarantines(&r, &w.store_id, &d).len(),
             1,
@@ -197,7 +268,7 @@ fn oldest_after_release(name: &str, quarantine: bool) -> (bool, bool) {
     if quarantine {
         damage(&r, &d);
         let mut e = examine(&r, &w, &d);
-        settle(&r, &mut e, d.file_id);
+        settle(&mut e, d.file_id);
         assert_eq!(quarantines(&r, &id, &d).len(), 1);
     }
     for _ in 0..30 {

@@ -560,7 +560,7 @@ mod tests {
         use std::sync::Arc;
         use std::task::{Context, Poll, Waker};
 
-        use super::super::{Emitted, Writer, facts, lock};
+        use super::super::{Emitted, Writer, facts};
         use crate::config::StoreConfig;
         use crate::consume::{DeliveryKind, Funnel, Select, Start};
         use crate::env::{Env, ManualClock, MemFs};
@@ -612,8 +612,7 @@ mod tests {
                 definition_of(&gauge(), line.0 + 1 + k as u32, Duration::from_secs(300)).unwrap();
             def.name = name.into();
             ids.push(SeriesId(def.id));
-            w.commit_entry_held(&mut lock(&w.decider), Entry::Definition(Box::new(def)))
-                .unwrap();
+            w.commit_given(Entry::Definition(Box::new(def))).unwrap();
         }
         let (id, e) = (ids[0], ids[1]);
         w.shutdown().unwrap();

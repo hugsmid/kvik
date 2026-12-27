@@ -286,3 +286,34 @@ fn a_lookup_under_a_new_reset_stamp_or_generation_drops_the_segment_maps_and_one
         );
     }
 }
+
+/// Q-10420.
+#[test]
+fn a_segment_to_scan_again_gives_the_facts_of_a_region_that_reads_whole_since() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let first = names(&fs).into_iter().find(|n| n.sealed).unwrap();
+    let path = Path::new("s")
+        .join(crate::store::LOG_DIR)
+        .join(first.to_string());
+    let everything = [Wanted {
+        series_id: 5,
+        from: i64::MIN,
+        to: i64::MAX,
+    }];
+    let whole = reader(&fs, 31)
+        .lookup(&everything, &|_, _, _| false)
+        .unwrap();
+    let good = fs.read(&path).unwrap()[HEADER_LEN + 40];
+    fs.poke(&path, HEADER_LEN + 40, &[good ^ 0xFF]);
+    let mut r = reader(&fs, 32);
+    // Taken as lost throughout, as a region the manifest records is.
+    let mut facts = || r.lookup(&everything, &|_, _, _| true).unwrap().facts;
+    let short = facts();
+    assert!(short.len() < whole.facts.len());
+    fs.poke(&path, HEADER_LEN + 40, &[good]);
+    assert_eq!(facts(), short);
+    r.scan_again(&[first.file_id]);
+    let got = r.lookup(&everything, &|_, _, _| true).unwrap();
+    assert_eq!(got.facts, whole.facts);
+}

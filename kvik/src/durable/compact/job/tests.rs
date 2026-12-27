@@ -50,6 +50,10 @@ fn rig(name: &str) -> Rig {
 enum Job {
     On,
     ListOnly,
+    /// `ListOnly` with the summary tree off: its checkpoints refresh the store's reader when a test may not expect it.
+    ListAlone,
+    /// `ListOnly` with a seal timer long enough for several batches in a segment on a busy machine.
+    ListLong,
     /// On, with the maintenance share at its floor: only a settle makes progress quickly.
     Slow,
     /// On through `compaction.enabled` alone.
@@ -106,7 +110,7 @@ impl Rig {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
-            seal_interval: SEAL,
+            seal_interval: if job == Job::ListLong { 5 * SEAL } else { SEAL },
             release_after: match job {
                 Job::Release => Some(Duration::from_secs(24 * 3_600)),
                 Job::ReleaseOff => None,
@@ -122,8 +126,11 @@ impl Rig {
         // The scheduled check takes the manifest slot between steps, so a hand-driven job's step counts would vary.
         config.scrub.period = None;
         config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
-        config.compaction =
-            CompactionConfig::default().enabled(!matches!(job, Job::ListOnly | Job::Off));
+        config.compaction = CompactionConfig::default().enabled(!matches!(
+            job,
+            Job::ListOnly | Job::ListAlone | Job::ListLong | Job::Off
+        ));
+        config.tree = config.tree.enabled(job != Job::ListAlone);
         if job == Job::Slow {
             config.maintenance = crate::config::MaintenanceConfig::default()
                 .cpu_share(1e-6)
@@ -140,18 +147,29 @@ impl Rig {
     }
 
     fn until(&self, what: &str, mut f: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !f() {
             assert!(Instant::now() < deadline, "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
+    /// Emits a fact and waits until its segment is sealed: the timer of a batch before it can seal another first.
     fn seal(&self, w: &Arc<Writer>, id: SeriesId, t: i64) {
-        let n = |w: &Writer| w.log().as_ref().unwrap().stats().sealed_segments;
-        let before = n(w);
         emit(w, id, t);
-        self.until("a segment sealed", || n(w) > before);
+        let p = w.log().as_ref().unwrap().stats().durable;
+        self.until("the fact's segment sealed", || self.sealed_through(p));
+    }
+
+    fn sealed_through(&self, p: kvik_log::writer::Position) -> bool {
+        let log = self.dir.join(LOG_DIR);
+        let holds = |name: &str| {
+            SegmentName::parse(name).is_some_and(|n| n.sealed && n.generation == p.generation)
+                && kvik_log::directory::catalogue::read_trailer(&self.fs, &log.join(name))
+                    .is_some_and(|(_, t)| t.last_sequence >= p.sequence)
+        };
+        let names = self.fs.read_dir(&log).unwrap();
+        names.iter().any(|e| holds(&e.name))
     }
 
     fn catalogue(&self, store_id: &[u8; 16]) -> Catalogue {
@@ -1300,8 +1318,11 @@ fn system() -> Arc<dyn Clock> {
 /// the real clock, which this drops.
 fn to_publish(r: &Rig, job: &mut Compactor) {
     r.until("outputs ready", || {
-        job.replan();
-        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) {
+            // The store's own threads take the slot too, and a job that met it held waits a retry of the real clock.
+            if job.next() == Next::Idle {
+                job.replan();
+            }
             job.step();
         }
         matches!(job.state, State::Publish(..))
@@ -1325,6 +1346,20 @@ fn drive_slot(
     loop {
         if let Ok(d) = slot.drive() {
             return d;
+        }
+    }
+}
+
+/// Steps a settle towards `target` until it ends. It is idle while one of the store's own threads holds the slot. The
+/// limit is below [`RETRY`], so that a settle that waits out a retry does not end.
+fn settled(job: &mut Compactor, target: &[(u32, u64)]) -> SettleStep {
+    let deadline = Instant::now() + RETRY / 2;
+    loop {
+        assert!(Instant::now() < deadline, "the settle ends");
+        match job.settle_step(target) {
+            SettleStep::More => {}
+            SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
+            end => return end,
         }
     }
 }

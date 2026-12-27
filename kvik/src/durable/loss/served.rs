@@ -59,6 +59,37 @@ fn first_unserved(
     }
 }
 
+/// What the live compacted files of a catalogue serve.
+pub(crate) struct Served<'a> {
+    chunks: &'a Chunks,
+    good: Vec<(LogPos, LogPos)>,
+    bad: Vec<(LogPos, LogPos)>,
+}
+
+impl<'a> Served<'a> {
+    pub(crate) fn new(chunks: &'a Chunks, usable: &dyn Fn((u32, u64)) -> bool) -> Self {
+        let (good, unusable): (Vec<_>, Vec<_>) = chunks
+            .files()
+            .iter()
+            .partition(|f| usable((f.generation, f.file_id)));
+        Served {
+            chunks,
+            good: good.iter().map(|f| f.range).collect(),
+            bad: unusable
+                .iter()
+                .map(|f| f.range)
+                .chain(chunks.withheld().iter().copied())
+                .collect(),
+        }
+    }
+
+    /// The first position of `first..=last` they do not serve, `None` when they serve every one.
+    pub(crate) fn first_unserved(&self, first: LogPos, last: LogPos) -> Option<LogPos> {
+        let through = |g| self.chunks.through_of(g);
+        first_unserved(&through, &self.good, &self.bad, first, last)
+    }
+}
+
 /// Leaves out of each `data_lost` report the positions live compacted files serve: one served whole goes, one
 /// served in its lower part keeps its identity, starts above it and drops the commit time below its old first
 /// (Q-11121). One restored from its copies stays whole, also before its closing record, since live files serve it by
@@ -71,17 +102,7 @@ pub(crate) fn unserved(
     if !reports.iter().any(|r| r.kind == LossKind::DataLost) {
         return;
     }
-    let (good, unusable): (Vec<_>, Vec<_>) = chunks
-        .files()
-        .iter()
-        .partition(|f| usable((f.generation, f.file_id)));
-    let good: Vec<_> = good.iter().map(|f| f.range).collect();
-    let bad: Vec<_> = unusable
-        .iter()
-        .map(|f| f.range)
-        .chain(chunks.withheld().iter().copied())
-        .collect();
-    let through = |g| chunks.through_of(g);
+    let served = Served::new(chunks, usable);
     reports.retain_mut(|r| {
         let (LossKind::DataLost, Some(a), Some(b)) = (r.kind, r.first, r.last) else {
             return true;
@@ -93,7 +114,7 @@ pub(crate) fn unserved(
             return true;
         }
         let closed = matches!(r.state, Some(LossState::Closed(_)));
-        let Some(p) = first_unserved(&through, &good, &bad, log_pos(a), log_pos(b)) else {
+        let Some(p) = served.first_unserved(log_pos(a), log_pos(b)) else {
             return closed;
         };
         if p != log_pos(a) {

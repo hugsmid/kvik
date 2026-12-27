@@ -153,6 +153,8 @@ pub struct Checkpoint {
     pub through: Position,
     /// Commit-clock instant reached.
     pub now: i64,
+    /// Recorded losses that begin at or below `through`, which the state leaves out (Q-13653).
+    pub lost: u32,
     /// Instances in `(gate, series)` order.
     pub instances: Vec<CheckpointInstance>,
     /// Series in id order.
@@ -283,7 +285,7 @@ pub fn encode_body(c: &Checkpoint) -> Option<Vec<u8>> {
     out.extend_from_slice(&c.now.to_le_bytes());
     out.extend_from_slice(&u32::try_from(c.instances.len()).ok()?.to_le_bytes());
     out.extend_from_slice(&u32::try_from(c.series.len()).ok()?.to_le_bytes());
-    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&c.lost.to_le_bytes());
     for i in &c.instances {
         out.extend_from_slice(&i.gate.to_le_bytes());
         out.extend_from_slice(&i.series.to_le_bytes());
@@ -345,7 +347,7 @@ pub fn encode_body(c: &Checkpoint) -> Option<Vec<u8>> {
 
 /// A checkpoint block body; `None` if it fails a check (counts beyond the body, order, a tag, trailing bytes).
 pub fn decode_body(b: &[u8]) -> Option<Checkpoint> {
-    if b.len() < HEAD_LEN || u32_at(b, 28) != 0 {
+    if b.len() < HEAD_LEN {
         return None;
     }
     let (n_inst, n_series) = (u32_at(b, 20) as usize, u32_at(b, 24) as usize);
@@ -457,6 +459,7 @@ pub fn decode_body(b: &[u8]) -> Option<Checkpoint> {
     Some(Checkpoint {
         through: pos_at(b, 0),
         now: i64_at(b, 12),
+        lost: u32_at(b, 28),
         instances,
         series,
     })

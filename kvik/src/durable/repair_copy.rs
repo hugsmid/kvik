@@ -16,10 +16,12 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{Acknowledgement, Body, OUTCOME_FROM_COPY, OUTCOME_READS_CLEAN};
 use kvik_files::restore::RestoredFile;
 use kvik_log::fs::{FileIdentity, Fs, OpenMode};
+use kvik_log::name::SegmentName;
+use kvik_log::store::LOG_DIR;
 
 use super::compact::publish::final_path;
 use super::compact::run::DATA_DIR;
-use super::loss::Latch;
+use super::loss::{Latch, Newest};
 use super::manifest::StoreManifest;
 use super::release::DeviceReadBack;
 use super::repair::driver::RepairDriver;
@@ -104,6 +106,9 @@ struct Pending {
     epoch: u64,
     path: std::path::PathBuf,
     tmp: FileIdentity,
+    /// The greatest `t` of each of its series, none where its index is not valid: kept, as a swap reads no compacted
+    /// file under the job's lock (Q-13257).
+    newest: Option<Arc<Newest>>,
 }
 
 struct State {
@@ -328,6 +333,7 @@ pub(crate) fn roll_forward(
     wall: i64,
 ) -> io::Result<()> {
     super::side_names::remove_copies(fs, dir)?;
+    settle_log(m.appender().catalogue(), fs, dir)?;
     let data = dir.join(DATA_DIR);
     let entries = match fs.read_dir(&data) {
         Ok(e) => e,
@@ -390,7 +396,31 @@ pub(crate) fn roll_forward(
     Ok(())
 }
 
-/// Removes every kept `N.damaged-<e>` in `data/` that [`kept_may_go`] allows, whatever became of its file (I-9,
+/// The kept names of log segments at the start: a segment is rebuilt, never copied, so outcomes 4 and 5 are not
+/// asked of it. A name that cannot be judged now stays for the next start.
+fn settle_log(c: &Catalogue, fs: &dyn Fs, dir: &Path) -> io::Result<()> {
+    let log = dir.join(LOG_DIR);
+    for e in kvik_log::fs::read_dir_or_absent(fs, &log)?.unwrap_or_default() {
+        if let Some((name, epoch)) = parse_kept(&e.name)
+            && let Some(f) = segment_of(name)
+        {
+            let _ = super::repair::rebuild::settle_kept(fs, c, &log.join(name), (f, epoch));
+        }
+    }
+    Ok(())
+}
+
+/// The sealed log segment a file name in `log/` gives.
+fn segment_of(name: &str) -> Option<FileRef> {
+    SegmentName::parse(name)
+        .filter(|n| n.sealed)
+        .map(|n| FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: n.file_id,
+        })
+}
+
+/// Removes every kept `N.damaged-<e>` in `data/` and `log/` that [`kept_may_go`] allows, whatever became of its file (I-9,
 /// Q-11301); the count removed and whether any kept file is left.
 pub(crate) fn remove_kept(
     fs: &dyn Fs,
@@ -398,15 +428,20 @@ pub(crate) fn remove_kept(
     c: &Catalogue,
     since_start: Duration,
 ) -> io::Result<(usize, bool)> {
-    super::side_names::remove_kept(fs, &dir.join(DATA_DIR), |name, epoch| {
-        parse_final(name).is_some_and(|(_, file_id)| {
-            let file = FileRef {
-                kind: kind::COMPACTED,
-                file_id,
-            };
-            kept_may_go(c, file, epoch, since_start)
+    let go = |f: FileRef, epoch| kept_may_go(c, f, epoch, since_start);
+    let compacted = |name: &str| {
+        parse_final(name).map(|(_, file_id)| FileRef {
+            kind: kind::COMPACTED,
+            file_id,
         })
-    })
+    };
+    let (d, left_d) = super::side_names::remove_kept(fs, &dir.join(DATA_DIR), |n, e| {
+        compacted(n).is_some_and(|f| go(f, e))
+    })?;
+    let (l, left_l) = super::side_names::remove_kept(fs, &dir.join(LOG_DIR), |n, e| {
+        segment_of(n).is_some_and(|f| go(f, e))
+    })?;
+    Ok((d + l, left_d || left_l))
 }
 
 /// Removes the kept files that may go and says when to look again while one is left (Q-11114): at the grace
@@ -418,9 +453,7 @@ pub(crate) fn sweep_kept(
     c: &Catalogue,
     since_start: Duration,
 ) -> Option<Duration> {
-    let any = c
-        .findings()
-        .any(|f| matches!(f, Corruption::File { file, .. } if file.kind == kind::COMPACTED));
+    let any = c.findings().any(|f| matches!(f, Corruption::File { .. }));
     let left = any && remove_kept(fs, dir, c, since_start).is_ok_and(|(_, left)| left);
     let grace = super::compact::job::GRACE;
     left.then(|| {
@@ -434,12 +467,15 @@ pub(crate) fn sweep_kept(
 
 /// The kept file of finding `epoch` of `desc` relative to the store directory, for `attention()` (Q-11113).
 pub(crate) fn kept_name(desc: &FileDescription, epoch: u64) -> Option<std::path::PathBuf> {
-    (desc.kind == kind::COMPACTED).then(|| {
-        kept(
-            &final_path(Path::new(""), desc.generation, desc.file_id),
-            epoch,
-        )
-    })
+    let root = Path::new("");
+    let n = match desc.kind {
+        kind::COMPACTED => final_path(root, desc.generation, desc.file_id),
+        kind::LOG_SEGMENT => {
+            super::release_executor::segment_path(root, desc.generation, desc.file_id)
+        }
+        _ => return None,
+    };
+    Some(kept(&n, epoch))
 }
 
 fn quarantine_of(desc: &FileDescription) -> Body {

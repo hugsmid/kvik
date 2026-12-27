@@ -74,8 +74,8 @@ fn kind(r: Result<kvik::FunnelId, ConsumerError>) -> String {
     }
 }
 
-/// Each shape the design names, accepted or refused by error name, the same on both backends except the width cap
-/// (Q-8112), which only the durable backend has.
+/// Each shape the design names, accepted or refused by error name, the same on both backends. The limits only the
+/// durable backend has are in the tests after it.
 #[test]
 fn windowed_funnel_shapes_are_accepted_and_refused_alike_on_both_backends() {
     for b in BACKENDS {
@@ -158,19 +158,121 @@ fn windowed_funnel_shapes_are_accepted_and_refused_alike_on_both_backends() {
             "{b:?}"
         );
         got.clear();
-        assert_eq!(
-            wide,
-            if b == Backend::Durable {
-                "NotSupportedYet"
-            } else {
-                "ok"
-            }
-        );
-        assert_eq!(
-            c.routes().unwrap().len(),
-            if b == Backend::Durable { 3 } else { 4 }
-        );
+        assert_eq!(wide, "ok", "{b:?}");
+        assert_eq!(c.routes().unwrap().len(), 4);
     }
+}
+
+const DAY: u64 = 86_400;
+
+/// Q-12759, Q-12927, Q-12931: what no stored node could serve keeps the 24-hour cap, on the durable backend.
+#[test]
+fn a_wide_operator_is_refused_over_an_interval_series_a_series_without_the_quarter_hour_level_and_a_store_without_a_tree()
+ {
+    let interval = |d: u64| {
+        SeriesSpec::new(
+            format!("a/b/import{d}"),
+            Kind::Interval {
+                value: ValueType::F64,
+                length: IntervalLength::Fixed {
+                    d: Duration::from_secs(d),
+                    phase: Duration::ZERO,
+                },
+            },
+            "kWh",
+        )
+    };
+    let every =
+        |ms: u64| gauge(&format!("a/b/every{ms}")).expected_interval(Duration::from_millis(ms));
+    let state = SeriesSpec::new(
+        "a/b/state",
+        Kind::State {
+            values: kvik::StateValues::Bool,
+        },
+        "",
+    );
+    for tree in [true, false] {
+        let clock = ManualClock::new(start());
+        let cfg = config_on(
+            Backend::Durable,
+            &format!("funnel-window-wide-refused-{tree}"),
+            &clock,
+        )
+        .tree(kvik::TreeConfig::default().enabled(tree));
+        let s = block_on(Store::open(cfg)).unwrap();
+        let c = block_on(s.consumer("w", Start::Now, Select::None)).unwrap();
+        let both = |spec: SeriesSpec| {
+            let id = block_on(s.define_series(spec)).unwrap();
+            [DAY, DAY + 1].map(|secs| {
+                let f = windowed(id, Aggregate::Count, secs, Condition::above(1.0));
+                match block_on(c.route(f)) {
+                    Ok(_) => "ok".to_string(),
+                    Err(ConsumerError::NotSupportedYet { what }) => what.to_string(),
+                    Err(e) => panic!("{e:?}"),
+                }
+            })
+        };
+        let refused = |spec: SeriesSpec, why: &str| {
+            let [day, wide] = both(spec);
+            assert_eq!(day, "ok", "{why}");
+            assert!(wide.contains(why), "{wide} for {why}");
+        };
+        refused(interval(5), "interval series");
+        refused(interval(1_800), "interval series");
+        refused(state.clone(), "expected interval");
+        refused(every(60_001), "expected interval");
+        if tree {
+            assert_eq!(both(every(60_000)), ["ok", "ok"]);
+        } else {
+            refused(every(60_000), "summary tree");
+        }
+    }
+}
+
+/// Q-8112, to the nanosecond; the refused width writes nothing.
+#[test]
+fn an_operator_of_400_days_is_accepted_and_one_nanosecond_more_is_refused() {
+    let (s, _clock) = store_on(Backend::Durable, "funnel-window-400-days");
+    let g = block_on(s.define_series(gauge("a/b/power"))).unwrap();
+    let c = block_on(s.consumer("w", Start::Now, Select::None)).unwrap();
+    let of = |width| Funnel {
+        series: Select::Ids(vec![g]),
+        operator: Some(Operator::rolling(Aggregate::Avg, width)),
+        condition: Some(Condition::above(1.0)),
+    };
+    let most = Duration::from_secs(400 * DAY);
+    assert_eq!(
+        kind(block_on(c.route(of(most + Duration::from_nanos(1))))),
+        "NotSupportedYet"
+    );
+    assert!(c.routes().unwrap().is_empty());
+    let id = block_on(c.route(of(most))).unwrap();
+    assert_eq!(c.routes().unwrap(), vec![(id, of(most))]);
+}
+
+/// Q-91 (c): routed at every start, a funnel in force is its id also where it would be refused now, here in a store
+/// opened without its tree. A new one is refused.
+#[test]
+fn a_wide_funnel_in_force_is_returned_unchanged_when_routed_again() {
+    let clock = ManualClock::new(start());
+    let cfg = config_on(Backend::Durable, "funnel-window-wide-again", &clock);
+    let s = block_on(Store::open(cfg.clone())).unwrap();
+    let g = block_on(s.define_series(gauge("a/b/power"))).unwrap();
+    let f = |days: u64| windowed(g, Aggregate::Avg, days * DAY, Condition::above(1.0));
+    let c = block_on(s.consumer("w", Start::Now, Select::None)).unwrap();
+    let id = block_on(c.route(f(30))).unwrap();
+    assert_eq!(block_on(c.route(f(30))).unwrap(), id);
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let cfg = cfg.tree(kvik::TreeConfig::default().enabled(false));
+    let s = block_on(Store::open(cfg)).unwrap();
+    let c = block_on(s.consumer("w", Start::Now, Select::None)).unwrap();
+    let before = s.stats().log.durable;
+    assert_eq!(block_on(c.route(f(30))).unwrap(), id);
+    assert_eq!(s.stats().log.durable, before, "nothing is written");
+    assert_eq!(kind(block_on(c.route(f(31)))), "NotSupportedYet");
+    assert_eq!(c.routes().unwrap(), vec![(id, f(30))]);
 }
 
 /// Q-8117 (A1.5 N6): a threshold crossed and cleared by two facts of one batch is evaluated once, after the batch, on

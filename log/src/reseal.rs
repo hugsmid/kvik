@@ -1,4 +1,4 @@
-//! The plan that re-seals a sealed segment over its recorded losses (self-repair design, Amendment 2, A2.2): the
+//! The plan that re-seals a sealed segment over its recorded losses: the
 //! complete batches the scan verifies stay at their offsets, every other byte past the header up to the last of them
 //! becomes zero, and new seal blocks follow it, as a start seals an unsealed segment holding the same batches (IG-7).
 //! The plan reads; writing the file is the caller's.
@@ -27,7 +27,7 @@ pub struct KeptBatch {
     pub last_sequence: u64,
 }
 
-/// The re-sealed file of one segment (A2.2).
+/// The re-sealed file of one segment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The kept batches, `V`, in offset order.
@@ -150,15 +150,19 @@ impl Plan {
             return 0;
         }
         let n = usize::try_from(len - at).map_or(buf.len(), |r| r.min(buf.len()));
-        for (k, out) in buf[..n].iter_mut().enumerate() {
-            let p = at + k as u64;
-            *out = if p >= self.end {
-                self.seal[(p - self.end) as usize]
-            } else if self.zeroed.iter().any(|&(a, z)| a <= p && p < z) {
-                0
-            } else {
-                old[p as usize]
-            };
+        let (body, seal) =
+            buf[..n].split_at_mut(self.end.saturating_sub(at).min(n as u64) as usize);
+        if !body.is_empty() {
+            let to = at + body.len() as u64;
+            body.copy_from_slice(&old[at as usize..to as usize]);
+            let first = self.zeroed.partition_point(|z| z.1 <= at);
+            for &(a, z) in self.zeroed[first..].iter().take_while(|s| s.0 < to) {
+                body[(a.max(at) - at) as usize..(z.min(to) - at) as usize].fill(0);
+            }
+        }
+        if !seal.is_empty() {
+            let from = (at.max(self.end) - self.end) as usize;
+            seal.copy_from_slice(&self.seal[from..from + seal.len()]);
         }
         n
     }

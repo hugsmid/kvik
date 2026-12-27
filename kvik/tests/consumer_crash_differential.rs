@@ -4,6 +4,10 @@
 #![forbid(unsafe_code)]
 
 mod common;
+#[path = "consumer_crash_differential/release.rs"]
+mod release;
+#[path = "consumer_crash_differential/release_starts.rs"]
+mod release_starts;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -37,10 +41,27 @@ enum Step {
         lose: u8,
     },
     Restart,
+    /// Everything sealed, compacted and released as far as it may be, over clean starts; with `away`, no consumer is
+    /// taken again until the next start.
+    Release {
+        away: bool,
+    },
 }
 
-fn steps() -> impl Strategy<Value = Vec<Step>> {
-    let step = prop_oneof![
+/// What a history leaves out of its comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compare {
+    /// The masks of [`Side`], and the facts a lagging cursor repeats.
+    Masked,
+    /// Only the facts a lagging cursor repeats (Q-10273). A second passes before each confirmation, so that it
+    /// reaches the cursor file: one lost in a released segment would change the resync, not only repeat facts.
+    Lag,
+    /// Nothing: the pinned disagreements show.
+    Raw,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
         10 => (0usize..3, any::<u8>()).prop_map(|(i, v)| Step::Emit(i, v)),
         3 => (0u64..3).prop_map(Step::Advance),
         3 => (0usize..2, 0u8..6).prop_map(|(c, k)| Step::Route(c, k)),
@@ -49,8 +70,11 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         1 => any::<u8>().prop_map(Step::Check),
         3 => (0u8..16, any::<bool>(), 0u8..3).prop_map(|(ops, power, lose)| Step::Crash { ops, power, lose }),
         1 => Just(Step::Restart),
-    ];
-    prop::collection::vec(step, 1..40)
+    ]
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    prop::collection::vec(step(), 1..40)
 }
 
 fn is_condition(k: u8) -> bool {
@@ -75,8 +99,7 @@ struct Side {
     names: Vec<String>,
     cs: Vec<Option<Consumer>>,
     out: Vec<String>,
-    /// Nothing is left out of the comparison: the pinned disagreements show.
-    raw: bool,
+    compare: Compare,
     /// A reset as the bridge tells the model of one (`Told::reset`: a power loss or a torn tail cut), Q-10550.
     reset: bool,
     /// By slot, the fact count when its consumer was last taken or registered. Since a reset, what a fact above it
@@ -109,7 +132,7 @@ fn lone_reset_part(d: &Delivery) -> bool {
 }
 
 impl Side {
-    fn new(s: &Store, raw: bool) -> Side {
+    fn new(s: &Store, compare: Compare) -> Side {
         let names: Vec<String> = ["c0", "c1"].iter().map(|n| n.to_string()).collect();
         let cs = names
             .iter()
@@ -119,7 +142,7 @@ impl Side {
             names,
             cs,
             out: Vec::new(),
-            raw,
+            compare,
             reset: false,
             started_at: vec![0; 2],
             routed_since_reset: vec![false; 2],
@@ -141,7 +164,7 @@ impl Side {
     }
 
     fn normal(&self, ps: &[Position], c: usize, d: &Delivery) -> String {
-        let masked = !self.raw;
+        let masked = self.compare == Compare::Masked;
         match &d.kind {
             DeliveryKind::Fact(f) => {
                 let at = ordinal(ps, f.position);
@@ -192,7 +215,7 @@ impl Side {
         for d in got {
             let left_out = match &d.kind {
                 DeliveryKind::Trigger(_) => {
-                    !self.raw
+                    self.compare == Compare::Masked
                         && live
                         && (self.routed_since_reset[c]
                             || self.reset && ordinal(ps, d.position) > self.started_at[c])
@@ -245,12 +268,12 @@ impl Side {
             let facts = positions(s, ids).len();
             self.latch_unsure[c] |= self.reset && facts > self.started_at[c];
             self.started_at[c] = facts;
-            let lagged = if crashed && !self.raw {
+            let lagged = if crashed && self.compare != Compare::Raw {
                 self.confirmed[c]
             } else {
                 0
             };
-            let fold = !self.raw && self.started_since_reset[c];
+            let fold = self.compare == Compare::Masked && self.started_since_reset[c];
             let mut held: Option<Delivery> = None;
             loop {
                 let ps = positions(s, ids);
@@ -316,6 +339,10 @@ impl Side {
                 let ps = positions(s, ids);
                 let start = match k % 3 {
                     0 => Start::Now,
+                    // Releases move the clock by hours: a start inside a released prefix is counted from the first step.
+                    1 if self.compare == Compare::Lag && *k >= 128 => {
+                        Start::Time(common::at(i64::from(*k % 16)))
+                    }
                     1 => Start::Time(kvik::Timestamp(wall.0 - i64::from(*k % 5) * 1_000_000_000)),
                     _ => Start::Position(SavedPoint {
                         position: ps
@@ -370,6 +397,7 @@ struct Tally {
     checks: AtomicU64,
     replayed_after_restart: AtomicU64,
     triggers_before_reset: AtomicU64,
+    releases: release::Tally,
 }
 
 impl Tally {
@@ -394,15 +422,8 @@ impl Tally {
     }
 }
 
-static N: AtomicU64 = AtomicU64::new(0);
-
-/// With `raw`, nothing is left out of the comparison: the pinned disagreements show.
-fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<String>) {
-    let n = N.fetch_add(1, Ordering::SeqCst);
-    // Every other history with a delivery bound of a few records, so catch-ups cross it (Q-12516).
-    let records = n.is_multiple_of(2).then_some(8);
-    let mut p = Pair::with_records(&format!("crash-differential-{n}"), records);
-    let ids: Vec<SeriesId> = NAMES
+fn define_all(p: &Pair) -> Vec<SeriesId> {
+    NAMES
         .iter()
         .map(|n| {
             let d = block_on(p.d().define_series(gauge(n))).unwrap();
@@ -410,10 +431,23 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
             assert_eq!(d, m);
             d
         })
-        .collect();
-    let mut d = Side::new(p.d(), raw);
-    let mut m = Side::new(p.m(), raw);
+        .collect()
+}
+
+static N: AtomicU64 = AtomicU64::new(0);
+
+fn history_on_both(history: &[Step], t: &Tally, compare: Compare) -> (Vec<String>, Vec<String>) {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    // Every other history with a delivery bound of a few records, so catch-ups cross it (Q-12516).
+    let records = n.is_multiple_of(2).then_some(8);
+    let mut p = Pair::with_records(&format!("crash-differential-{n}"), records);
+    let ids = define_all(&p);
+    let mut d = Side::new(p.d(), compare);
+    let mut m = Side::new(p.m(), compare);
     for step in history {
+        if compare == Compare::Lag {
+            p.advance(Duration::from_secs(1));
+        }
         match step {
             Step::Emit(i, v) => {
                 let r = p.reading(ids[*i], f64::from(*v % 8) * 10.0);
@@ -443,6 +477,7 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
                     .fetch_add(u64::from(told.emit_kept), Ordering::Relaxed);
                 t.lost.fetch_add(told.lost as u64, Ordering::Relaxed);
                 t.power.fetch_add(u64::from(*power), Ordering::Relaxed);
+                t.releases.crashed(&p);
                 d.resume(p.d(), &ids, &t.resets, true);
                 m.resume(p.m(), &ids, &t.resets, true);
             }
@@ -453,6 +488,9 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
                 d.resume(p.d(), &ids, &t.resets, false);
                 let n = m.resume(p.m(), &ids, &t.resets, false);
                 t.replayed_after_restart.fetch_add(n, Ordering::Relaxed);
+            }
+            Step::Release { away } => {
+                release::on_both(&mut p, &mut d, &mut m, &ids, *away, &t.releases);
             }
             other => {
                 if let Step::Register(_, k) = other {
@@ -493,7 +531,7 @@ fn deliveries_after_crashes_follow_the_model() {
         ..ProptestConfig::default()
     })
     .run(&steps(), |history| {
-        let (m, d) = history_on_both(&history, &t, false);
+        let (m, d) = history_on_both(&history, &t, Compare::Masked);
         prop_assert_eq!(m, d);
         Ok(())
     })
@@ -534,7 +572,7 @@ fn fixed_histories_reach_every_case_the_crash_property_counts() {
     ];
     let t = Tally::default();
     for h in histories {
-        let (m, d) = history_on_both(&h, &t, false);
+        let (m, d) = history_on_both(&h, &t, Compare::Masked);
         assert_eq!(m, d, "{h:?}");
     }
     t.assert_reached();
@@ -553,7 +591,7 @@ fn a_consumer_started_at_a_time_after_a_reset_begins_after_its_point_as_the_mode
         Step::Emit(0, 0),
         Step::Register(0, 4),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }
 
@@ -583,7 +621,7 @@ fn a_second_resume_after_live_facts_since_a_reset_leaves_the_latch_out() {
             lose: 0,
         },
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }
 
@@ -609,7 +647,7 @@ fn a_resumes_confirmation_counts_towards_the_lag_left_out_after_a_crash() {
             lose: 0,
         },
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }
 
@@ -631,7 +669,7 @@ fn a_drain_confirms_the_same_compared_delivery_on_both_backends() {
         Step::Drain(0, 0),
         Step::Restart,
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }
 
@@ -647,7 +685,7 @@ fn a_reset_without_a_power_loss_keys_the_masks_as_the_model_is_told() {
         },
         Step::Emit(2, 0),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }
 
@@ -665,7 +703,7 @@ fn a_consumer_registered_after_a_reset_has_its_live_flags_left_out() {
         Step::Restart,
         Step::Emit(0, 0),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }
 
@@ -680,7 +718,7 @@ fn a_fact_committed_after_a_power_loss_resume_is_flagged_as_the_model_flags_it()
         },
         Step::Emit(2, 0),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Raw);
     assert_eq!(m, d);
 }
 
@@ -696,7 +734,7 @@ fn a_consumer_started_after_a_power_loss_resumes_as_the_model_resumes_it() {
         Step::Route(0, 0),
         Step::Restart,
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Raw);
     assert_eq!(m, d);
 }
 
@@ -711,7 +749,7 @@ fn a_condition_routed_after_a_power_loss_fires_with_the_models_cause() {
         },
         Step::Route(0, 4),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Raw);
     assert_eq!(m, d);
 }
 
@@ -728,7 +766,7 @@ fn a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it() {
         Step::Emit(1, 32),
         Step::Emit(0, 0),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Raw);
     assert_eq!(m, d);
 }
 
@@ -750,7 +788,7 @@ fn a_resume_after_a_condition_routed_since_a_power_loss_carries_the_models_trans
             lose: 0,
         },
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Raw);
     assert_eq!(m, d);
 }
 
@@ -766,7 +804,7 @@ fn a_condition_routed_before_a_power_loss_first_fires_after_it_with_the_models_c
         },
         Step::Emit(1, 2),
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Raw);
     assert_eq!(m, d);
 }
 
@@ -788,6 +826,6 @@ fn a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_c
             lose: 0,
         },
     ];
-    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    let (m, d) = history_on_both(&history, &Tally::default(), Compare::Masked);
     assert_eq!(m, d);
 }

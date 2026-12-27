@@ -5,7 +5,7 @@ use kvik_backup::envelope::Envelope;
 use super::*;
 
 /// A store with its first segment damaged before any upload, and whether an object of `plain` lies under its key.
-fn damaged_before_upload(
+pub(super) fn damaged_before_upload(
     r: &Rig,
     s: &Store,
     object: Option<&[u8]>,

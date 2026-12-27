@@ -95,7 +95,7 @@ fn series_dirs(r: &Rig) -> Vec<PathBuf> {
     out
 }
 
-fn drop_series_dirs(r: &Rig) {
+pub(super) fn drop_series_dirs(r: &Rig) {
     for p in series_dirs(r) {
         r.fs.remove_file(&p).unwrap();
     }

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use kvik_files::record::{Record, RecordError};
+use kvik_files::restore::{Joined, PartRecord, join};
 use kvik_sink_api::{BackupSink, SinkError};
 
 use super::store::{get, list_all, open};
@@ -41,6 +42,17 @@ pub(super) struct Sourced {
     pub earlier: Option<EarlierState>,
 }
 
+/// An object got before the claim: its key and sealed bytes (Q-13541).
+pub(super) type Got = Option<(String, Vec<u8>)>;
+
+/// The object under `key`: `had`, where it is that one.
+async fn sealed<S: BackupSink>(sink: &S, key: &str, had: &Got) -> Result<Vec<u8>, RestoreError> {
+    match had {
+        Some((k, b)) if k == key => Ok(b.clone()),
+        _ => get(sink, key).await,
+    }
+}
+
 /// What a restore accepts that the marker check would refuse.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Accept {
@@ -69,13 +81,15 @@ impl<T: Into<RestoreError>> From<T> for SourceError {
 /// after the last listed or, where the records read end before the listing, after the last read (Q-612), and the
 /// listing must reach what the generation's latest readable marker names (Q-614); a generation with records and no
 /// marker fails unless `accept.unmarked`, and a record a marker names that the bucket does not hold unless
-/// `accept.earlier` (Q-962), which reports it.
+/// `accept.earlier` (Q-962), which reports it. A generation with no marker that holds only the first parts of its restore
+/// record counts as having none (Q-13745). `had` is not fetched again.
 pub(super) async fn source_records<S: BackupSink, E: Envelope>(
     sink: &S,
     env: &E,
     keys: &Keys,
     generation: u32,
     accept: Accept,
+    had: Got,
 ) -> Result<Sourced, SourceError> {
     let mut g = generation;
     let mut earlier = None;
@@ -100,6 +114,7 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
                 _ => None,
             })
             .collect();
+        listed.sort();
         let epochs: BTreeSet<u64> = listed.iter().map(|(e, _)| *e).collect();
         let incomplete = RestoreError::ListingIncomplete { generation: g };
         let Some(last) = epochs.last().copied() else {
@@ -122,6 +137,13 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
                 let e = c.m.summary.epoch;
                 reach(sink, keys, c, &epochs, e).await?;
             }
+            None if first_parts(sink, env, g, &listed, &had).await? => {
+                // Q-13745: a part the listing hides would make it a lagging listing, or a restore whose marker is lost.
+                if any_reported(sink, keys, g, after_last(last)).await? {
+                    return Err(incomplete.into());
+                }
+                continue;
+            }
             None if !accept.unmarked => {
                 return Err(RestoreError::MarkerMissing { generation: g }.into());
             }
@@ -131,10 +153,9 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
         if any_reported(sink, keys, g, after_last(last)).await? {
             return Err(incomplete.into());
         }
-        listed.sort();
         let mut uploaded: Vec<UploadedRecord> = Vec::with_capacity(listed.len());
         for (epoch, key) in listed {
-            let plain = open(env, &key, &get(sink, &key).await?)?;
+            let plain = open(env, &key, &sealed(sink, &key, &had).await?)?;
             let invalid = |source| RestoreError::Record {
                 key: key.clone(),
                 source,
@@ -198,15 +219,49 @@ pub(super) async fn source_records<S: BackupSink, E: Envelope>(
     Err(PlanError::NoRecords.into())
 }
 
+/// Whether the records of `g` listed are the first parts of a restore record, from epoch 1 on, and not all of them. A
+/// restore uploads the parts in order before any other object of its generation, so with no marker such a run is a
+/// restore that did not get further (Q-13745). Anything that is not one, a damaged part included, is judged as before.
+async fn first_parts<S: BackupSink, E: Envelope>(
+    sink: &S,
+    env: &E,
+    g: u32,
+    listed: &[(u64, String)],
+    had: &Got,
+) -> Result<bool, RestoreError> {
+    let mut open_run = None;
+    for (at, (epoch, key)) in (1..).zip(listed) {
+        if *epoch != at {
+            return Ok(false);
+        }
+        let Ok(plain) = open(env, key, &sealed(sink, key, had).await?) else {
+            return Ok(false);
+        };
+        let Ok(u) = UploadedRecord::decode(&plain) else {
+            return Ok(false);
+        };
+        if (u.previous, u.record.epoch, u.record.generation) != (at - 1, at, g) {
+            return Ok(false);
+        }
+        let part = PartRecord::from_body(&u.record.body);
+        match part.map(|p| p.and_then(|p| join(open_run.take(), p))) {
+            Some(Ok(Joined::Open(j))) if j.generation() == g => open_run = Some(j),
+            _ => return Ok(false),
+        }
+    }
+    Ok(open_run.is_some())
+}
+
 /// Refuses, before a claim is put, a source generation whose first record holds what this build does not know, such as
-/// a restore record in parts (`format.md` A.14 `0x25` field 19; Q-13541). It looks at epoch 1 of the highest generation
-/// at or below `highest` that has a record there. Whatever else is wrong is left to [`source_records`].
+/// a restore record with a field reserved for a later version (`format.md` A.14 `0x25`; Q-13541). It looks at epoch 1 of
+/// the highest generation at or below `highest` that has a record there. Whatever else is wrong is left to
+/// [`source_records`], which takes the record got here and does not fetch it again.
 pub(super) async fn refuse_newer_restore_record<S: BackupSink, E: Envelope>(
     sink: &S,
     env: &E,
     keys: &Keys,
     highest: u32,
-) -> Result<(), RestoreError> {
+) -> Result<Got, RestoreError> {
     // Generation 0 begins with no restore record.
     for g in (1..=highest).rev() {
         let key = keys.record(g, 1);
@@ -219,10 +274,10 @@ pub(super) async fn refuse_newer_restore_record<S: BackupSink, E: Envelope>(
             Ok(Err(source @ RecordError::Unsupported(_))) => {
                 Err(RestoreError::Record { key, source })
             }
-            _ => Ok(()),
+            _ => Ok(Some((key, sealed))),
         };
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The latest readable marker of `g`, `None` where it has none (Q-614). One that does not open or decode is passed

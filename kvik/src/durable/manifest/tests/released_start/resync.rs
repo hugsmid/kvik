@@ -4,7 +4,7 @@ use super::*;
 use crate::consume::{DeliveryKind, Funnel, ResyncCause, Select, Start};
 use crate::store::Store;
 
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
     let mut cx = Context::from_waker(Waker::noop());
     loop {
@@ -108,14 +108,75 @@ fn a_consumer_whose_cursor_is_in_a_released_segment_gets_a_cursor_behind_log_res
         Some(DeliveryKind::Resync(rp)) => assert_eq!(rp.cause, ResyncCause::CursorBehindLog),
         other => panic!("first delivery {other:?}, every one {kinds:?}"),
     }
+    assert_eq!(resyncs_behind_log(&kinds), 1, "{kinds:?}");
     assert!(
         !kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_))),
         "no fact replayed from a later position: {kinds:?}"
     );
 }
 
+fn resyncs_behind_log(kinds: &[DeliveryKind]) -> usize {
+    let of = |k: &&DeliveryKind| matches!(k, DeliveryKind::Resync(r) if r.cause == ResyncCause::CursorBehindLog);
+    kinds.iter().filter(of).count()
+}
+
+/// Everything ready for `c`, confirmed one by one when `confirm`.
+fn taken(c: &mut crate::Consumer, confirm: bool) -> Vec<DeliveryKind> {
+    let mut kinds = Vec::new();
+    while let Some(d) = c.try_next().unwrap() {
+        kinds.push(d.kind.clone());
+        if confirm {
+            block_on(c.confirm(d.id)).unwrap();
+        }
+    }
+    kinds
+}
+
 #[test]
-fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cursor_behind_log() {
+fn a_cursor_behind_log_resync_comes_once_a_take_until_it_is_confirmed_and_never_after() {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("resync-retaken", true);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    emit(&w, id, 1, "SEEN");
+    taken(&mut c, true);
+    drop(c);
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, id, 1_000, "ABOVE");
+    block_on(s.shutdown()).unwrap();
+    drop((w, s));
+    unlink(&r, &gone);
+    let mut config = r.config.clone();
+    config.limits.consumer_queue = 2;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let take = |s: &Store| block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let mut got = Vec::new();
+    for confirm in [false, false, true] {
+        got.push(resyncs_behind_log(&taken(&mut take(&s), confirm)));
+    }
+    let mut c = take(&s);
+    for k in 0..5 {
+        emit(&w, id, 1_001 + k, "LIVE");
+    }
+    got.push(resyncs_behind_log(&taken(&mut c, true)));
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    drop((w, s));
+    let s = block_on(Store::open(config)).unwrap();
+    got.push(resyncs_behind_log(&taken(&mut take(&s), true)));
+    assert_eq!(got, [1, 1, 1, 0, 0]);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cursor_resyncs_behind_log()
+ {
     let (kinds, _) = behind_after("resync-kept", Below::Kept);
     assert!(
         !kinds.iter().any(
@@ -134,7 +195,7 @@ fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cur
 }
 
 #[test]
-fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behind_log() {
+fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_resyncs_behind_log() {
     let (kinds, _) = behind_after("resync-lost", Below::Lost);
     assert!(
         !kinds.iter().any(
@@ -146,6 +207,63 @@ fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behi
         kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_))),
         "read past as damage: {kinds:?}"
     );
+}
+
+/// Spec §4 Overflow, Q-12806: a consumer that fell behind live and whose next entry is released before it catches up is
+/// given what was queued, then one resync at the head that asks for no forgetting, and is live from there.
+#[test]
+fn a_catch_up_after_overflow_into_a_released_segment_ends_with_a_cursor_behind_log_resync() {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let mut r = rig("resync-overflow", true);
+    r.config.limits.consumer_queue = 2;
+    // Few enough that catch-up has to read the log.
+    r.config.env.delivery_records = Some(4);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    emit(&w, id, 1_000, "ABOVE");
+    let mut drain = || {
+        let mut got = Vec::new();
+        while let Some(d) = c.try_next().unwrap() {
+            block_on(c.confirm(d.id)).unwrap();
+            got.push(d);
+        }
+        got
+    };
+    let got = drain();
+    let [first, second, resync] = &got[..] else {
+        panic!("two queued facts and a resync: {got:?}")
+    };
+    for (d, text) in [(first, "SEG-0"), (second, "NEXT-0")] {
+        assert!(
+            matches!(&d.kind, DeliveryKind::Fact(f) if f.value == Value::Text(text.into())),
+            "{d:?}"
+        );
+    }
+    let DeliveryKind::Resync(part) = &resync.kind else {
+        panic!("{resync:?}")
+    };
+    assert_eq!(
+        (part.cause, part.forget_above, part.last),
+        (ResyncCause::CursorBehindLog, None, true)
+    );
+    emit(&w, id, 1_001, "LIVE");
+    let after = drain();
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert!(!after[0].flags.replayed);
+    assert_eq!(
+        after[0].position.sequence,
+        resync.position.sequence + 1,
+        "the resync is at the head"
+    );
+    assert_eq!(s.stats().delivery.refresh_errors, 0);
+    block_on(s.shutdown()).unwrap();
 }
 
 /// Spec §4 Resync (N3): a consumer whose cursor is in an abandoned segment still local is served that segment's

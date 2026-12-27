@@ -16,7 +16,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use km::registry::Timing as KmTiming;
-use kvik_log::entries::{Entry, Versioning};
+use kvik_log::entries::Entry;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model as km;
 

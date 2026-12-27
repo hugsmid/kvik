@@ -709,6 +709,8 @@ fn a_start_after_a_power_loss_with_a_compacted_file_cut_short_opens_degraded_nam
 }
 
 #[cfg(test)]
+mod all_released;
+#[cfg(test)]
 mod as_of_time;
 #[cfg(test)]
 mod copy_repair;
@@ -716,6 +718,8 @@ mod copy_repair;
 mod deliver_back;
 #[cfg(test)]
 mod deliver_window;
+#[cfg(test)]
+mod directory_below;
 #[cfg(test)]
 mod executor;
 #[cfg(test)]
@@ -734,6 +738,9 @@ mod executor_reseal_premise;
 #[cfg(test)]
 mod export;
 #[cfg(test)]
+mod gate_replay;
+mod gates;
+#[cfg(test)]
 mod image;
 #[cfg(test)]
 mod keys;
@@ -741,6 +748,7 @@ mod lease_scan;
 #[cfg(test)]
 mod listed_loss;
 mod live_charts;
+mod live_released;
 mod live_reseed;
 mod live_rows;
 #[cfg(test)]
@@ -757,6 +765,7 @@ mod rounds;
 #[cfg(test)]
 mod snapshots;
 mod start_time;
+mod strays;
 #[cfg(test)]
 mod tail_from;
 #[cfg(test)]

@@ -95,13 +95,14 @@ impl Completion {
         };
         match std::pin::Pin::new(pending).poll(&mut resolver_cx) {
             Poll::Ready(r) => {
-                st.result = Some(r.clone());
                 st.pending = None;
                 let on_ack = st.on_ack.take();
                 drop(st);
                 if let Some(f) = on_ack {
                     f(&r);
                 }
+                // Only now: whoever has the result may count on what `on_ack` did.
+                lock(&self.state).result = Some(r.clone());
                 Waker::from(self.wakers.clone()).wake();
                 Poll::Ready(r)
             }

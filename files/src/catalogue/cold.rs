@@ -39,7 +39,7 @@ impl Catalogue {
     /// A cold copy's hash is the plaintext hash the records give the file (`format.md` A.14 `0x27`).
     pub(super) fn check_copy(&self, c: &CopyVerified) -> Result<(), CatalogueError> {
         self.check_described(&c.file)?;
-        // IG-15: a deep copy is of the restatement the entry names, so its key is that restatement's (A2.11).
+        // IG-15: a deep copy is of the restatement the entry names, so its key is that restatement's.
         if c.tier == Tier::Deep
             && self
                 .files

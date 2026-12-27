@@ -115,7 +115,7 @@ impl LogReader {
         }
         let mark = self.read_mark_held()?;
         let first = self.view.file_id;
-        if self.far(first, &mark)? {
+        if self.far(first, mark.segment())? {
             return Ok(self
                 .sealed_named()?
                 .filter(|(n, _)| {
@@ -166,15 +166,14 @@ impl LogReader {
 
     /// The segments of the log by file id, under either extension; none for a missing directory.
     pub(super) fn segments(&self) -> Result<Vec<SegmentName>, ReaderError> {
-        let mut v: Vec<SegmentName> = crate::fs::read_dir_or_absent(&*self.cfg.fs, &self.log_dir)
+        let mut v: Vec<SegmentName> = crate::fs::read_names_or_absent(&*self.cfg.fs, &self.log_dir)
             .map_err(io_err(&self.log_dir))?
             .unwrap_or_default()
-            .into_iter()
-            .filter_map(|e| SegmentName::parse(&e.name))
+            .iter()
+            .filter_map(|n| SegmentName::parse(n))
             .collect();
         v.sort_by_key(|n| (n.file_id, n.sealed));
-        v.dedup_by_key(|n| n.file_id);
-        Ok(v)
+        Ok(self.one_name_an_id(v))
     }
 
     /// Opens a segment by name under either extension ([`LogReader::probe`]); `None` if it is gone.
@@ -213,7 +212,7 @@ impl LogReader {
             usize::try_from(fp.end - fp.offset).map_err(|e| io_err(&path)(io::Error::other(e)))?;
         let mut b = vec![0u8; len];
         let got = read_at_full(f, &mut b, fp.offset).map_err(io_err(&path))?;
-        Ok(got == len && Some(crc32c(&b)) == fp.crc)
+        Ok(Some(crc32c(&b[..got])) == fp.crc)
     }
 }
 
@@ -239,7 +238,7 @@ pub(super) fn read_at_full(f: &dyn FsFile, buf: &mut [u8], offset: u64) -> io::R
 }
 
 /// Makes `b` the file's first `len` bytes as a scan resumed at `from` reads them: the header and the bytes from
-/// `from`, zero past the end of the file. The bytes between keep what `b` held unless `whole`: a scan to the mark reads
+/// `from`, `b` ending where the file does: a byte the file does not hold completes no batch. The bytes between keep what `b` held unless `whole`: a scan to the mark reads
 /// only forward from `from`; one to the end looks for seal blocks backwards from the last non-zero byte. `head_held`:
 /// `b` already holds this file's header.
 pub(super) fn read_part(
@@ -263,7 +262,7 @@ pub(super) fn read_part(
     }
     if from < len {
         let got = read_at_full(f, &mut b[from..], from as u64)?;
-        b[from + got..].fill(0);
+        b.truncate(from + got);
     }
     Ok(())
 }

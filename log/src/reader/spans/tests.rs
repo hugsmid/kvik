@@ -622,6 +622,49 @@ fn a_forgotten_slot_is_never_chosen_and_its_gap_joins_its_neighbours() {
 }
 
 #[test]
+fn a_slot_that_ends_elsewhere_has_its_gap_noted_again() {
+    let mut s = SealedSpans::within(SPANS_BYTES);
+    let at = |id: u64| Sealed {
+        base_sequence: id * 100,
+        last_sequence: Some(id * 100 + 99),
+        ..sealed(id, Some((0, &[])))
+    };
+    for id in 1..=3 {
+        assert_eq!(s.push(&at(id), &mut |_| true), Pushed::Taken);
+    }
+    assert!(s.holes().is_empty());
+    let hole = |first| Hole {
+        generation: 1,
+        prev: 2,
+        file_id: 3,
+        first,
+        last: 299,
+    };
+    // Twice, the second time shorter still, and then as it was.
+    for (last, holes) in [
+        (280, vec![hole(281)]),
+        (250, vec![hole(251)]),
+        (299, vec![]),
+    ] {
+        let end = s.end();
+        assert_eq!(
+            s.reend(1, Some(last), Some(300), &mut |_| true),
+            Pushed::Taken
+        );
+        assert_eq!((s.holes(), s.end()), (&holes[..], end));
+    }
+    assert_eq!(s.reend(2, Some(390), None, &mut |_| true), Pushed::Taken);
+    let end = s.end().unwrap();
+    assert_eq!((end.file_id, end.last_sequence), (3, Some(390)));
+    assert!(s.holes().is_empty());
+    assert_eq!(s.push(&at(4), &mut |_| true), Pushed::Taken);
+    let [h] = s.holes() else {
+        panic!("{:?}", s.holes())
+    };
+    assert_eq!((h.prev, h.first, h.last), (3, 391, 399));
+}
+
+#[test]
 fn each_step_asks_for_the_room_it_takes_and_changes_nothing_without_it() {
     let records: Vec<_> = (0..40).map(|id| rec(id, 0, 1)).collect();
     let mut s = SealedSpans::sized(6_000, 1, 1);

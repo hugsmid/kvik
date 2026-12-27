@@ -130,9 +130,9 @@ fn a_swap_wakes_a_job_that_waits_without_a_timer() {
     let w = open_with(&r, &source);
     let job = w.job_task.clone().expect("a chunk job");
     assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
-    crate::durable::lock(&job).sleep_for_test();
+    crate::durable::lock(&job).sleep_until_replanned();
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
-    assert!(!crate::durable::lock(&job).sleeps_without_timer());
+    assert!(!crate::durable::lock(&job).waits_to_be_replanned());
     w.shutdown().unwrap();
 }
 
@@ -151,9 +151,9 @@ fn the_first_unanswered_try_wakes_a_job_that_waits_without_a_timer() {
         (Answer::Mute, true),
     ] {
         source.set(a);
-        crate::durable::lock(&job).sleep_for_test();
+        crate::durable::lock(&job).sleep_until_replanned();
         assert!(matches!(step(&w), CopyStep::Waiting { .. }));
-        let sleeps = crate::durable::lock(&job).sleeps_without_timer();
+        let sleeps = crate::durable::lock(&job).waits_to_be_replanned();
         assert_eq!(sleeps, !wakes, "{a:?}");
     }
     w.shutdown().unwrap();

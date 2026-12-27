@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::{Context, Poll, Wake};
 use std::thread;
@@ -352,9 +352,11 @@ fn stress(
     batches: i64,
 ) -> Vec<Stamped> {
     let written = Arc::new(AtomicBool::new(false));
+    let made = Arc::new(AtomicUsize::new(0));
     let threads: Vec<_> = (0..6u32)
         .map(|k| {
-            let (r, store, written) = (r.clone(), store.clone(), written.clone());
+            let (r, store) = (r.clone(), store.clone());
+            let (written, made) = (written.clone(), made.clone());
             thread::spawn(move || {
                 let mut last = Position::default();
                 let mut seen = Vec::new();
@@ -381,6 +383,7 @@ fn stress(
                             assert!(call.1 >= last);
                             last = call.1;
                             seen.push(call);
+                            made.fetch_add(1, Ordering::SeqCst);
                         }
                         1 => {
                             let st = r.refresh().unwrap();
@@ -404,6 +407,14 @@ fn stress(
         })
         .collect();
     for n in from..from + batches {
+        if [batches / 3, batches * 2 / 3].contains(&(n - from)) {
+            // More calls than threads: one of them made its last two, and a refresh between them, in this wait.
+            let enough = made.load(Ordering::SeqCst) + 7;
+            while made.load(Ordering::SeqCst) < enough {
+                assert!(threads.iter().all(|t| !t.is_finished()), "a call failed");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
         let rs: Vec<_> = (1..=series)
             .filter(|id| (i64::from(*id) + n) % 3 == 0)
             .map(|id| reading(id, n, n as f64))

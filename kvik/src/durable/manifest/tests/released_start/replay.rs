@@ -3,6 +3,7 @@
 use super::executor::{appender, drive, later, releaser};
 use super::executor_loss::{compact, one_compacted};
 use super::*;
+use kvik_log::directory::cadence::SERIES_INTERVAL;
 
 /// Opens, replays the fact `text` at `t`, shuts down; returns whether the start was seeded and how many facts the
 /// replay recorded.
@@ -138,6 +139,13 @@ pub(super) fn await_series_directory(
         r.clock.advance(Duration::from_millis(100));
         w.log().as_ref().unwrap().stats().sealed_segments > sealed
     });
+    await_directory_through(r, w, durable);
+}
+
+/// Until the newest series directory reaches `at`, a position no later than the newest sealed segment's end.
+pub(super) fn await_directory_through(r: &Rig, w: &Writer, at: kvik_log::writer::Position) {
+    // The directory of the seal before may have been written this late.
+    r.clock.advance(SERIES_INTERVAL);
     let id = w.store_id;
     let mut seen = None;
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
@@ -151,13 +159,13 @@ pub(super) fn await_series_directory(
         .ok()
         .flatten()
         .map(|(_, d)| d.through);
-        if seen.is_some_and(|t| t >= durable) {
+        if seen.is_some_and(|t| t >= at) {
             return;
         }
-        r.clock.advance(Duration::from_millis(100));
+        r.clock.advance(Duration::from_secs(1));
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("series directory through {seen:?}, durable {durable:?}");
+    panic!("series directory through {seen:?}, not {at:?}");
 }
 
 #[test]

@@ -121,6 +121,26 @@ pub enum ModelFault {
     PowerLossLosing(usize),
     /// The batch holding this position, in the open segment below the mark, is damaged.
     Damage(Position),
+    /// A run that seals the segment in use, compacts and releases until `n` segments in all have been released since
+    /// the store was made, past the hold and the grace hour, then stops cleanly.
+    Release(usize),
+}
+
+/// The highest position of the segments the in-memory store of `dir` has released, and how many there are; `None` with no
+/// such store or nothing released.
+#[cfg(feature = "unstable")]
+#[doc(hidden)]
+pub fn model_released(dir: &Path) -> Option<(Position, usize)> {
+    let shared = lock(&STORES).get(dir).cloned()?;
+    shared.with(|s| {
+        let gone = s.model.released_segments();
+        let last = gone
+            .iter()
+            .filter_map(|f| s.model.disk.files.get(f))
+            .flat_map(|f| f.entries().map(|e| e.position))
+            .max()?;
+        Some((pos(last), gone.len()))
+    })
 }
 
 /// Queues a fault for the next open of the in-memory store of `dir`. False if no such store exists or the fault
@@ -137,7 +157,8 @@ pub fn model_fault(dir: &Path, fault: ModelFault) -> bool {
             | ModelFault::TimedMark
             | ModelFault::LongSegments
             | ModelFault::PowerLossLosing(_)
-            | ModelFault::Damage(_) => true,
+            | ModelFault::Damage(_)
+            | ModelFault::Release(_) => true,
         };
         if known {
             s.faults.push(fault);
@@ -229,7 +250,10 @@ pub(crate) struct Slot {
     specs: BTreeMap<SeriesId, SeriesSpec>,
     consumers: BTreeMap<String, ConsumerSlot>,
     max_consumers: usize,
-    wakers: Vec<Waker>,
+    /// `limits.consumer_queue`.
+    consumer_queue: usize,
+    /// Wakers of waiting calls, with the consumer whose `next` it is.
+    wakers: Vec<(Option<String>, Waker)>,
     /// Wakers to wake once the lock is released.
     to_wake: Vec<Waker>,
     /// Model monotonic time of each series' last commit of a fact that counts
@@ -326,6 +350,7 @@ impl Slot {
             specs: BTreeMap::new(),
             consumers: BTreeMap::new(),
             max_consumers: max,
+            consumer_queue: config.limits.consumer_queue,
             wakers: Vec::new(),
             to_wake: Vec::new(),
             committed_mono: BTreeMap::new(),
@@ -400,6 +425,19 @@ impl Slot {
                     self.model
                         .corrupt_open_batch(batch)
                         .map_err(convert::error)?;
+                }
+                ModelFault::Release(n) => {
+                    self.model.restart();
+                    self.model.seal_active();
+                    self.model.compact(None).map_err(convert::error)?;
+                    let held = &mut self.model.config;
+                    let kept = (held.release_after, held.grace);
+                    (held.release_after, held.grace) = (0, 0);
+                    let more = n.saturating_sub(self.model.released_segments().len());
+                    self.model.release_at_most(more);
+                    let held = &mut self.model.config;
+                    (held.release_after, held.grace) = kept;
+                    self.model.crash();
                 }
             }
         }
@@ -493,9 +531,10 @@ impl Slot {
         Ok(())
     }
 
-    pub(crate) fn register(&mut self, w: &Waker) {
-        if !self.wakers.iter().any(|x| x.will_wake(w)) {
-            self.wakers.push(w.clone());
+    pub(crate) fn register(&mut self, consumer: Option<&str>, w: &Waker) {
+        let known = |(c, x): &(Option<String>, Waker)| c.as_deref() == consumer && x.will_wake(w);
+        if !self.wakers.iter().any(known) {
+            self.wakers.push((consumer.map(str::to_string), w.clone()));
         }
     }
 
@@ -503,7 +542,15 @@ impl Slot {
     /// lock is released ([`Shared::with`]), so that no waker runs, or is
     /// dropped, under the lock.
     fn wake_all(&mut self) {
-        self.to_wake.append(&mut self.wakers);
+        self.to_wake.extend(self.wakers.drain(..).map(|(_, w)| w));
+    }
+
+    /// As [`Slot::wake_all`], for the waiting `next` of one consumer.
+    fn wake_consumer(&mut self, name: &str) {
+        let own = self
+            .wakers
+            .extract_if(.., |(c, _)| c.as_deref() == Some(name));
+        self.to_wake.extend(own.map(|(_, w)| w));
     }
 
     fn read_only_cause(&mut self) -> String {
@@ -733,7 +780,9 @@ impl Slot {
     pub(crate) fn note_wait(&mut self, token: Option<u64>, w: Wait, first: bool) {
         if first {
             *self.waits.entry(w).or_insert(0) += 1;
-            *self.model.counters.waits.entry(mwait(w)).or_insert(0) += 1;
+            if let Some(w) = mwait(w) {
+                *self.model.counters.waits.entry(w).or_insert(0) += 1;
+            }
         }
         if let Some(t) = token {
             self.waiting.insert(t, w);
@@ -926,9 +975,9 @@ impl Slot {
                        has no routing-cycle check",
             ));
         }
-        // The first take after a store restart: what the judgement holds now is replayed (spec §6 Gates, Resume).
-        let restart = match self.consumers.get(name) {
-            Some(c) if c.attached.is_none() && c.gates.any() && !c.handle => {
+        // A resume: what the judgement holds now is replayed (spec §6 Gates, Resume; Q-12815).
+        let resumed = match self.consumers.get(name) {
+            Some(c) if c.gates.any() && !c.handle => {
                 let history = self.model.gate_history(c.id).map_err(convert::error)?;
                 Some(km::gate::Frontier {
                     at: history
@@ -943,8 +992,8 @@ impl Slot {
             if c.handle {
                 return Err(Error::ConsumerInUse(name.to_string()));
             }
-            if restart.is_some() {
-                c.gates.restart = restart;
+            if resumed.is_some() {
+                c.gates.resumed = resumed;
             }
             // Taken again in the same store session: the consumer restarted;
             // it resumes from its durable cursor (spec §6 Restart and
@@ -1198,7 +1247,8 @@ impl Slot {
             }
             return Ok(Some(d));
         }
-        if c.awaiting_resync.is_some() {
+        // The model engine bounds only its own deliveries, a resync as one (spec §4 Consumer state, Q-13306).
+        if c.awaiting_resync.is_some() || c.gates.unconfirmed() >= self.consumer_queue {
             return Ok(None);
         }
         self.model.tick().map_err(convert::error)?;
@@ -1390,6 +1440,7 @@ impl Slot {
         if let Some(c) = self.consumers.get_mut(name) {
             c.gates.confirmed_through(id);
         }
+        self.wake_consumer(name);
         Ok(())
     }
 
@@ -1648,7 +1699,8 @@ impl Slot {
         Stats {
             ingest: IngestStats {
                 queue_depth: self.model.queued(),
-                waiting: self.waiting.values().next().copied(),
+                waiting: self.waiting.values().min().copied(),
+                waiting_calls: self.waiting.len(),
                 waits: self.waits.clone(),
                 batches: self.batches,
                 // Nothing is synced: the model backend holds every batch in
@@ -1708,26 +1760,55 @@ impl Slot {
         let at = self.model.disk.cursors.get(&c.id).copied();
         Some(ConsumerStats {
             cursor: at.map_or(Position::ORIGIN, pos),
-            cursor_age: at.and_then(|p| self.cursor_age(p, now)),
+            cursor_age: at.and_then(|p| match self.unconfirmed_after(name, pos(p)) {
+                Some(from) => self.cursor_age(from, now),
+                None => Some(std::time::Duration::ZERO),
+            }),
             catching_up: self.model.in_catch_up(c.id),
             funnels: c.funnels.len(),
+            unconfirmed: c.gates.unconfirmed(),
         })
     }
 
-    /// Now less the commit time of the batch that holds `p`; zero at the head.
-    fn cursor_age(&self, p: km::types::Position, now: Timestamp) -> Option<std::time::Duration> {
-        if pos(p) >= self.head() {
+    /// The position the first unconfirmed batch follows; `None` for a consumer that is live with nothing queued or
+    /// unconfirmed. A catch-up and a resync count from the cursor (Q-13679).
+    fn unconfirmed_after(&self, name: &str, cursor: Position) -> Option<Position> {
+        use km::engine::DeliveryKind as K;
+        let id = self.consumers.get(name)?.id;
+        if self.model.in_catch_up(id) {
+            return Some(cursor);
+        }
+        let other = self.model.first_unconfirmed(id).map(|e| match e.kind {
+            K::Resync(_) | K::GenerationChanged { .. } => cursor,
+            K::Fact(_) | K::Trigger(_) => pos(e.position),
+        });
+        let first = other.into_iter().chain(self.first_transition(name)).min()?;
+        let before = Position::new(first.generation, first.sequence.saturating_sub(1));
+        Some(cursor.max(before))
+    }
+
+    /// Now less the commit time of the first batch that ends above `p`, where it follows `p` directly; zero with none.
+    fn cursor_age(&self, p: Position, now: Timestamp) -> Option<std::time::Duration> {
+        if p >= self.head() {
             return Some(std::time::Duration::ZERO);
         }
         let batches = self.model.disk.files.values().flat_map(|f| &f.batches);
-        let committed = batches
-            .filter(|b| b.last().is_some_and(|e| e.position >= p))
-            .find_map(|b| b.first().filter(|e| e.position <= p))?
-            .received_at;
+        let ends = batches.filter_map(|b| {
+            let (first, last) = (b.first()?, b.last()?);
+            Some((pos(last.position), pos(first.position), first.received_at))
+        });
+        let (mut before, mut above) = (None, None);
+        for b in ends {
+            if b.0 <= p {
+                before = before.max(Some(b.0));
+            } else if above.is_none_or(|a| b < a) {
+                above = Some(b);
+            }
+        }
+        let (_, first, committed) = above?;
         let age = now.0.saturating_sub(committed);
-        Some(std::time::Duration::from_nanos(
-            u64::try_from(age).unwrap_or(0),
-        ))
+        let age = std::time::Duration::from_nanos(u64::try_from(age).unwrap_or(0));
+        follows(p, first, before).then_some(age)
     }
 
     /// Every result a snapshot gives, taken now (`docs/api.md` Snapshot): the model holds no cut.
@@ -1807,4 +1888,25 @@ impl Slot {
         }
         ts(self.model.now)
     }
+}
+
+/// Whether a batch from `first`, with the batch ending at `before` as the last at or below `p`, follows `p` directly. A
+/// generation in between may have been released or lost whole.
+fn follows(p: Position, first: Position, before: Option<Position>) -> bool {
+    let adjacent = p.generation.checked_add(1) == Some(first.generation);
+    first <= Position::new(p.generation, p.sequence.saturating_add(1))
+        || (adjacent && first.sequence == 1 && before == Some(p))
+}
+
+#[test]
+fn a_batch_follows_a_position_in_its_generation_or_from_the_start_of_the_next() {
+    let p = Position::new;
+    let end = p(0, 5);
+    assert!(follows(end, p(0, 6), Some(end)));
+    assert!(!follows(end, p(0, 7), Some(end)));
+    assert!(follows(end, p(1, 1), Some(end)));
+    assert!(!follows(end, p(1, 1), Some(p(0, 4))));
+    assert!(!follows(end, p(1, 2), Some(end)));
+    assert!(!follows(end, p(2, 1), Some(end)));
+    assert!(!follows(p(0, u64::MAX), p(1, 1), Some(end)));
 }

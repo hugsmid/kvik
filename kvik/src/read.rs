@@ -525,7 +525,7 @@ impl Snapshot {
             SnapshotInner::Model(m) => m.counts.get(&id).copied().ok_or(QueryError::UnknownSeries),
             SnapshotInner::Durable(d) => Self::on(d, |v| {
                 crate::durable::series_at(v, &SeriesKey::Id(id))?;
-                crate::durable::fact_count_at(v, id.0)
+                crate::durable::fact_count_at(&d.reader, &d.view, id)
             }),
         }
     }

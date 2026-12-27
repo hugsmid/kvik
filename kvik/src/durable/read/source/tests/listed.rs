@@ -1,6 +1,6 @@
 //! One-series reads of sealed segments through their series batches (`format.md` A.8a, Q-1150).
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{all, collect, reader_with, sealed_segments, seals};
 use crate::ValueType;
@@ -19,6 +19,15 @@ mod released;
 /// read of the first plans a job per segment.
 fn listed_store(name: &str) -> (Rig, Vec<SeriesId>) {
     listed_in(Rig::with_log(name, seals(Duration::from_millis(20))))
+}
+
+/// Waits until `n` segments are sealed: a segment in use for the interval is sealed once the writer has its turn.
+fn sealed_at_least(rig: &Rig, n: u64) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while sealed_segments(rig) < n {
+        assert!(Instant::now() < end, "fewer than {n} sealed segments");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// [`listed_store`] in `rig`.
@@ -43,7 +52,7 @@ fn listed_in(mut rig: Rig) -> (Rig, Vec<SeriesId>) {
         let t = Timestamp(now - 10_000 + k);
         rig.emit_readings(&[Reading::new(id, t, Value::F64(k as f64))], Intent::Normal);
         if k % 20 == 19 {
-            std::thread::sleep(Duration::from_millis(30));
+            sealed_at_least(&rig, k as u64 / 20 + 1);
         }
     }
     let marker = Timestamp(now - 5_000);
