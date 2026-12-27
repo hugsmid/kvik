@@ -139,6 +139,11 @@ pub(super) fn await_series_directory(
         r.clock.advance(Duration::from_millis(100));
         w.log().as_ref().unwrap().stats().sealed_segments > sealed
     });
+    await_directory_through(r, w, durable);
+}
+
+/// Until the newest series directory reaches `at`, a position no later than the newest sealed segment's end.
+pub(super) fn await_directory_through(r: &Rig, w: &Writer, at: kvik_log::writer::Position) {
     // The directory of the seal before may have been written this late.
     r.clock.advance(SERIES_INTERVAL);
     let id = w.store_id;
@@ -154,13 +159,13 @@ pub(super) fn await_series_directory(
         .ok()
         .flatten()
         .map(|(_, d)| d.through);
-        if seen.is_some_and(|t| t >= durable) {
+        if seen.is_some_and(|t| t >= at) {
             return;
         }
         r.clock.advance(Duration::from_secs(1));
         std::thread::sleep(Duration::from_millis(5));
     }
-    panic!("series directory through {seen:?}, durable {durable:?}");
+    panic!("series directory through {seen:?}, not {at:?}");
 }
 
 #[test]

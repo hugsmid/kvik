@@ -12,6 +12,7 @@ use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 use super::executor::DAY;
 use super::live_reseed::{Called, Gone, TEN_HOURS, pass_over};
 use super::lost_file::{damage, live_compacted};
+use super::replay::await_directory_through;
 use super::tail_from::history;
 use super::*;
 use crate::ValueType;
@@ -131,8 +132,23 @@ fn covered(r: &Rig, kept: SeriesId) {
     });
 }
 
+/// Until a start can be seeded: a stop before the start's work has ended writes no series directory, and the kept log
+/// must hold the last batch the directory covers.
+fn directory_in_the_kept_log(r: &Rig, w: &Writer) {
+    let lowest = describe(r, w.store_id, &sealed_names(r)[0]);
+    let (generation, sequence) = lowest.range.unwrap().0;
+    let first = kvik_log::writer::Position {
+        generation,
+        sequence,
+    };
+    await_directory_through(r, w, first);
+}
+
 /// Stops the store and opens it again, without its series directories unless `seeded`.
 fn restart(r: &Rig, w: Arc<Writer>, seeded: bool) -> Arc<Writer> {
+    if seeded {
+        directory_in_the_kept_log(r, &w);
+    }
     w.shutdown().unwrap();
     drop(w);
     if !seeded {

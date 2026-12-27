@@ -5,6 +5,7 @@ use kvik_chunk::file::{CompactedFile, Identity};
 use super::super::replay::await_series_directory;
 use super::*;
 use crate::durable::pause::{Gate, Point};
+use kvik_log::fs::FaultOp;
 
 /// A [`quiet_store`] opened without a series directory after the release, with `older` a kept fact older than each
 /// released one, that wrote a directory, and opened again on that directory.
@@ -39,6 +40,26 @@ fn a_start_over_a_release_made_before_the_delivery_thread_read_the_log_is_seeded
     late.reached();
     release(&r, &w, main);
     late.release();
+    restart(&r, w, true).shutdown().unwrap();
+}
+
+/// The start's work fails until the store is to be stopped.
+#[test]
+fn a_seeded_restart_waits_for_the_directory_of_a_run_whose_start_work_is_not_done() {
+    let (r, w, main) = sealed_store("live-directory-start-work", 0);
+    let (w, _) = define_many(&r, w, &[SeriesSpec::new("q/s/0", Kind::Text, "")]);
+    w.shutdown().unwrap();
+    drop(w);
+    for _ in 0..1_000 {
+        r.fs.fail_nth(FaultOp::ReadDir, "derived", 0, io::ErrorKind::Other);
+    }
+    let w = Writer::open(&r.config).unwrap();
+    for k in 0..3 {
+        seal_one(&r, &w, main, k);
+    }
+    release(&r, &w, main);
+    // Clears the faults.
+    r.fs.restart();
     restart(&r, w, true).shutdown().unwrap();
 }
 
