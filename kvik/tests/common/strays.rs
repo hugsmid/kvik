@@ -192,6 +192,11 @@ impl Rig {
     /// segment's record and its unlink take a start each. The clock also passes the expiry of the leases readers
     /// left, which are removed here as a writer that ran on would.
     pub fn release_turn(&mut self) {
+        self.release_turn_after(1);
+    }
+
+    /// The `turn`th in a row: each waits longer than the one before for the job to stand still.
+    fn release_turn_after(&mut self, turn: u32) {
         self.close();
         self.w.clock.advance(2 * HOLD);
         let leases = Path::new(&self.w.dir).join("leases");
@@ -202,13 +207,13 @@ impl Rig {
         }
         self.reopen();
         self.w.clock.advance(2 * HOLD + Duration::from_secs(1));
-        self.quiet();
+        self.quiet(12 * turn.min(20));
     }
 
     /// Release turns until every segment but the highest sealed one is released.
     pub fn release_all(&mut self) {
-        for _ in 0..TURNS {
-            self.release_turn();
+        for turn in 1..=TURNS {
+            self.release_turn_after(turn);
             let why = self.store().stats().maintenance.awaiting_release;
             if self.segments().len() <= 1 && why.is_none_or(|w| w == "Order") {
                 return;
@@ -218,12 +223,14 @@ impl Rig {
         panic!("{:?} not released: {m:?}", self.segments());
     }
 
-    /// Wakes the job, and waits until it neither reads nor writes and its release figures stand still: a merge under way
-    /// comes before a release, and a stop throws it away.
-    fn quiet(&mut self) {
+    /// Wakes the job, and waits until it neither reads nor writes and its release figures stand still for `still` looks:
+    /// a merge under way comes before a release, and a stop throws it away. Where each of a merge's hundreds of short
+    /// waits lasts a tick of 15.6 ms, as on Windows, it takes seconds.
+    fn quiet(&mut self, still: u32) {
         self.settle();
         let (mut last, mut same) = (None, 0);
-        for _ in 0..400 {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
             let m = self.store().stats().maintenance;
             let now = (
                 (m.bytes_read, m.bytes_written, m.work_time),
@@ -236,7 +243,7 @@ impl Rig {
             } else {
                 0
             };
-            if same >= 12 {
+            if same >= still {
                 break;
             }
             last = Some(now);
@@ -247,11 +254,11 @@ impl Rig {
     /// Compacts and releases until `n` is gone.
     pub fn release(&mut self, n: SegmentName) {
         self.settle();
-        for _ in 0..TURNS {
+        for turn in 1..=TURNS {
             if !self.is_there(n) {
                 return;
             }
-            self.release_turn();
+            self.release_turn_after(turn);
         }
         panic!("{n} not released: {:?}", self.store().stats().maintenance);
     }
