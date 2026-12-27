@@ -390,3 +390,35 @@ fn generated_faults_with_a_bucket_reach_copying_restored_and_an_object_judged_lo
     assert!(least.iter().all(|n| *n >= 10), "{cover:?}");
     assert!(cover.closed_by_turn > 0, "{cover:?}");
 }
+
+/// Q-1108: the report is down to the range acknowledged before the loss grew; the loss is not.
+#[test]
+fn a_loss_grown_after_it_was_acknowledged_stays_open_once_the_file_it_grew_by_is_back() {
+    let mut w = World::new(Base::Copied);
+    for op in [
+        Op::GiveUp(UPPER, false),
+        Op::Fault(histories::Op::AckLosses),
+        Op::GiveUp(LOWER, false),
+        Op::Away(false),
+        Op::Fault(histories::Op::AckCorruptions),
+        Op::CopySteps,
+    ] {
+        w.step(op, &mut Cover::default());
+    }
+    assert!(w.p.live(LOWER) && !w.p.live(UPPER));
+    let (first, last) = w.p.range(UPPER);
+    let repair = w.p.config.repair;
+    for restarted in [false, true] {
+        if restarted {
+            w.p.restart_after(repair, |_| ());
+        }
+        let reader = settled(|| w.p.reader()?.losses().map_err(|e| e.to_string()));
+        for losses in [w.p.w.losses(), reader] {
+            let [l] = &losses[..] else {
+                panic!("{losses:?}");
+            };
+            assert_eq!((l.first, l.last), (Some(first), Some(last)));
+            assert!(!l.acknowledged, "{l:?}");
+        }
+    }
+}

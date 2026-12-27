@@ -603,11 +603,14 @@ impl Pair {
         };
         let mut writers = self.w.losses();
         // Nor what the bucket said in the writer's run (Q-12877): the reader's state is the recorded one.
+        // Marked over the whole loss, as both do: one served in its lower part is reported by the rest of its range.
         let mut asked = BTreeSet::new();
+        let (mut whole, ..) = self.w.reports.held_reports();
+        lock(&self.w.acks).mark(&mut whole, &self.config.repair, now.0);
         for l in writers.iter_mut().filter(|l| self.asks_the_bucket(l)) {
             asked.insert(self.twin.of(l.identity));
-            let recorded = std::slice::from_mut(l);
-            lock(&self.w.acks).mark(recorded, &self.config.repair, now.0);
+            let recorded = whole.iter().find(|w| w.identity == l.identity).unwrap();
+            (l.state, l.acknowledged) = (recorded.state, recorded.acknowledged);
         }
         let mut writers = states(&writers);
         let twins = self.twin.model.losses();
