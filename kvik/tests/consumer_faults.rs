@@ -76,9 +76,14 @@ fn silence(id: SeriesId) -> Funnel {
     when(id, Condition::stale_for(Duration::from_secs(60)))
 }
 
-/// Has the sync of one more reading fail.
+/// Has the sync of one more reading fail: of the segment in use, as `kvik-maint` may still be creating the next one,
+/// whose sync would take the fault once the reading is acknowledged.
 fn fail_the_log(w: &World, s: &Store, id: SeriesId) {
-    w.fs.fail_nth(FaultOp::Sync, "/log/", 0, std::io::ErrorKind::Other);
+    let paths = w.fs.paths().into_iter();
+    let in_use = paths.filter(|p| p.extension().is_some_and(|e| e == "open"));
+    let in_use = in_use.min().unwrap();
+    let name = in_use.file_name().unwrap().to_str().unwrap();
+    w.fs.fail_nth(FaultOp::Sync, name, 0, std::io::ErrorKind::Other);
     block_on(s.emit(&[num(id, 1_000, 1.0)])).unwrap_err();
 }
 

@@ -92,6 +92,19 @@ impl Rig {
         assert_eq!(self.cursor(), written, "the second confirmation is written");
     }
 
+    /// Has the sync of one more reading fail: of the segment in use, as `kvik-maint` may still be creating the next one,
+    /// whose sync would take the fault once the reading is acknowledged.
+    fn fail_the_log(&self) {
+        let paths = self.fs.paths().into_iter();
+        let in_use = paths.filter(|p| p.extension().is_some_and(|e| e == "open"));
+        let in_use = in_use.min().unwrap();
+        let name = in_use.file_name().unwrap().to_str().unwrap();
+        self.fs
+            .fail_nth(FaultOp::Sync, name, 0, io::ErrorKind::Other);
+        let reading = Reading::new(self.id, self.clock.wall(), Value::F64(1.0));
+        assert!(block_on(self.s.emit(&[reading])).is_err());
+    }
+
     /// Opens the store again: `c` is told nothing it confirmed, and the lock was free.
     fn nothing_comes_again(self) {
         let w = Writer::open(&self.config).unwrap();
@@ -224,9 +237,7 @@ fn a_shutdown_after_a_log_fault_writes_no_cursor_file_and_releases_the_lock() {
     let r = rig("log-fault");
     r.confirm_one_unwritten();
     let unwritten = r.cursor();
-    r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
-    let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
-    assert!(block_on(r.s.emit(&[reading])).is_err());
+    r.fail_the_log();
     let got = r.w.shutdown();
     assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
     assert_eq!(r.cursor(), unwritten);
@@ -252,9 +263,7 @@ fn a_tick_after_a_faulted_shutdown_writes_no_cursor_file_over_a_second_writer() 
     r.confirm_one_unwritten();
     r.w.log().as_ref().unwrap().sync_mark().unwrap();
     let unwritten = r.cursor();
-    r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
-    let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
-    assert!(block_on(r.s.emit(&[reading])).is_err());
+    r.fail_the_log();
     let got = r.w.shutdown();
     assert!(matches!(got, Err(WriteError::ReadOnly(_))), "{got:?}");
     let second = Writer::open(&r.config).unwrap();
@@ -271,9 +280,7 @@ fn a_pass_between_a_faulted_shutdown_s_release_and_its_end_leaves_a_second_write
     r.confirm_one_unwritten();
     r.w.log().as_ref().unwrap().sync_mark().unwrap();
     let unwritten = r.cursor();
-    r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
-    let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
-    assert!(block_on(r.s.emit(&[reading])).is_err());
+    r.fail_the_log();
     let window = Gate::new(&r.config.dir, Point::ShutdownStopped);
     let stopper = std::thread::spawn({
         let w = r.w.clone();
@@ -313,9 +320,7 @@ fn a_shutdown_waits_for_a_cursor_write_in_progress_before_it_releases_the_lock()
         });
         writing.reached();
         if faulted {
-            r.fs.fail_nth(FaultOp::Sync, "/log/", 0, io::ErrorKind::Other);
-            let reading = Reading::new(r.id, r.clock.wall(), Value::F64(1.0));
-            assert!(block_on(r.s.emit(&[reading])).is_err());
+            r.fail_the_log();
         }
         let before = r.cursor();
         let (tx, stopped) = std::sync::mpsc::channel();
