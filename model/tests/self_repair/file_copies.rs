@@ -300,6 +300,28 @@ fn an_operator_does_not_close_a_loss_opened_again_while_its_copy_is_coming() {
     assert_eq!(m.disk.manifest.len(), records);
 }
 
+/// Q-13134: the swap of one file writes no closing record, so the loss stays open for the other, closed before or not.
+#[test]
+fn a_loss_opened_again_after_an_operator_closed_it_stays_open_once_the_file_lost_again_is_back() {
+    let (mut m, [f, _], _) = two_lost();
+    assert!(m.restore_file(f));
+    m.disk.bucket.reachable = false;
+    let id = only_loss(&m).identity;
+    let objects = std::mem::take(&mut m.disk.bucket.objects);
+    m.acknowledge_losses(&[id]).unwrap();
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::Operator)));
+    m.disk.bucket.objects = objects;
+    lose(&mut m, &[f]);
+    one_identity(&mut m);
+    m.disk.bucket.reachable = true;
+    assert_eq!(state(&m), Some(LossState::Copying));
+    assert!(m.restore_file(f));
+    for _ in 0..2 {
+        assert_eq!(state(&m), Some(LossState::Copying));
+        m.restart();
+    }
+}
+
 /// Q-13717: naming a loss whose copy is coming sees no finding of it, also not that of a file already back.
 #[test]
 fn naming_a_loss_whose_copy_is_coming_sees_no_finding_of_a_file_already_back() {

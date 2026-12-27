@@ -232,6 +232,22 @@ impl Disk {
         out
     }
 
+    /// The latest `FileLost` record of each file, listed again since or not: the file, its loss and its finding.
+    pub fn last_lost_records(&self) -> Vec<(FileId, Position, u64)> {
+        let mut out = BTreeMap::new();
+        for r in &self.manifest {
+            if let ManifestOp::FileLost {
+                file,
+                identity,
+                finding,
+            } = r.op
+            {
+                out.insert(file, (identity, finding));
+            }
+        }
+        out.into_iter().map(|(f, (id, e))| (f, id, e)).collect()
+    }
+
     /// Whether `finding` is one of a file whose latest `FileLost` record names another (Q-13134).
     pub(crate) fn lost_again_since(&self, finding: Corruption) -> bool {
         let Corruption::File(f, Some(e)) = finding else {

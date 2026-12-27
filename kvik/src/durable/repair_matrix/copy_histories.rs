@@ -373,6 +373,38 @@ fn a_loss_open_for_a_file_damaged_again_alone_starts_at_that_file() {
     run(&ops, &mut Cover::default());
 }
 
+/// Q-13134: the operator closed the loss before `LOWER` was lost again, and its copy back closes nothing.
+#[test]
+fn a_loss_opened_again_by_a_file_lost_twice_stays_open_for_its_sibling_once_that_file_is_back() {
+    let mut w = World::new(Base::Copied);
+    for op in [
+        Op::GiveUp(UPPER, false),
+        Op::GiveUp(LOWER, true),
+        Op::SwapHeldOpen,
+        Op::Fault(histories::Op::AckLosses),
+        Op::GiveUp(LOWER, true),
+        Op::CopyStep,
+        Op::CopyStep,
+    ] {
+        w.step(op, &mut Cover::default());
+    }
+    assert!(w.p.live(LOWER) && !w.p.live(UPPER));
+    for l in only_loss(&w.p) {
+        assert!(!l.acknowledged, "{l:?}");
+    }
+    let repair = w.p.config.repair;
+    w.p.restart_after(repair, |_| ());
+    // The operator gave the copy of `UPPER` up (Q-246), and is asked again once the wait has passed.
+    for op in [histories::Op::Days(1), histories::Op::Tick] {
+        w.step(Op::CopySteps, &mut Cover::default());
+        w.step(Op::Fault(op), &mut Cover::default());
+    }
+    assert!(!w.p.live(UPPER));
+    assert_eq!(w.p.state(), LossState::AwaitingOperator);
+    w.step(Op::Fault(histories::Op::AckLosses), &mut Cover::default());
+    assert_eq!(w.p.state(), LossState::Closed(Closed::Operator));
+}
+
 /// Q-13684: the loss is closed at the swap of the file damaged again, not at that of the last one lost.
 #[test]
 fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {

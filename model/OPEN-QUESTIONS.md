@@ -17787,6 +17787,14 @@ new record opens it again in the store; in the model the range is still acknowle
 **Provisional default (recommended).** The store is right in both: a finding a copy repaired caused no loss that
 stands, and rows lost after a close are news.
 **Settled.** As recommended: the model names the last finding only and opens the loss again, and the histories hold both.
+**Amended.** With the file lost again after an operator's close back from its copy once more, the model closed the loss
+again under that old close, though no record was written and the other file is still away. The store is right: an open
+loss is closed by a record alone (`spec.md` §8 Self-repair, stage 3). It stays open for the other file, asks for its
+positions again, and then waits for the operator, who closes it a second time. The model now counts the part of a file
+listed again too. Open: the operator gave the other file's copy up with the first close, so it is not swapped in
+(Q-246), yet the loss waits for the operator as if that copy might come, and not for the wait alone. Nothing is hidden.
+`a_loss_opened_again_after_an_operator_closed_it_stays_open_once_the_file_lost_again_is_back` (model),
+`a_loss_opened_again_by_a_file_lost_twice_stays_open_for_its_sibling_once_that_file_is_back` (kvik).
 
 ## Q-13135 — A loss whose finding was seen before it was recorded, once its copy is back (lead)
 Lead, API. Naming a file's finding seen before the file is recorded lost acknowledges its part of the loss at once

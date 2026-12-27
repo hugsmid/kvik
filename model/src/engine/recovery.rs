@@ -572,8 +572,10 @@ impl Model {
             |l| self.loss_stage(l),
         );
         // Q-7030, Q-10425: a loss with files is closed only once every file's
-        // part is, whatever its range's closing records cover.
-        let lost = self.disk.lost_files();
+        // part is, whatever its range's closing records cover. The part of a
+        // file listed again since counts too: a swap closes no loss that is
+        // still open for another file (Q-13134).
+        let lost = self.disk.last_lost_records();
         if !lost.is_empty() {
             let seen = self.seen();
             for l in out.iter_mut().filter(|l| l.acknowledged) {
