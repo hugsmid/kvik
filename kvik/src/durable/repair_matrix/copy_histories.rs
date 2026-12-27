@@ -330,6 +330,19 @@ fn a_file_back_and_damaged_again_before_its_sibling_is_back_is_lost_again_under_
     run(&ops, &mut Cover::default());
 }
 
+/// Q-11334: the first damaged file a start meets under a loss's range does not hide the next.
+#[test]
+fn a_start_names_every_damaged_file_under_a_lost_range_not_the_first_alone() {
+    let ops = [
+        Op::GiveUp(LOWER, true),
+        Op::SwapHeldOpen,
+        Op::Fault(histories::Op::Restart),
+        Op::Fault(histories::Op::Damage(LOWER, false)),
+        Op::Fault(histories::Op::Damage(UPPER, true)),
+    ];
+    run(&ops, &mut Cover::default());
+}
+
 /// Q-13684: the loss is closed at the swap of the file damaged again, not at that of the last one lost.
 #[test]
 fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {

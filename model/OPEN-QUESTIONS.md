@@ -15111,6 +15111,10 @@ treated as damage the start could not read: what the log shows is forgotten, so 
 the range counts with the start's unread regions. Pinned by
 `a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice`, whose open reads the whole log: a
 restart first leaves no directory to seed it.
+**Amended.** That read stopped at the first file it could not read, so a second damaged file under the same range was
+named only once another read, the scheduled check or a later start met it. It now goes on through every file that may
+hold a position of the range, marks each one found damaged, and still answers that the range could not be read. Pinned
+by `a_start_names_every_damaged_file_under_a_lost_range_not_the_first_alone`.
 
 ## Q-10448 — A consumer behind the kept log and a reset point
 Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after

@@ -361,9 +361,30 @@ impl ChunkSource<'_> {
         upto: LogPos,
         budget: u64,
     ) -> Result<Read, QueryError> {
+        self.read_files(spans, (above, upto), budget, false)
+    }
+
+    /// [`Self::read_spans`] without a budget, which goes on past a file it cannot read, so that each damaged one is
+    /// marked; the error is the first's (Q-11334).
+    pub(crate) fn read_every_file(
+        &mut self,
+        spans: &[Span],
+        above: Option<LogPos>,
+        upto: LogPos,
+    ) -> Result<Read, QueryError> {
+        self.read_files(spans, (above, upto), u64::MAX, true)
+    }
+
+    fn read_files(
+        &mut self,
+        spans: &[Span],
+        within: (Option<LogPos>, LogPos),
+        budget: u64,
+        past_errors: bool,
+    ) -> Result<Read, QueryError> {
         let mut rows = Vec::new();
         let mut held = 0u64;
-        let within = (above, upto);
+        let mut failed = None;
         let files: Vec<LiveFile> = self
             .chunks
             .files()
@@ -372,12 +393,23 @@ impl ChunkSource<'_> {
             .cloned()
             .collect();
         for f in &files {
-            let whole = self.with_file(f, |s, cf| {
+            let read = self.with_file(f, |s, cf| {
                 s.read_file(f, cf, spans, within, budget, &mut rows, &mut held)
-            })?;
-            if !whole {
-                return Ok(Read::TooMany);
+            });
+            match read {
+                Ok(true) => {}
+                Ok(false) => return Ok(Read::TooMany),
+                Err(e) if past_errors => {
+                    failed.get_or_insert(e);
+                }
+                Err(e) => return Err(e),
             }
+            if failed.is_some() {
+                (rows, held) = (Vec::new(), 0);
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
         }
         let held: u64 = rows.iter().map(super::cache::held).sum();
         let room = budget.saturating_sub(held);

@@ -90,7 +90,11 @@ impl ChunkFacts {
         if chunks.files().is_empty() || pass.series.is_empty() {
             return Some(Read::Rows(Vec::new()));
         }
-        let mut source = ChunkSource {
+        self.source(chunks).read(pass, budget, 0).ok()
+    }
+
+    fn source<'a>(&'a self, chunks: &'a Chunks) -> ChunkSource<'a> {
+        ChunkSource {
             fs: &*self.fs,
             dir: &self.dir,
             store_id: self.store_id,
@@ -99,12 +103,15 @@ impl ChunkFacts {
             latch: &self.latch,
             blocks: 0,
             carried: &self.carried,
-        };
-        source.read(pass, budget, 0).ok()
+        }
     }
 
     fn facts(&self, chunks: &Chunks, pass: &Pass<'_>) -> Option<Vec<FoundFact>> {
-        let Some(Read::Rows(rows)) = self.pass(chunks, pass, u64::MAX) else {
+        Self::rows(self.pass(chunks, pass, u64::MAX)?)
+    }
+
+    fn rows(read: Read) -> Option<Vec<FoundFact>> {
+        let Read::Rows(rows) = read else {
             return None;
         };
         let fact = |s: Stored| FoundFact {
@@ -147,7 +154,7 @@ impl ChunkFacts {
     }
 
     /// The facts of `series` the live compacted files hold at positions `first..=last`, in position order; `None` when
-    /// a file that may hold one could not be read.
+    /// a file that may hold one could not be read. Each such file found damaged is marked, not the first alone.
     pub(crate) fn in_positions(
         &self,
         series: &[u32],
@@ -166,8 +173,9 @@ impl ChunkFacts {
                 sequence: u64::MAX,
             }),
         };
-        let all = (i64::MIN, i64::MAX);
-        let mut facts = self.facts(&chunks, &every(series, all, (above, last)))?;
+        let spans: Vec<_> = series.iter().map(|s| (*s, i64::MIN, i64::MAX)).collect();
+        let mut source = self.source(&chunks);
+        let mut facts = Self::rows(source.read_every_file(&spans, above, last).ok()?)?;
         facts.sort_by_key(|f| f.position);
         Some(facts)
     }
