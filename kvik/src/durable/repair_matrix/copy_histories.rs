@@ -422,3 +422,88 @@ fn a_loss_grown_after_it_was_acknowledged_stays_open_once_the_file_it_grew_by_is
         }
     }
 }
+
+/// Both files of run 4 recorded lost, `LOWER` back from its copy and that of `UPPER` judged lost.
+fn back_in_part_with_no_other_copy() -> World {
+    let mut w = World::new(Base::Copied);
+    for op in [Op::GiveUp(UPPER, false), Op::GiveUp(LOWER, false)] {
+        w.step(op, &mut Cover::default());
+    }
+    w.p.lose_object(UPPER);
+    w.p.away(false);
+    for _ in 0..3 {
+        w.p.advance(MIN * 5);
+        w.copy_steps(&mut Cover::default());
+    }
+    assert!(w.p.live(LOWER) && !w.p.live(UPPER));
+    assert!(matches!(w.p.state(), LossState::AwaitingResend { .. }));
+    w
+}
+
+/// What the writer and a reader opened now each say of the only loss.
+fn only_loss(p: &Pair) -> [LossReport; 2] {
+    let reader = settled(|| p.reader()?.losses().map_err(|e| e.to_string()));
+    [p.w.losses(), reader].map(|v| {
+        let [l] = &v[..] else {
+            panic!("{v:?}");
+        };
+        l.clone()
+    })
+}
+
+/// Q-11331: the closing record names the whole loss, not the part no live file serves.
+#[test]
+fn a_loss_with_one_file_back_is_closed_by_the_wait_once() {
+    let mut w = back_in_part_with_no_other_copy();
+    let (first, last) = (w.p.range(LOWER).0, w.p.range(UPPER).1);
+    let at = w.p.epoch();
+    w.p.pass(DAY);
+    w.p.tick();
+    let ended = Some(LossState::Closed(Closed::ResendEnded));
+    let c = w.p.catalogue();
+    let closings: Vec<_> = c.closings().map(|(_, k)| (k.first, k.last)).collect();
+    let of = |p: Position| (p.generation, p.sequence);
+    assert_eq!(closings, [(of(first), of(last))]);
+    let repair = w.p.config.repair;
+    for restarted in [false, true] {
+        if restarted {
+            w.p.restart_after(repair, |_| ());
+        }
+        for _ in 0..3 {
+            assert_eq!(only_loss(&w.p).map(|l| l.state), [ended; 2]);
+            assert_eq!(w.p.epoch(), at + 1);
+            w.p.pass(DAY);
+            w.p.tick();
+            w.p.repair_turn();
+        }
+    }
+}
+
+/// The record that closed the loss is over the file that was back too, and hides no later loss of it.
+#[test]
+fn a_file_back_under_a_loss_closed_by_the_wait_opens_it_again_when_it_is_lost_again() {
+    let mut w = back_in_part_with_no_other_copy();
+    w.p.pass(DAY);
+    w.p.tick();
+    assert_eq!(w.p.state(), LossState::Closed(Closed::ResendEnded));
+    let (first, last) = (w.p.range(LOWER).0, w.p.range(UPPER).1);
+    w.p.lose_after_the_copy_wait(LOWER);
+    assert!(!w.p.live(LOWER));
+    let repair = w.p.config.repair;
+    for restarted in [false, true] {
+        if restarted {
+            w.p.restart_after(repair, |_| ());
+        }
+        for l in only_loss(&w.p) {
+            assert_eq!((l.first, l.last), (Some(first), Some(last)));
+            assert!(
+                matches!(l.state, Some(LossState::AwaitingResend { .. })),
+                "{l:?}"
+            );
+        }
+        let lost = |r: &Reason| matches!(r, Reason::DataLost(l) if l.first == Some(first));
+        let health = w.p.w.health();
+        assert!(matches!(&health, Health::Degraded { reasons } if reasons.iter().any(lost)));
+        assert_eq!(w.p.w.resend_requests().len(), 1);
+    }
+}

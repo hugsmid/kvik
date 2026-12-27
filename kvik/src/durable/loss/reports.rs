@@ -84,10 +84,6 @@ impl Reports {
             || self.log.fault().is_some()
     }
 
-    fn losses(&self) -> Vec<LossReport> {
-        self.loss_reports().0
-    }
-
     /// Every loss report this process holds, and why the files could not be read, if they could not: the reports
     /// the files hold, then those of the start that could not record them, then those of this process's reads,
     /// less the positions live compacted files serve (Q-10445). The files' reports come from the loss watch after
@@ -186,6 +182,19 @@ impl Reports {
         }
     }
 
+    /// The losses the driver closes now, each with its whole range: a record over the part no live file serves would
+    /// not cover the loss (Q-11331).
+    fn due(&self, wall: i64) -> Vec<LossReport> {
+        let held = self.held_reports();
+        let mut whole = held.0.clone();
+        let due = repair::driver::due(&self.less_served(held).0, wall, &self.driver);
+        whole.retain(|w| {
+            let is = |d: &LossReport| (d.kind, d.identity) == (w.kind, w.identity);
+            due.iter().any(is)
+        });
+        whole
+    }
+
     /// The driver's step in a store that can write, taking the manifest with `hold`: closes each loss restored from its
     /// copies (Q-249), then, under `Automatic`, each loss whose stage 2 ended. Returns how many records were written.
     pub(crate) fn close_step(
@@ -197,7 +206,7 @@ impl Reports {
             return Ok(back);
         }
         let wall = self.env.clock.wall().0;
-        if repair::driver::due(&self.losses(), wall, &self.driver).is_empty() {
+        if self.due(wall).is_empty() {
             return Ok(back);
         }
         let before = {
@@ -205,7 +214,7 @@ impl Reports {
             self.driver.note_catalogue(d.appender().catalogue());
             repair::driver::closed(d.appender().catalogue())
         };
-        let due = repair::driver::due(&self.losses(), wall, &self.driver);
+        let due = self.due(wall);
         if due.is_empty() {
             return Ok(back);
         }

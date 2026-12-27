@@ -15082,6 +15082,11 @@ Lead, API. Ruled by the lead's default. `acknowledge_losses` resolves identities
 positions are left out, so a served loss that is recorded, and holds its segment as `LossOpen` (`health().log
 .awaiting_release`), is acknowledged by that identity and the acknowledgement recorded; the hold then ends as ruled
 (Q-9540). Pinned by `a_served_loss_is_acknowledged_by_its_identity_and_its_segment_then_released`.
+**Amended.** The engine's closing record of outcome 2 names the whole loss too. Over the part not served it covered no
+loss that a file had come back to, which then never closed and got a record at every step. A loss served whole still
+gets none. A file lost again after the record opens the loss (Q-10425). Pinned by
+`a_loss_with_one_file_back_is_closed_by_the_wait_once` and
+`a_file_back_under_a_loss_closed_by_the_wait_opens_it_again_when_it_is_lost_again`.
 
 ## Q-11332 — A served loss that surfaces later
 Lead, durability. Open; lead's default accepted. A served loss whose copy is lost later surfaces as `data_lost` then.
