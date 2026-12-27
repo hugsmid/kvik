@@ -17824,6 +17824,11 @@ file's finding would close its part, and with it the loss.
 **Provisional default (recommended).** The model leaves the findings of files still lost under such a loss unseen; for a
 loss with no lost file it still names the corruption, which closes nothing. The store stays as it is.
 `an_operator_does_not_close_a_loss_opened_again_while_its_copy_is_coming`.
+**Amended.** With one file of the loss back and the copy of the other still coming, the model named the finding of the
+file already back seen; the store writes nothing, so that finding goes on alerting. The model now leaves every finding
+of a loss of files unseen while the loss is copying: no alert ends by a call that did not close the loss.
+`naming_a_loss_whose_copy_is_coming_sees_no_finding_of_a_file_already_back` (model),
+`naming_a_loss_with_one_file_back_and_the_copy_of_the_other_coming_sees_nothing` (kvik).
 **Settle by.** The interface freeze before 1.0.
 
 ## Q-13716 — A damaged compacted file with compaction off (lead)

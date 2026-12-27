@@ -655,22 +655,21 @@ impl Model {
                 })
             })
             .collect();
-        // Naming a lost file's finding could close a loss whose copy is being
-        // brought back (Q-248, Q-13717).
+        // Nor is a finding of a file of such a loss named: a lost file's could
+        // close it, and one of a file already back would end an alert while
+        // the rest is still away (Q-13717).
         let copying: Vec<Position> = self
             .losses()
             .iter()
             .filter(|l| l.state == Some(LossState::Copying))
-            .flat_map(Loss::identities)
+            .map(|l| l.identities().collect::<Vec<_>>())
+            .filter(|ids| !self.disk.files_of_loss(ids).is_empty())
+            .flatten()
             .collect();
-        let lost = self.disk.lost_files();
-        let kept = |c: &super::Corruption| {
-            lost.iter().any(|(f, id, e)| {
-                copying.contains(id) && *c == super::Corruption::File(*f, Some(*e))
-            })
-        };
-        let mut seen = self.unseen_corruptions_of(identities);
-        seen.retain(|c| !kept(c));
+        let named: Vec<Position> = (identities.iter().copied())
+            .filter(|id| !copying.contains(id))
+            .collect();
+        let seen = self.unseen_corruptions_of(&named);
         if losses.is_empty() && seen.is_empty() {
             return Ok(());
         }

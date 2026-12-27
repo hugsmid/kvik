@@ -343,6 +343,21 @@ fn a_start_names_every_damaged_file_under_a_lost_range_not_the_first_alone() {
     run(&ops, &mut Cover::default());
 }
 
+/// Q-13717: the finding of the file already back is not seen either.
+#[test]
+fn naming_a_loss_with_one_file_back_and_the_copy_of_the_other_coming_sees_nothing() {
+    let ops = [
+        Op::Absent(UPPER),
+        Op::FindObject(UPPER),
+        Op::Absent(LOWER),
+        Op::SwapHeldOpen,
+        Op::Fault(histories::Op::AckLosses),
+    ];
+    let mut cover = Cover::default();
+    run(&ops, &mut cover);
+    assert_eq!((cover.swapped, cover.closed_by_turn), (1, 0));
+}
+
 /// Q-13684: the loss is closed at the swap of the file damaged again, not at that of the last one lost.
 #[test]
 fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {

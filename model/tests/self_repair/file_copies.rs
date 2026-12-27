@@ -300,6 +300,26 @@ fn an_operator_does_not_close_a_loss_opened_again_while_its_copy_is_coming() {
     assert_eq!(m.disk.manifest.len(), records);
 }
 
+/// Q-13717: naming a loss whose copy is coming sees no finding of it, also not that of a file already back.
+#[test]
+fn naming_a_loss_whose_copy_is_coming_sees_no_finding_of_a_file_already_back() {
+    let (m, [f, g], _) = two_lost();
+    for (first, again) in [(f, false), (g, false), (f, true)] {
+        let mut m = m.clone();
+        assert!(m.restore_file(first));
+        if again {
+            m.corrupt_hot(first);
+            assert_eq!(m.scrub(), [first]);
+            assert!(m.restore_file(g));
+        }
+        assert_eq!(state(&m), Some(LossState::Copying));
+        let (records, asks) = (m.disk.manifest.len(), m.attention());
+        m.acknowledge_losses(&[only_loss(&m).identity]).unwrap();
+        assert_eq!(m.disk.manifest.len(), records);
+        assert_eq!(m.attention(), asks);
+    }
+}
+
 /// An operator's record that names no finding seen, as none the store writes, closes no file's part (Q-10425).
 #[test]
 fn an_operator_s_record_by_range_alone_leaves_a_file_s_loss_open() {
