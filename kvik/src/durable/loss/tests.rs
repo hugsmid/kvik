@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
@@ -280,16 +281,22 @@ fn wait(e: Emitted) -> crate::types::Ack {
 }
 
 fn damage(fs: &MemFs, dir: &Path, text: &[u8]) {
+    assert!(damage_if_there(fs, dir, text));
+}
+
+/// Damages `text` in the open segment that holds it, if one does.
+fn damage_if_there(fs: &MemFs, dir: &Path, text: &[u8]) -> bool {
     let log = dir.join("log");
-    let (path, bytes) = fs
+    let found = fs
         .paths()
         .into_iter()
         .filter(|p| p.starts_with(&log) && p.extension().is_some_and(|e| e == "open"))
         .filter_map(|p| fs.read(&p).map(|b| (p, b)))
-        .find(|(_, b)| b.windows(text.len()).any(|x| x == text))
-        .unwrap();
-    let i = bytes.windows(text.len()).position(|x| x == text).unwrap();
-    fs.poke(&path, i, b"X");
+        .find_map(|(p, b)| Some((p, b.windows(text.len()).position(|x| x == text)?)));
+    if let Some((path, i)) = &found {
+        fs.poke(path, *i, b"X");
+    }
+    found.is_some()
 }
 
 #[test]
@@ -318,10 +325,21 @@ fn the_watchs_reports_taken_in_parts_equal_a_full_reads_and_it_keeps_no_segment_
     damage(&fs, &dir, b"W-TWO");
     damage(&fs, &dir, b"W-FOUR");
     let w = Writer::open(&config).unwrap();
+    // Damaged at its sync, before a mark names it: `losses()` does not find damage to a batch the store's watch has
+    // read (`spec.md` §3 Recovery rule 2), and `kvik-maint` moves the watch at any time, here after every batch.
+    let damaged = Arc::new(AtomicBool::new(false));
+    let (at_fs, at_dir, hit) = (fs.clone(), dir.clone(), damaged.clone());
+    fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
+        if !hit.load(Ordering::SeqCst) && damage_if_there(&at_fs, &at_dir, b"W-SIX") {
+            hit.store(true, Ordering::SeqCst);
+        }
+    })));
     for (i, t) in ["W-FIVE", "W-SIX", "W-SEVEN"].iter().enumerate() {
         emit(&w, id, 10 + i as i64, t);
+        w.losses();
     }
-    damage(&fs, &dir, b"W-SIX");
+    fs.set_sync_hook(None);
+    assert!(damaged.load(Ordering::SeqCst));
 
     let mut watch = Watch::with_part(log_reader(&dir, &env).unwrap(), Finder::default(), 1);
     watch.catch_up(&Latch::default()).unwrap();
@@ -393,7 +411,6 @@ fn a_region_inside_a_report_held_too_wide_still_reaches_the_latch_with_its_close
 /// latched during the wait is taken in: the replay of the lost fact, a duplicate when first planned, is recorded.
 #[test]
 fn a_loss_latched_while_a_call_waits_for_room_is_taken_in_when_it_plans_again() {
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
 
     use crate::durable::pause::{Gate, Point};
