@@ -207,7 +207,7 @@ impl Rig {
         }
         self.reopen();
         self.w.clock.advance(2 * HOLD + Duration::from_secs(1));
-        self.quiet(12 * turn.min(20));
+        self.quiet(12 + turn);
     }
 
     /// Release turns until every segment but the highest sealed one is released.

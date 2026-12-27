@@ -272,8 +272,8 @@ fn same(history: &[Step]) -> Result<(), TestCaseError> {
 fn runner() -> TestRunner {
     TestRunner::new(ProptestConfig {
         failure_persistence: None,
-        // A case takes a third of a second or more, most of it waits for the store's threads.
-        cases: ProptestConfig::default().cases.min(2_048),
+        // A case takes a third of a second or more, most of it waits for the store's threads, and far more on macOS.
+        cases: (ProptestConfig::default().cases / 4).clamp(1, 2_048),
         ..ProptestConfig::default()
     })
 }

@@ -13,8 +13,8 @@
 #
 # A package written `dir#part` is split by test target across shards; `kvik#a` to `kvik#f`
 # together run every target of kvik once (see `run_kvik`). Part c takes the library tests the
-# other parts skip, part d the library's durable::tree tests, part f the consumer crash differential,
-# and part e every integration target a, b and f do not name and the doc tests.
+# other parts skip, part d the library's durable::tree tests, part f the consumer crash differential
+# and the stray copies property, and part e every integration target a, b and f do not name and the doc tests.
 #
 # Linux test time at 1,024 cases: kvik lib durable::read 740 s, durable::compact 570 s,
 # durable::tree 450 s, the rest of the lib small; kvik integration targets 650 s in all, of
@@ -43,7 +43,7 @@ rows() { grep -v '^[[:space:]]*$' <<<"$SHARDS"; }
 # The default members' crate directories, from the workspace manifest.
 PART_A_TESTS="gates_durable"
 PART_B_TESTS="saved_points"
-PART_F_TESTS="consumer_crash_differential"
+PART_F_TESTS="consumer_crash_differential stray_copies_property"
 
 members() { sed -n 's/^default-members = \[\(.*\)\]$/\1/p' Cargo.toml | tr -d '" ' | tr ',' '\n' | grep .; }
 
