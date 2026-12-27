@@ -136,6 +136,7 @@ fn run(
         "the log alone, asked back"
     );
 
+    delivered(&w);
     let gone = compact_and_release(&r, &w, released, true);
     emit(&w, main, 1_000, "ABOVE");
     unlink(&r, &gone);

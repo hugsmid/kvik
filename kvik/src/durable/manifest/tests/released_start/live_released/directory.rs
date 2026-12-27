@@ -4,6 +4,7 @@ use kvik_chunk::file::{CompactedFile, Identity};
 
 use super::super::replay::await_series_directory;
 use super::*;
+use crate::durable::pause::{Gate, Point};
 
 /// A [`quiet_store`] opened without a series directory after the release, with `older` a kept fact older than each
 /// released one, that wrote a directory, and opened again on that directory.
@@ -23,6 +24,22 @@ fn on_its_directory(name: &str, n: usize, older: bool) -> (Rig, Arc<Writer>, Vec
     await_series_directory(&r, &w, durable);
     let w = restart(&r, w, true);
     (r, w, ids)
+}
+
+/// The `kvik-deliver` thread stops at its first seal until after the release.
+#[test]
+fn a_start_over_a_release_made_before_the_delivery_thread_read_the_log_is_seeded() {
+    let (r, w, main) = sealed_store("live-directory-late", 0);
+    // Opened again, so that the registry file covers the first directory and writing that reads nothing for it.
+    let (w, _) = define_many(&r, w, &[SeriesSpec::new("q/s/0", Kind::Text, "")]);
+    let late = Gate::new(&r.dir, Point::DeliverRead);
+    for k in 0..3 {
+        seal_one(&r, &w, main, k);
+    }
+    late.reached();
+    release(&r, &w, main);
+    late.release();
+    restart(&r, w, true).shutdown().unwrap();
 }
 
 #[test]

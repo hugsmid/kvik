@@ -101,8 +101,16 @@ fn durable(r: &Reader) -> Arc<DurableReader> {
     r.durable().unwrap().unwrap()
 }
 
+/// Has the delivery reader read the whole log. `kvik-deliver` reads after a seal in its own time, and its lease would
+/// hold the job's release back until then; past a release by hand it reads no more, and the series directory stands
+/// still for the rest of the run.
+fn delivered(w: &Writer) {
+    w.hub().unwrap().run(|d, c| d.pump(c));
+}
+
 /// Releases every sealed segment but the last, with a fact committed above them.
 fn release(r: &Rig, w: &Arc<Writer>, main: SeriesId) {
+    delivered(w);
     let gone = compact_and_release(r, w, sealed_names(r).len() - 1, true);
     emit(w, main, 1_000, "ABOVE");
     // The loss watch reads on: its lease would hold the job's release back.
