@@ -154,11 +154,22 @@ impl Rig {
         }
     }
 
+    /// Emits a fact and waits until its segment is sealed: the timer of a batch before it can seal another first.
     fn seal(&self, w: &Arc<Writer>, id: SeriesId, t: i64) {
-        let n = |w: &Writer| w.log().as_ref().unwrap().stats().sealed_segments;
-        let before = n(w);
         emit(w, id, t);
-        self.until("a segment sealed", || n(w) > before);
+        let p = w.log().as_ref().unwrap().stats().durable;
+        self.until("the fact's segment sealed", || self.sealed_through(p));
+    }
+
+    fn sealed_through(&self, p: kvik_log::writer::Position) -> bool {
+        let log = self.dir.join(LOG_DIR);
+        let holds = |name: &str| {
+            SegmentName::parse(name).is_some_and(|n| n.sealed && n.generation == p.generation)
+                && kvik_log::directory::catalogue::read_trailer(&self.fs, &log.join(name))
+                    .is_some_and(|(_, t)| t.last_sequence >= p.sequence)
+        };
+        let names = self.fs.read_dir(&log).unwrap();
+        names.iter().any(|e| holds(&e.name))
     }
 
     fn catalogue(&self, store_id: &[u8; 16]) -> Catalogue {

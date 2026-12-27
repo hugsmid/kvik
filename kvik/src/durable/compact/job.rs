@@ -409,6 +409,21 @@ impl Compactor {
         matches!(self.state, State::Wait { until: None, .. })
     }
 
+    /// What it waits for or does, for a test's failed wait.
+    #[cfg(test)]
+    pub(crate) fn state_for_test(&self) -> String {
+        let state = match &self.state {
+            State::Plan => "a plan to make".into(),
+            State::Run(..) => "a task to step".into(),
+            State::Publish(..) => format!("a publish due at {:?}", self.publish_at),
+            State::Wait { until, .. } => format!("a wait until {until:?}"),
+            State::ReadBack(..) => "a file to read back".into(),
+            State::Stopped => "stopped".into(),
+        };
+        let now = self.clock.monotonic();
+        format!("{state} at {now:?}, {:?}", lock(&self.report))
+    }
+
     fn publish_due(&self) -> Option<bool> {
         self.publish_at.map(|u| self.clock.monotonic() >= u)
     }

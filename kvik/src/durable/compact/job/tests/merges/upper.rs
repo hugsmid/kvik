@@ -1,6 +1,7 @@
 use kvik_chunk::file::Level;
 
 use super::*;
+use crate::durable::manifest::listing::LISTS;
 
 /// The rig's facts sit in the epoch's first week, long ended.
 const WEEK: i64 = 7 * 86_400_000_000_000;
@@ -32,18 +33,51 @@ fn week_base(name: &str) -> Rig {
 
 /// The store of `week_due`, closed, its last segment's fact in the series `last`.
 fn week_base_with(name: &str, last: &str) -> Rig {
+    week_base_sealed(name, last, false)
+}
+
+/// With `apart`, the definition of `last` is in a segment of its own, as the seal timer leaves it where the thread
+/// stands between the definition and the fact.
+fn week_base_sealed(name: &str, last: &str, apart: bool) -> Rig {
     let (r, w, job) = side_job(name);
     w.shutdown().unwrap();
     drop(job);
     let w = r.open(Job::ListOnly);
+    let durable = || w.log().as_ref().unwrap().stats().durable;
     let series = w
         .define(&crate::SeriesSpec::new(last, crate::Kind::Text, ""))
         .unwrap();
-    let before = r.listed(&w.store_id);
+    if apart {
+        let p = durable();
+        r.until("the definition sealed", || r.sealed_through(p));
+    }
     r.seal(&w, series, 6);
-    r.until("listed", || r.listed(&w.store_id) > before);
+    let p = durable();
+    r.until("the fact listed", || {
+        r.listed_end(&w.store_id).get(&p.generation) >= Some(&p.sequence)
+    });
     w.shutdown().unwrap();
     r
+}
+
+/// The stepped job does not hear of a listing, so one that plans before the last fact is listed never splits the week.
+/// Here nothing is listed beside the job: the store of `week_due` is to have listed it.
+#[test]
+fn a_week_is_split_whole_where_its_last_series_is_defined_in_a_segment_of_its_own() {
+    let r = week_base_sealed("week-split-apart", "a/c/other", true);
+    LISTS.set(false);
+    let w = r.open(Job::ListOnly);
+    LISTS.set(true);
+    let (r, w, mut job) = job_on(r, w);
+    job.settings.upper = true;
+    job.settings.size_cap = 1;
+    let id = w.store_id;
+    drive_until(&r, &mut job, "the week split", |r| {
+        week_ranges(r, &id) == split_ranges()
+    });
+    assert_eq!(lower_in_week(&r, &id), 0);
+    w.shutdown().unwrap();
+    sound(&r, &id);
 }
 
 #[test]
@@ -537,9 +571,31 @@ fn listed_ticking(r: &Rig, id: &[u8; 16], before: usize) {
 /// `drive` a minute at a time until `done`: a step that finds the manifest driven by another thread waits a minute of
 /// the rig's clock, and a fixed count of minutes can pass within one such hold on a loaded machine (Q-8017).
 pub(super) fn drive_until(r: &Rig, job: &mut Compactor, what: &str, done: impl Fn(&Rig) -> bool) {
-    r.until(what, || {
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
         drive(r, job, 1);
-        std::thread::sleep(Duration::from_millis(2));
-        done(r)
-    });
+        if done(r) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{what}: the job has {} over {:?}",
+            job.state_for_test(),
+            shown(&r.catalogue(&job.store_id))
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The compacted files, each with its id, level, period, inputs, and the epoch that retired it.
+fn shown(c: &Catalogue) -> Vec<String> {
+    let of = |e: &kvik_files::catalogue::FileEntry| {
+        let l = c.layout(e.description.file_ref())?;
+        let inputs: Vec<u64> = e.description.inputs.iter().map(|i| i.file_id).collect();
+        Some(format!(
+            "{} at level {} from {} for {}, of {inputs:?}, retired {:?}",
+            e.description.file_id, l.level, l.period_start, l.period_len, e.retired
+        ))
+    };
+    c.files().filter_map(of).collect()
 }
