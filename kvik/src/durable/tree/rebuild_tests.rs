@@ -51,20 +51,17 @@ pub(super) fn step_until(st: &Store, what: &str, done: impl Fn(&Root) -> bool) -
     advance_until(st, what, false, done)
 }
 
+/// The newest root in the directory; listed again where the job has replaced and removed it meanwhile.
 pub(super) fn newest_root(fs: &MemFs, dir: &Path) -> Root {
     let tree = dir.join(DIR);
-    let name = fs
-        .read_dir(&tree)
-        .unwrap()
-        .into_iter()
-        .map(|e| e.name)
-        .filter(|n| is_root(n))
-        .max()
-        .unwrap();
-    Root::decode(
-        &kvik_tree::write::read_file(fs, &tree.join(name), kvik_log::fs::NO_LIMIT).unwrap(),
-    )
-    .unwrap()
+    loop {
+        let names = fs.read_dir(&tree).unwrap().into_iter().map(|e| e.name);
+        let name = names.filter(|n| is_root(n)).max().unwrap();
+        match kvik_tree::write::read_file(fs, &tree.join(name), kvik_log::fs::NO_LIMIT) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => return Root::decode(&r.unwrap()).unwrap(),
+        }
+    }
 }
 
 fn model_params(st: &Store) -> km::summary::Params {
