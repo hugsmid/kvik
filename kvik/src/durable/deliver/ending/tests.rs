@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use kvik_log::fs::{Fs, MemFs};
 
 use crate::backend::Error;
-use crate::config::{LogConfig, MarkSync, StoreConfig};
+use crate::config::{LogConfig, MarkSync, StoreConfig, TreeConfig};
 use crate::consume::{Condition, DeliveryId, Funnel, Select, Start};
 use crate::durable::pause::{Call, Hold, Point};
 use crate::durable::tests::wait;
@@ -38,6 +38,7 @@ fn rig(name: &str) -> Rig {
     let config = StoreConfig::new(PathBuf::from(format!("durable-unit/ending/{name}")), "UTC")
         .create_if_missing(true)
         .log(log)
+        .tree(TreeConfig::default().enabled(false))
         .env(env);
     Rig { fs, clock, config }
 }
