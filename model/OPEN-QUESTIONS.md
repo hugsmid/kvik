@@ -19647,8 +19647,11 @@ start transition goes before them (spec §4 Order), and a resync carries every g
 **Provisional default (recommended).** Deliveries above the watch, and every resync, wait until the gate is judged; the
 ones below it come. `watch` returns only then, so a consumer that awaits it sees no difference. During a take nothing is
 delivered before it returns. Other consumers and every emit go on.
+A resync held back so has the live values as of the poll that made it up (Q-13325), its gate states as of its hand-out
+(Q-2003); a newer fact follows it where a funnel routes the series' facts.
 **Pinned by.** `kvik/src/durable/gates/start_tests.rs`
-`nothing_above_the_watch_is_handed_out_until_its_gate_is_judged` and `a_resync_waits_for_a_starting_gate`.
+`nothing_above_the_watch_is_handed_out_until_its_gate_is_judged` and `a_resync_waits_for_a_starting_gate`, and in its
+`differential.rs` `a_resume_ended_by_a_poll_during_a_start_has_the_state_as_of_that_poll`.
 **Settle by.** The 1.0 release; a change of what a consumer sees.
 
 ## Q-13803 — A start that cannot be judged off the writer's lock (lead)
