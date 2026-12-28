@@ -383,6 +383,8 @@ fn a_clean_shutdown_with_the_reader_unopened_leaves_k_and_the_next_start_refills
     st.stop();
     let (first, _) = tree_state(&st.fs, &st.dir);
     st.reopen();
+    // A start whose scan met the readings would take a checkpoint, and open the reader, at once.
+    wait_started_of(&st.w);
     st.emit(Intent::Normal, &[(7_000, Some(5.0)), (5, Some(6.0))]);
     st.w.shutdown().unwrap();
     assert!(

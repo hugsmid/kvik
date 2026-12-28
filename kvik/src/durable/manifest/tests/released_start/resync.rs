@@ -423,11 +423,14 @@ fn restored_with(late: bool, parts: i64) -> Restored {
 
 /// Seals the open segment by its age.
 fn seal_open(r: &Rig, s: &Store, w: &Arc<Writer>) {
-    let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
+    let durable = w.log().as_ref().unwrap().stats().durable;
+    let all = Some((durable.generation, durable.sequence));
     until("a segment sealed", || {
         r.clock.advance(Duration::from_millis(100));
         s.tick().unwrap();
-        w.log().as_ref().unwrap().stats().sealed_segments > sealed
+        // The log may have sealed a part of them by itself, so a count of segments does not tell.
+        let last = sealed_names(r).pop();
+        last.is_some_and(|n| describe(r, w.store_id, &n).range.map(|x| x.1) == all)
     });
 }
 
