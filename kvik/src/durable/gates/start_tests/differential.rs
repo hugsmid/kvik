@@ -246,14 +246,20 @@ impl Run {
             }
             Op::Clock(n) => self.rig.clock.advance(secs(*n)),
             Op::Poll(n) => {
-                let n = match self.apart {
+                let ready = match self.apart {
                     true => *n,
                     false => self.polled.pop_front().expect("the same polls"),
                 };
-                let got: Vec<Delivery> = (0..n).map_while(|_| next(&self.w)).collect();
+                let got: Vec<Delivery> = (0..ready).map_while(|_| next(&self.w)).collect();
                 self.log.extend(shown(&got));
                 if self.apart {
                     self.polled.push_back(got.len());
+                } else if ready < *n {
+                    // The poll that found nothing ready may still have ended a resume.
+                    let hub = self.w.hub().unwrap();
+                    hub.run(|d, _| d.withhold(true));
+                    assert!(next(&self.w).is_none(), "nothing was ready");
+                    hub.run(|d, _| d.withhold(false));
                 }
             }
             Op::Unwatch(k) => {
@@ -337,6 +343,25 @@ fn same(name: &str, script: &[Op], replay: bool) {
         assert_eq!(a, b, "{i} of {} and {}", apart.len(), here.len());
     }
     assert_eq!(apart.len(), here.len());
+}
+
+#[test]
+fn a_resume_ended_by_a_poll_during_a_start_has_the_state_as_of_that_poll() {
+    let gate = || {
+        let input = Input::window(SERIES[0], secs(60), Aggregate::Avg).cadence(secs(1));
+        Gate::levels(input, [Level::above(20.0).clear(12.0)])
+    };
+    let now = |step| Op::Emit(0, 0.0, 0, step);
+    let mut script: Vec<Op> = (0..5).map(|_| now(0)).collect();
+    script.extend([
+        Op::Watch(gate(), vec![now(30)]),
+        Op::Poll(1),
+        Op::Poll(3),
+        Op::Restart(0, Vec::new()),
+        // Nothing is handed out, but the poll makes up the resync, before the fact (Q-13325, Q-13802).
+        Op::Watch(gate(), vec![Op::Poll(1), now(1)]),
+    ]);
+    same("resume-ended", &script, true);
 }
 
 /// The parts the property runs in, a deep shard each: a case takes about 0.25 s, more on a runner.
