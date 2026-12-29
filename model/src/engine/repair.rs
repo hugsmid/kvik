@@ -692,6 +692,16 @@ impl Model {
     /// start, step 4), so a loss restored in full and lost again is open
     /// again under the same identity (§8 Self-repair stage 1).
     pub(super) fn record_runs(&mut self, lost: &[Position], cause: LossCause) {
+        self.record_runs_of(None, lost, cause);
+    }
+
+    /// As [`Model::record_runs`]; a run that meets a range of the loss `own` stays under it (Q-13109).
+    pub(super) fn record_runs_of(
+        &mut self,
+        own: Option<Position>,
+        lost: &[Position],
+        cause: LossCause,
+    ) {
         let mut runs: Vec<(Position, Position)> = Vec::new();
         for p in lost {
             match runs.last_mut() {
@@ -707,7 +717,7 @@ impl Model {
                 .iter()
                 .filter(|r| r.from <= to && from <= r.to)
                 .map(|r| r.identity)
-                .min()
+                .min_by_key(|id| (Some(*id) != own, *id))
                 .unwrap_or(from);
             let epoch = self.disk.epoch();
             self.disk.manifest.push(ManifestRecord {

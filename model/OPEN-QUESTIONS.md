@@ -17634,6 +17634,10 @@ finding names its identity. A file that meets two losses still makes them one un
 `a_file_lost_between_two_losses_makes_them_one_under_the_lowest_identity`,
 `a_store_with_a_loss_under_two_identities_reads_as_it_did`,
 `a_restored_file_lost_again_beside_a_lower_loss_keeps_its_identity_and_its_copy_is_swapped_in`.
+**Amended.** The model gave such a file the lowest identity its range meets, so in its histories two losses named the
+file: its release hold ran from the later one, and it could not be listed again. It now keeps the file's own.
+`a_file_lost_again_beside_a_lower_loss_keeps_its_identity_and_its_hold_on_both_sides`,
+`a_file_lost_again_beside_a_lower_loss_is_listed_again_on_both_sides`.
 
 ## Q-13110 — When a restarted store shows a damage mark again (lead)
 Lead, test method. A start from the seed files does not mark the live files its quarantine records name; the chunk

@@ -959,6 +959,68 @@ fn a_lost_file_that_is_back_covers_its_segment_again_on_both_sides() {
     assert_eq!((c.released, c.released_under_loss), (2, 0));
 }
 
+/// Q-13109: a file back and lost again beside a lower loss of the log stays under its own loss, whose first record the
+/// hold runs from.
+#[test]
+fn a_file_lost_again_beside_a_lower_loss_keeps_its_identity_and_its_hold_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(1, 1),
+        Ingest(0, 2),
+        Merge,
+        Seal,
+        Ingest(0, 1),
+        GapLoss(0),
+        Seal,
+        Compact,
+        RecordLost(190, false),
+        Ingest(0, 1),
+        Scrub,
+        Advance(8 * DAY),
+        Release,
+        RecordLost(0, true),
+        FileBack(0),
+        Ingest(0, 1),
+        LogLoss(3),
+        Advance(8 * DAY),
+        RecordLost(64, false),
+        AckLogLoss(88),
+        RecordLost(0, true),
+    ]);
+    assert_eq!(c.files_back, 1);
+}
+
+#[test]
+fn a_file_lost_again_beside_a_lower_loss_is_listed_again_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(1, 1),
+        Ingest(0, 2),
+        Merge,
+        Seal,
+        Ingest(0, 1),
+        GapLoss(0),
+        Compact,
+        RecordLost(190, false),
+        Seal,
+        Ingest(0, 1),
+        Scrub,
+        Advance(8 * DAY),
+        Release,
+        RecordLost(0, true),
+        FileBack(0),
+        Ingest(0, 1),
+        LogLoss(3),
+        RecordLost(64, false),
+        RecordLost(0, true),
+        Scrub,
+        FileBack(0),
+    ]);
+    assert_eq!(c.files_back, 2);
+}
+
 #[test]
 fn the_segments_around_a_withdrawn_one_are_released_on_both_sides() {
     use Op::*;
