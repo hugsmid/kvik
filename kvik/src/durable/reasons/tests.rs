@@ -477,7 +477,8 @@ fn a_known_loss_is_read_again_only_at_a_change_or_an_interval() {
     fs.fail_reads(None);
     assert!(failed(), "read again before the interval");
     r.clock.advance(STATUS_INTERVAL);
-    assert!(!failed(), "not read again after the interval");
+    // The hook may hold the watch, and the answer is then the last one.
+    until("not read again after the interval", || !failed());
     w.shutdown().unwrap();
 }
 
