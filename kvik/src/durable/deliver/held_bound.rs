@@ -214,6 +214,64 @@ fn a_record_counts_224_bytes_of_the_bound() {
     assert_eq!(intake::cap_of(64 << 10), 292);
 }
 
+/// Batches of one label change each, which leave no record but where they end.
+fn labels(s: &Store, n: usize) {
+    use kvik_log::entries::{Label, LabelOp};
+    for k in 0..n {
+        let label = Entry::Label(Label {
+            id: 1,
+            from: None,
+            items: vec![("k".into(), LabelOp::Set(format!("v{k}")))],
+        });
+        s.writer().unwrap().commit_given(label).unwrap();
+    }
+}
+
+#[test]
+fn where_batches_end_counts_in_the_bound_on_the_records_held() {
+    const N: usize = 50;
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open_with(&env, "held-bound-ends", |c| {
+        c.env.delivery_records = Some(N)
+    });
+    let c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::All))).unwrap();
+    // One unconfirmed at the start keeps what follows held.
+    emit(&s, 0, 1);
+    labels(&s, 4 * N);
+    let hub = s.writer().unwrap().hub.clone().unwrap();
+    let held = hub.run_quiet(|d, c| {
+        d.pump(c);
+        d.items.len()
+    });
+    assert!((N / 4..=N).contains(&held), "{held} held of {N}");
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_catch_up_with_only_batch_ends_left_is_over() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open_with(&env, "held-bound-ends-left", |c| {
+        c.limits.consumer_queue = 4
+    });
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
+    emit(&s, 0, 5);
+    labels(&s, 3);
+    let catching_up = || s.consumer_stats("c").unwrap().catching_up;
+    s.tick().unwrap();
+    assert!(catching_up(), "the queue is over its bound");
+    // The second is handed out after the queue is filled again.
+    for _ in 0..2 {
+        let d = c.try_next().unwrap().unwrap();
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    assert!(!catching_up(), "the last fact is queued");
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+}
+
 fn log_reads(s: &Store) -> u64 {
     let hub = s.writer().unwrap().hub.clone().unwrap();
     hub.run_quiet(|d, c| {

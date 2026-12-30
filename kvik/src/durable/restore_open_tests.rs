@@ -75,6 +75,14 @@ impl Rig {
     /// listed sealed segment. A count of sealed segments is no target (Q-9010): the timer may have sealed the last
     /// batch already, leaving nothing to seal, and an earlier segment's seal may land after the count is taken.
     pub fn seal(&self, s: &Store, dir: &str) {
+        let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
+        self.clock.advance(Duration::from_secs(1));
+        s.tick().unwrap();
+        self.listed(s, dir, target);
+    }
+
+    /// Waits until every position up to `target` lies in a listed sealed segment.
+    pub fn listed(&self, s: &Store, dir: &str, target: kvik_log::writer::Position) {
         let fs: Arc<dyn Fs> = Arc::new(self.fs.clone());
         let dir = Path::new(dir);
         let id = read_descriptor(&*fs, dir).unwrap().store_id;
@@ -94,17 +102,11 @@ impl Rig {
             let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
             kvik_log::manifest::listed_segments(&b, &m)
         };
-        let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
-        self.clock.advance(Duration::from_secs(1));
-        s.tick().unwrap();
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
             settle(s);
-            let mut n = sealed();
-            let all = covers(&*fs, dir, id, &n, target);
-            // A restore lists the older generations' segments, but for those it set aside, which stay unlisted.
-            n.retain(|(g, _)| *g == target.generation);
-            if all && n.is_subset(&listed()) {
+            // Listed in order, so the newest that is listed tells for those below it.
+            if covers(&*fs, dir, id, &(&sealed() & &listed()), target) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));

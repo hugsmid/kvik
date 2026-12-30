@@ -506,6 +506,16 @@ impl Deliverer {
         })
     }
 
+    /// The positions a replay for `name` would judge now, but for its resets, each with its instant.
+    #[cfg(test)]
+    pub(super) fn replay_times(&mut self, name: &str, ctx: &Ctx<'_>) -> Option<Vec<(LogPos, i64)>> {
+        let saved = self.consumers.get(name)?.gate_saved;
+        let r = self.replaying(name, saved, ctx).ok()?;
+        let items = r.items.iter();
+        let judged = items.filter(|(_, i)| !matches!(i.body, Body::Reset));
+        Some(judged.map(|(t, i)| (log_pos(i.position), *t)).collect())
+    }
+
     /// The run a replay leaves: its transitions after the gate cursor deferred as `replayed`, the checkpoint held
     /// before them.
     fn replayed_run(

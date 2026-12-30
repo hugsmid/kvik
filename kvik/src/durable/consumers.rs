@@ -140,7 +140,8 @@ impl Writer {
             name,
             held: false,
         };
-        self.commit_prepared(|| {
+        let mut read = None;
+        while let Some(job) = self.commit_prepared(|| {
             hub.run_quiet(|dl, c| {
                 dl.pump(c);
                 // Decided again after another entry or a wait for room.
@@ -153,7 +154,7 @@ impl Writer {
                 let view = dl.view();
                 let known = view.consumers.contains_key(name);
                 if view.emits(name) == emits || (!known && emits == Selection::None) {
-                    return Ok(Decided::Done(()));
+                    return Ok(Decided::Done(None));
                 }
                 let change = Routing {
                     consumer: name.to_string(),
@@ -168,26 +169,33 @@ impl Writer {
                 if let Some(cycle) = view.cycle_with(Some(&change), None) {
                     return Err(Error::RouteCycle(cycle.join(" -> ")));
                 }
+                if let Some(job) = dl.start_job(name, start, read.as_ref()) {
+                    return Ok(Decided::Done(Some(job)));
+                }
                 // Nothing the take below refuses may be found once the change is committed.
-                dl.begin_taking(name, start, c)?;
+                dl.begin_taking(name, start, read.as_ref())?;
                 taking.held = true;
-                Ok(Decided::Entry(Entry::Routing(Box::new(change)), ()))
+                Ok(Decided::Entry(Entry::Routing(Box::new(change)), None))
             })
-        })?;
+        })? {
+            read = Some(hub.read_start(&job)?);
+        }
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::TakeCommitted);
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::BeforeDeliverer);
         let mut starter = hub.starter(name);
-        let written = hub.take(name, start, |dl, c| {
-            if std::mem::take(&mut taking.held) {
-                dl.end_taking(name);
-            }
+        let set_up = |dl: &mut Deliverer, c: &Ctx<'_>| {
             #[cfg(test)]
             super::pause::at(&self.dir, super::pause::Point::SetUpPump);
             self.hub()?;
             dl.pump(c);
             Ok(())
+        };
+        let written = hub.take(name, start, read, set_up, |dl| {
+            if std::mem::take(&mut taking.held) {
+                dl.end_taking(name);
+            }
         })?;
         #[cfg(test)]
         super::pause::at(&self.dir, super::pause::Point::TakeSetUp);

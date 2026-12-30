@@ -104,7 +104,11 @@ impl Hub {
     }
 
     /// The log's answer to [`crate::durable::index::Index::commit_time_after`], by the same rule.
-    fn read_commit_time(&self, p: LogPos, through: LogPos) -> Result<Option<i64>, ReaderError> {
+    pub(super) fn read_commit_time(
+        &self,
+        p: LogPos,
+        through: LogPos,
+    ) -> Result<Option<i64>, ReaderError> {
         self.slow_reads.fetch_add(1, Ordering::Relaxed);
         let mut reader = crate::durable::start::log_reader(self.dir(), self.env())?;
         // From below `p`, so that the batch `p` lies in is met whole; from the log's start where that is released.
@@ -185,7 +189,7 @@ impl FirstAbove {
 /// The position the first unconfirmed batch follows; `None` for a consumer that is live with nothing queued or
 /// unconfirmed. What a consumer that catches up will be sent is not known, and a resync stands for every position since
 /// the cursor: both count from the cursor.
-fn unconfirmed_after(rt: &Rt) -> Option<LogPos> {
+pub(super) fn unconfirmed_after(rt: &Rt) -> Option<LogPos> {
     if rt.behind.is_some() {
         return Some(rt.cursor);
     }

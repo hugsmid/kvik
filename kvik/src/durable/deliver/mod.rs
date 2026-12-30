@@ -14,7 +14,7 @@
 //! The work is done on the calling thread of the call that needs it (a poll, a confirmation, [`crate::Store::tick`]) and
 //! by the `kvik-deliver` thread ([`Hub`]), never on the writer thread. An emit only notes when its batch was
 //! acknowledged and that the timers are due ([`owed`]). Cursor files are written ([`cursors`]) and a catch-up's reads
-//! of the log made ([`catch_read`]) with the deliverer free. After a fault each consumer gets what is ready and owed,
+//! of the log ([`catch_read`]) and those of a start at a time ([`start_time`]) made with the deliverer free. After a fault each consumer gets what is ready and owed,
 //! then its end ([`ending`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
@@ -47,6 +47,7 @@ mod resync;
 mod seeded;
 mod signal;
 mod skipped;
+mod start_time;
 mod take;
 
 pub(crate) use catch_read::ReadBack;
@@ -60,6 +61,7 @@ pub(crate) use opening::Below;
 #[cfg(test)]
 pub(crate) use opening::LOAD_PARTS;
 pub(crate) use resync::Polled;
+pub(crate) use start_time::StartRead;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -648,6 +650,8 @@ impl Deliverer {
     }
 }
 
+#[cfg(test)]
+mod commit_times_tests;
 #[cfg(test)]
 mod held_bound;
 #[cfg(test)]

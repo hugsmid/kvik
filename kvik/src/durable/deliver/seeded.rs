@@ -3,11 +3,7 @@
 //! log only when a call needs it.
 
 use super::*;
-use crate::backend::Error;
 use crate::durable::history::span_of;
-use crate::durable::index::Known;
-use crate::durable::read::chunk_source::last_committed;
-use crate::durable::read::chunks::Chunks;
 use crate::durable::seed::Seed;
 use kvik_log::facts::FactRow;
 
@@ -187,38 +183,10 @@ impl Deliverer {
             span = span.saturating_mul(2);
         }
     }
-
-    /// The last position committed at or before `at` (`spec.md` §2.3 As-of time): among the batches the index holds,
-    /// else, below them, read from the log, else (seeded or not) from the compacted files of a released prefix; `NotAvailable`
-    /// when one of those cannot be read.
-    pub(super) fn commit_at(&self, at: i64, ctx: &Ctx<'_>) -> Result<LogPos, Error> {
-        let through = match self.index.commit_at(at) {
-            Known::Held(Some(p)) => return Ok(p),
-            Known::Held(None) => self.head,
-            Known::Below(f) => {
-                self.slow.set(self.slow.get() + 1);
-                if let Some(p) = read_commit_at(ctx, f.at, at) {
-                    return Ok(p);
-                }
-                f.at
-            }
-        };
-        // The kept log holds no such batch: a released prefix's batches are only in the compacted files (Q-8082).
-        let unreadable = || {
-            Error::NotAvailable(
-                "a compacted file that may hold the time's batch cannot be read".into(),
-            )
-        };
-        let chunks = Chunks::try_read(&*ctx.env.fs, ctx.dir, &self.store_id, u64::MAX)
-            .map_err(|_| unreadable())?;
-        last_committed(&*ctx.env.fs, ctx.dir, self.store_id, &chunks, at, through)
-            .map(Option::unwrap_or_default)
-            .map_err(|_| unreadable())
-    }
 }
 
-/// Positions in the first window read back from a seed; each further window doubles it.
-const BACK_WINDOW: u64 = 1 << 16;
+/// Positions in the first window read back; each further window doubles it.
+pub(super) const BACK_WINDOW: u64 = 1 << 16;
 
 /// Reads the log after `through` less `span` up to `through`, part by part, with a reader of its own; from the log's
 /// start when `span` reaches it or the reader cannot start there. Returns whether it read from the log's start.
@@ -231,7 +199,7 @@ pub(super) fn read_window(
     let mut reader = crate::durable::start::log_reader(dir, env).ok()?;
     let whole = match through.sequence.checked_sub(span).filter(|s| *s > 0) {
         Some(sequence) => !reader
-            .start_after(LogPos {
+            .start_from(LogPos {
                 generation: through.generation,
                 sequence,
             })
@@ -249,32 +217,4 @@ pub(super) fn read_window(
     };
     let _ = reader.close();
     read
-}
-
-/// The last position up to `through` whose batch was committed at or before `at`, in log order after its voids; read
-/// back from `through` a window at a time.
-fn read_commit_at(ctx: &Ctx<'_>, through: LogPos, at: i64) -> Option<LogPos> {
-    let mut span = BACK_WINDOW;
-    loop {
-        // Only batches committed by `at` can answer; a void drops those it passes over.
-        let mut commits: Vec<LogPos> = Vec::new();
-        let whole = read_window((ctx.dir, ctx.env), through, span, |events| {
-            for e in events {
-                match e {
-                    ReadEvent::Batch(b) if b.last <= through && b.commit_time <= at => {
-                        commits.push(b.last)
-                    }
-                    ReadEvent::Void { above, .. } => commits.retain(|p| p <= above),
-                    _ => {}
-                }
-            }
-        })?;
-        if let Some(p) = commits.last() {
-            return Some(*p);
-        }
-        if whole {
-            return None;
-        }
-        span = span.saturating_mul(2);
-    }
 }

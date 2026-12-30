@@ -192,6 +192,7 @@ kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_wha
 kvik-gate-replay kvik lib         durable::manifest::tests::released_start::gate_replay::model::
 kvik-gate-replay-lost kvik lib    durable::manifest::tests::released_start::gate_replay::lost::
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once
+kvik-commit-times kvik lib       durable::deliver::commit_times_tests::
 kvik-compact    kvik  lib         durable::compact::tests::every_input_position_lands_in_exactly_one_output_where_the_model_places_it
 kvik-gates-core kvik  lib         gates::differential::
 kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::

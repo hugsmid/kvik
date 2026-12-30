@@ -17,6 +17,8 @@ use kvik_log::registry::RegistryFile;
 use kvik_log::writer::Position as LogPos;
 
 use self::commits::Commits;
+#[cfg(test)]
+pub(crate) use self::commits::{Floor, KEEP_AT_OPEN};
 pub(crate) use self::commits::{Known, begins_after};
 use super::by_id::ById;
 use super::loss::{Find, Finder};
@@ -272,6 +274,12 @@ impl Index {
             no_facts: true,
             ..Index::default()
         }
+    }
+
+    /// Below which no commit time is held.
+    #[cfg(test)]
+    pub(crate) fn floor(&self) -> Option<Floor> {
+        self.commits.floor()
     }
 
     /// An index whose commit times are never let go: the oracle of the others.

@@ -15,7 +15,7 @@ use super::cursors::{CursorError, Due, Writes};
 use super::owed::Owed;
 use super::published::{Emits, Published};
 use super::signal::Signal;
-use super::{Bound, Ctx, Deliverer, Stamp};
+use super::{Bound, Ctx, Deliverer, Stamp, StartRead};
 use crate::backend::Error;
 use crate::consume::{DeliveryId, Start};
 use crate::durable::clock::Clocks;
@@ -360,18 +360,33 @@ impl Hub {
         })
     }
 
-    /// Takes a handle for a consumer ([`Deliverer::take`]) after `first` in the same turn. Returns once its cursor
-    /// file is written, if that is due: whether it was.
+    /// Takes a handle for a consumer ([`Deliverer::take`]) after `first` in the same turn, `freed` run between the two.
+    /// A start at a time that `read` does not answer for is read with the deliverer free, and the turn made again.
+    /// Returns once its cursor file is written, if that is due: whether it was.
     pub(crate) fn take(
         &self,
         name: &str,
         start: Start,
-        first: impl FnOnce(&mut Deliverer, &Ctx<'_>) -> Result<(), Error>,
+        mut read: Option<StartRead>,
+        mut first: impl FnMut(&mut Deliverer, &Ctx<'_>) -> Result<(), Error>,
+        mut freed: impl FnMut(&mut Deliverer),
     ) -> Result<Result<bool, CursorError>, Error> {
-        self.change(name, |d, c| {
-            first(d, c)?;
-            d.take(name, start, c)
-        })
+        loop {
+            let mut job = None;
+            let written = self.change(name, |d, c| {
+                first(d, c)?;
+                job = d.start_job(name, start, read.as_ref());
+                if job.is_some() {
+                    return Ok(None);
+                }
+                freed(d);
+                d.take(name, start, read.as_ref(), c)
+            })?;
+            match job {
+                Some(job) => read = Some(self.read_start(&job)?),
+                None => return Ok(written),
+            }
+        }
     }
 
     /// Runs `f`, which changes consumer `name`, and makes the cursor file write it leaves due, begun once the wakers

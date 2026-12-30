@@ -442,6 +442,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13910 | `api.md` `ConsumerStats`; §2.3 As-of time; Q-13233 | The commit time of a batch lost after it was taken (provisional, lead) |
 | Q-13911 | §6 Gates, Resume; `format.md` A.7 | The instants a gate's replay runs at (provisional, lead) |
 | Q-13912 | `api.md` Memory; Q-13233 | How many batches' commit times a store holds (provisional, lead) |
+| Q-13913 | §4 New consumer; `api.md` `Start::Time` | Where a start at an old time is read (provisional, lead) |
+| Q-13914 | `api.md` `ConsumerStats`; Q-13233 | The age of a cursor before a lost batch that ended a generation (provisional, lead) |
 
 | Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
 | Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
@@ -9139,6 +9141,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13910 | 1.0 | Provisional: below what is held, as the log stands |
 | Q-13911 | 1.0 | Provisional: the receive time each record holds |
 | Q-13912 | 1.0 | Provisional: the newest 16,384, a constant |
+| Q-13913 | 1.0 | Provisional: before the take, with the deliverer free |
+| Q-13914 | 1.0 | Open: the index names the next generation's first batch |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -20682,7 +20686,9 @@ held still answers for it; the log no longer does. Before the commit times were 
 for as long as it ran, and the log's after a restart.
 **Provisional default (recommended).** Among the batches held the answer is unchanged. Below them it is that of the log as it
 stands, as a start and `Reader` give it: no age for a cursor that a lost or released batch follows, and for a start at a time
-the last batch left that was committed by then.
+the last position the log knows to have been committed by then: a lost batch's own where it ends a sealed segment, whose
+trailer still gives it, else the last batch left. No kept batch lies between the two. Pinned by
+`a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held`.
 **Settle by.** 1.0.
 
 ## Q-13911 — The instants a gate's replay runs at (lead)
@@ -20705,4 +20711,24 @@ position or a time below them is answered from the log, by the same rule: the ag
 each cursor, with no lock held, and never by a poll or a confirmation. The number is a constant and no setting: it changes no
 answer, only what an age far back costs. Pinned by `the_index_holds_a_fixed_number_of_batches_however_many_it_takes` and
 `the_index_holds_the_newest_batches_and_says_below_for_the_rest`.
+**Settle by.** 1.0.
+
+## Q-13913 — Where a start at an old time is read (lead)
+Lead, delivery. A new consumer that starts at a time older than the batches held needs a read of the log. Made inside the
+take it would hold up every other consumer's delivery for as long as it lasts.
+**Provisional default (recommended).** The take asks what it needs, reads with no lock held, and is decided again with the
+answer; other consumers are delivered to meanwhile. An answer is used only if no batch was taken back since; else the read is
+made again. A start among the batches held, or of a consumer already known, reads nothing. A compacted file, asked where no
+kept batch qualifies, is read the same way. The read counts once in `slow_path` where the time lies below what is held.
+Pinned by `a_take_from_an_old_time_lets_live_delivery_run_while_it_reads` and
+`a_void_while_a_start_is_read_for_makes_the_take_read_again`.
+**Settle by.** 1.0.
+
+## Q-13914 — The age of a cursor before a lost batch that ended a generation (lead)
+Lead, reads. The first batch of a generation follows the last batch of the one before (Q-13233). Where that last batch is lost,
+the batch before it seems to be the last, and a cursor there has the age of the next generation's first batch, a later one,
+where the rule asks for none. It takes a restore and damage to one batch of an older generation. The index does so whether or
+not its commit times are bounded; the log's answer is none where the floor lies in the cursor's generation.
+**Provisional default (recommended).** Left as it is. To mend it the index has to take in the damaged regions a read meets,
+which tell how far their segment reached.
 **Settle by.** 1.0.
