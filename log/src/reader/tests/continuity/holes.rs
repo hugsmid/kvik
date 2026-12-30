@@ -145,6 +145,28 @@ fn a_lookup_names_the_hole_it_met() {
     }
 }
 
+/// The gap that the record covers grows by the positions of the segment below it.
+#[test]
+fn a_segment_zeroed_beside_a_recorded_gap_is_missed() {
+    let (fs, all, spans) = stopped();
+    let (first, last) = spans[&all[3].file_id];
+    fs.remove_file(&segment_path(all[3])).unwrap();
+    record_lost(&fs, all[3].file_id, first, last);
+    let mut slots = live(&fs);
+    let mut walks = reader(&fs, 70);
+    walks.caches.spans_off();
+    assert!(complete(&mut walks));
+    let path = segment_path(all[2]);
+    let len = fs.read(&path).unwrap().len();
+    fs.poke(&path, HEADER_LEN, &vec![0; len - HEADER_LEN]);
+    let hole = Some((all[4].file_id, spans[&all[2].file_id].0, last));
+    for r in [&mut slots, &mut walks] {
+        for (whole, met, _) in looks(r, &fs) {
+            assert_eq!((whole, met), (false, hole));
+        }
+    }
+}
+
 #[test]
 fn a_segment_put_back_after_it_was_zeroed_is_read_again() {
     let (fs, all, _) = stopped();

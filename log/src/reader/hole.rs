@@ -83,19 +83,19 @@ impl LogReader {
     ) -> Result<Option<Standing>, ReaderError> {
         let key = (n.generation, n.file_id);
         let scanned = self.verified.scanned((p.generation, p.file_id)).is_some();
-        if self.verified.is_covered(key) || !(p.sealed || scanned) {
+        if !(p.sealed || scanned) {
             return Ok(None);
         }
         let (Some(base), Some(last)) = (self.base_held(n)?, self.sealed_last(p)?) else {
             return Ok(None);
         };
         // First: `base` is read from a file.
-        if base <= last.saturating_add(1) {
+        if base <= last.saturating_add(1) || self.verified.is_covered(key, last + 1) {
             return Ok(None);
         }
         match self.judge_between(Some(p.file_id), n, (last + 1, base - 1), lost)? {
             Between::Stands(s) => return Ok(Some(s)),
-            Between::Explained(Judged::Covered) => self.verified.set_covered(key),
+            Between::Explained(Judged::Covered) => self.verified.set_covered(key, last + 1),
             Between::Served | Between::Explained(_) => {}
         }
         Ok(None)

@@ -27,8 +27,9 @@ use crate::writer::Position;
 pub(super) struct Verified {
     bases: Mutex<BTreeMap<(u32, u64), u64>>,
     lasts: Mutex<BTreeMap<(u32, u64), u64>>,
-    /// Segments whose gap before them lost ranges cover; lost ranges are never withdrawn.
-    covered: Mutex<BTreeSet<(u32, u64)>>,
+    /// The first sequence from which on lost ranges cover the gap before a segment; they are never withdrawn, but the
+    /// segment below may come to read less far.
+    covered: Mutex<BTreeMap<(u32, u64), u64>>,
     /// Segments below which recorded losses and releases explain everything, as the lowest of their generation.
     bottoms: Mutex<BTreeSet<(u32, u64)>>,
     /// Segments that a scan read to the end and that have no trailer that reads.
@@ -119,18 +120,19 @@ impl Verified {
             .insert(key);
     }
 
-    pub(super) fn is_covered(&self, key: (u32, u64)) -> bool {
+    pub(super) fn is_covered(&self, key: (u32, u64), first: u64) -> bool {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains(&key)
+            .get(&key)
+            .is_some_and(|&from| from <= first)
     }
 
-    pub(super) fn set_covered(&self, key: (u32, u64)) {
+    pub(super) fn set_covered(&self, key: (u32, u64), first: u64) {
         self.covered
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .insert(key);
+            .insert(key, first);
     }
 
     /// The segment `n` was found to be an identical copy of.
