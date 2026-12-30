@@ -19,6 +19,8 @@ enum Op {
     ReleaseOwn(u8),
     /// Removes a sealed segment with no record.
     Remove(u16),
+    /// Records the positions of a removed segment lost: all, or all but the last, or what an earlier such record left.
+    Lose(u16, bool),
     /// Damages a byte of a sealed segment, in the part of it given.
     Damage(u16, Part, u16),
     Restore,
@@ -65,6 +67,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (1u8..4).prop_map(Op::Release),
         1 => (1u8..4).prop_map(Op::ReleaseOwn),
         2 => any::<u16>().prop_map(Op::Remove),
+        1 => (any::<u16>(), prop::bool::weighted(0.8)).prop_map(|(n, all)| Op::Lose(n, all)),
         2 => (any::<u16>(), part, any::<u16>()).prop_map(|(n, p, at)| Op::Damage(n, p, at)),
         1 => Just(Op::Restore),
     ]
@@ -103,6 +106,9 @@ struct History {
     facts: Vec<Written>,
     released: BTreeSet<u64>,
     removed: BTreeSet<u64>,
+    /// Of the removed ones, those whose positions are all recorded lost, and those with one left out.
+    lost: BTreeSet<u64>,
+    short: BTreeSet<u64>,
     damaged: BTreeSet<u64>,
     /// The segments in use when a restore took them away.
     dropped: BTreeSet<u64>,
@@ -116,6 +122,8 @@ impl History {
             facts: Vec::new(),
             released: BTreeSet::new(),
             removed: BTreeSet::new(),
+            lost: BTreeSet::new(),
+            short: BTreeSet::new(),
             damaged: BTreeSet::new(),
             dropped: BTreeSet::new(),
         };
@@ -219,6 +227,12 @@ impl History {
                     self.removed.insert(n.file_id);
                 }
             }
+            Op::Lose(k, all) => {
+                let open: Vec<u64> = self.removed.difference(&self.lost).copied().collect();
+                if !open.is_empty() {
+                    self.lose(*pick(k, &open), all);
+                }
+            }
             Op::Damage(k, part, at) => {
                 let whole: Vec<_> = sealed
                     .iter()
@@ -242,6 +256,49 @@ impl History {
             }
         }
         self
+    }
+
+    fn lose(&mut self, id: u64, all: bool) {
+        let of = || self.facts.iter().filter(|f| f.file_id == id).map(|f| f.at);
+        let (first, last) = (of().min().unwrap(), of().max().unwrap());
+        let mut span = (first.sequence, last.sequence);
+        if self.short.contains(&id) {
+            span.0 = span.1;
+        } else if !all && span.0 < span.1 {
+            span.1 -= 1;
+            self.short.insert(id);
+        }
+        record_lost_in(&self.w.fs, first.generation, id, span);
+        if span.1 == last.sequence {
+            self.lost.insert(id);
+        }
+    }
+
+    /// Whether the records say of every position between the segments beside the removed `id` that it is lost, and
+    /// those two say where that is, so that no reader may go on missing it (Q-13254).
+    fn told_lost(&self, id: u64) -> bool {
+        let of: BTreeMap<u64, u32> = self
+            .facts
+            .iter()
+            .map(|f| (f.file_id, f.at.generation))
+            .collect();
+        let Some(&generation) = of.get(&id).filter(|_| self.lost.contains(&id)) else {
+            return false;
+        };
+        let gone = |k: &u64| self.removed.contains(k) || self.released.contains(k);
+        let above = of.range(id..).find(|(k, _)| !gone(k));
+        let below = of.range(..id).rev().find(|(k, _)| !gone(k));
+        let bottom = generation == 0 && self.released.is_empty();
+        let Some((&top, _)) = above.filter(|a| *a.1 == generation) else {
+            return false;
+        };
+        let low = match below {
+            Some((&k, &g)) if g == generation => k + 1,
+            Some(_) => return false,
+            None if bottom => 0,
+            None => return false,
+        };
+        of.range(low..top).all(|(k, _)| self.lost.contains(k))
     }
 
     fn damage(&self, n: SegmentName, part: Part, at: u16) {
@@ -363,7 +420,8 @@ fn look(
             }
             let passed = walked.is_some_and(|c| c.complete[i]);
             let untold = h.untold(id, f.at.generation);
-            let missed = (h.removed.contains(&id) && !took(&id) && (untold || passed))
+            let missed = h.lost.contains(&id)
+                || (h.removed.contains(&id) && !took(&id) && (untold || passed))
                 || (h.damaged.contains(&id) && untold);
             prop_assert!(missed, "{f:?} is missing from the complete range {w:?}");
         }
@@ -426,7 +484,9 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
                 prop_assert_eq!(of(&got), of(&walked));
             }
             if walked.complete[i] && !got.complete[i] {
-                let gone = |id| h.removed.contains(id) || h.dropped.contains(id);
+                let gone = |id: &u64| {
+                    (h.removed.contains(id) && !h.told_lost(*id)) || h.dropped.contains(id)
+                };
                 let stood = l.took.iter().any(gone);
                 let hurt = !h.damaged.is_empty() && h.damaged.len() + h.removed.len() > 1;
                 prop_assert!(

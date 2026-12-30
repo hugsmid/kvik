@@ -371,10 +371,11 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13251 | §3 Recovery; Q-12742 | Tests that pinned a loss at a segment's end as reported to the mark (lead's default, open) |
 | Q-13252 | §8 Corrupt block; Q-12736, Q-13018 | A test of the check on a store without the chunk job (lead's default, open) |
 | Q-13253 | §4 Overflow; `api.md` Live sessions | What live consumers and sessions do at a hole below the head (lead's default, open) |
-| Q-13254 | §7 Readers; Q-951, Q-1066, Q-12696 | A reader that took a fact from a segment that is then gone and recorded lost (lead's default, open) |
+| Q-13254 | §7 Readers; Q-951, Q-1066, Q-12696 | A reader that took a fact from a segment that is then gone and recorded lost (ruled by the lead's default) |
 | Q-13255 | §7 Readers; Q-12937, Q-13248 | A segment recorded released that a reader cannot let go (lead's default, open) |
 | Q-13841 | §8 Corrupt block; `format.md` A.14 `0x22`; Q-221 | The range of a damaged segment described as it stands (lead's default, open) |
 | Q-13842 | §11 Health; Q-221 | `SegmentDamaged` once a damaged segment is listed as it stands (lead's default, open) |
+| Q-13844 | §7 Readers; Q-13254 | A gone segment recorded lost whose end nothing there tells (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15705,8 +15706,15 @@ that waited would hold up a tail that others share, and it has the lag to go by,
 Lead, reads. Once a lookup has taken a fact from a segment, a later one that needs it stays incomplete while it is gone
 (Q-1066, Q-12696), also after its positions are recorded lost: in the running store too, the series it held are
 `NotAvailable` until the reader is opened again. A segment damaged in place reads again once its loss is recorded.
-**Provisional default.** As it stands; a recorded loss that holds every position of the segment should let it go.
-**Settle by.** The next change to how a lookup keeps what it read.
+**Ruled (lead's default).** The reader lets the segment go once recorded losses hold every position it can have held:
+from its first, or where that is not known from the end of what is there below it, up to the next segment there. That is
+the rule by which a pass goes on (Q-13146). While one position is unrecorded, or either end cannot be told, it stays
+missed as before, and so does the mark's own segment. The next call answers without the facts that are gone, and the
+loss is named by the reports; a read of several passes that was under way ends (Q-12936). Pinned as
+`a_series_read_from_a_gone_segment_answers_again_once_its_loss_is_recorded`,
+`a_series_read_from_a_gone_segment_stays_unavailable_while_a_position_is_unrecorded` and
+`a_vanished_segment_facts_were_taken_from_is_forgotten_once_its_loss_is_recorded`.
+**Settle by.** Settled.
 
 ## Q-13255 — A segment recorded released that a reader cannot let go (lead)
 Lead, reads. A reader keeps a segment that is recorded released and gone while one beside it is gone with no record and
@@ -15734,3 +15742,9 @@ Lead, API. The log writer raises the reason when its description fails and never
 **Provisional default (recommended).** It stays until the writer stops: the segment is damaged still. The next start
 describes no listed segment, so it is not raised again; the recorded loss speaks for the positions that are gone.
 **Settle by.** The rebuild of a damaged segment from its verified batches.
+
+## Q-13844 — A gone segment recorded lost whose end nothing there tells (lead)
+Lead, reads. Q-13254 judges a gone segment by the next one there. The last segment of an older generation has none of its
+generation above it, and one whose name a copy of another segment took is not absent.
+**Provisional default (recommended).** The reader goes on missing it until it is opened again, as before Q-13254.
+**Settle by.** The first loss recorded of such a segment.

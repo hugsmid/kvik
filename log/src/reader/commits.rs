@@ -57,7 +57,7 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<CommitFind, ReaderError> {
         let mark = self.read_mark()?;
-        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        self.caches.keep_maps_under(&mark);
         let asked = AsOf { at, mark, lost };
         let out = CommitFind {
             position: None,

@@ -168,6 +168,29 @@ impl Base {
         }
     }
 
+    /// Records positions of segment `file_id` lost.
+    fn lose(&self, file_id: u64, (first, last): (u64, u64)) {
+        let lost = LostRange {
+            identity: (0, first),
+            first: (0, first),
+            last: (0, last),
+            file_id,
+            offset: 0,
+            length: 0,
+            cause: kvik_log::manifest::LossCause::Corruption,
+            boot_id: [0; 16],
+            id_floor: 0,
+            positions: None,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+        };
+        let slot = self.slot();
+        let mut d = slot.wait().unwrap();
+        d.append(Body::LostRange(lost), 10).unwrap();
+    }
+
     fn slot(&self) -> Arc<Slot> {
         let opening = match manifest::open(&self.fs, &self.dir, self.store_id) {
             Ok(o) => o,

@@ -109,12 +109,10 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<Option<Standing>, ReaderError> {
         let key = (n.generation, n.file_id);
-        let claimed =
-            |g: u32| g == 0 || self.cfg.set_aside.ends().iter().any(|e| e.generation == g);
         let past = self.past.filter(|p| p.0 == n.generation);
         let first = match past {
             Some(_) => self.past_through.saturating_add(1),
-            None if claimed(n.generation) => 1,
+            None if self.begins_at_one(n.generation) => 1,
             None => return Ok(None),
         };
         if self.verified.is_bottom(key) {

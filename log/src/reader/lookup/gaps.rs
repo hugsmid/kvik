@@ -19,7 +19,8 @@ pub(super) enum Left {
     /// Nothing says why, and every position below this slot is at or below those asked for: the call does not need it,
     /// and it stays for one that may (Q-12942).
     Below(u32),
-    /// It may be needed: a fact was taken from it (Q-1066), or what is around it cannot be told now.
+    /// It may be needed: a fact was taken from it and its loss is not recorded (Q-1066, Q-13254), or
+    /// what is around it cannot be told now.
     Stays,
     GivenUp,
 }
@@ -127,11 +128,11 @@ impl LogReader {
             let of = r.manifest.released.as_ref();
             of.is_some_and(|p| p.segments.contains(&(n.generation, n.file_id)))
         };
-        let stays = |r: &LogReader, n: SegmentName| {
+        let stays = |r: &mut LogReader, n: SegmentName| {
             if named(r, n) {
                 !released
             } else {
-                !served && r.caches.stood.contains(&n.file_id)
+                !served && r.caches.stood.contains_key(&n.file_id) && !r.let_go_lost(n.file_id)
             }
         };
         // Its absent neighbours go with it, so that the gap is between two that are there.
@@ -144,7 +145,8 @@ impl LogReader {
                 let Some(spans) = self.caches.spans() else {
                     return Left::GivenUp;
                 };
-                if spans.name(at).is_none_or(|n| stays(self, n)) {
+                let name = spans.name(at);
+                if name.is_none_or(|n| stays(self, n)) {
                     if bottom && at != slot {
                         // No gap is noted at the bottom, so it need not go too.
                         run.pop();
@@ -152,8 +154,8 @@ impl LogReader {
                     }
                     return Left::Stays;
                 }
-                let (below, above) = spans.neighbours(at);
-                let Some(next) = (if down { below } else { above }) else {
+                let beside = self.caches.spans().map(|s| s.neighbours(at));
+                let Some(next) = beside.and_then(|b| if down { b.0 } else { b.1 }) else {
                     break;
                 };
                 if self.slot_there(next, &Seen::none()) {

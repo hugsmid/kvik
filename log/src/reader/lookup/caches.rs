@@ -64,9 +64,9 @@ pub(super) struct Cached<T> {
 pub(in crate::reader) struct Caches {
     pub(super) index: HashMap<u64, Cached<SealIndex>>,
     pub(super) maps: HashMap<u64, Cached<SegmentMap>>,
-    /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
-    /// this reader incomplete (Q-951, Q-1066).
-    pub(in crate::reader) stood: std::collections::BTreeSet<u64>,
+    /// Segments a lookup took a fact from, with their generations: one gone with no record naming its removal or the
+    /// loss of its positions makes every later lookup of this reader incomplete (Q-951, Q-1066, Q-13254).
+    pub(in crate::reader) stood: std::collections::BTreeMap<u64, u32>,
     /// The segments the last completed plan read past the summary, or all it listed without one; `None` since a plan
     /// that failed.
     pub(super) listed: Option<Vec<u64>>,
@@ -80,6 +80,8 @@ pub(in crate::reader) struct Caches {
     pub(super) vanished: u64,
     /// The mark's reset stamp and generation the maps and the summary were taken under.
     pub(super) under: Option<(crate::mark::ResetStamp, u32)>,
+    /// The generation and file id of the last call's mark.
+    pub(in crate::reader) mark: (u32, u64),
     pub(super) tick: u64,
     pub(super) bytes: usize,
     /// What [`SPANS_BYTES`] leaves of [`LOOKUP_CACHE_BYTES`], [`SPANS_BYTES`] and [`PIECE`]; other values in tests
@@ -109,13 +111,14 @@ impl Default for Caches {
         Caches {
             index: HashMap::new(),
             maps: HashMap::new(),
-            stood: std::collections::BTreeSet::new(),
+            stood: std::collections::BTreeMap::new(),
             listed: None,
             slots: None,
             by_slots: false,
             given_up: false,
             vanished: 0,
             under: None,
+            mark: (0, 0),
             tick: 0,
             bytes: 0,
             cap: LOOKUP_CACHE_BYTES - SPANS_BYTES,
@@ -138,7 +141,7 @@ impl Default for Caches {
 impl Caches {
     /// The segments a lookup took a fact from that are not in `listed`.
     pub(in crate::reader) fn stood_beside(&self, listed: &HashSet<u64>) -> Vec<u64> {
-        let stood = self.stood.iter().copied();
+        let stood = self.stood.keys().copied();
         stood.filter(|id| !listed.contains(id)).collect()
     }
 
@@ -160,18 +163,15 @@ impl Caches {
             keep
         });
         self.bytes -= freed;
-        !self.stood.iter().all(|id| listed.contains(id))
+        !self.stood.keys().all(|id| listed.contains(id))
     }
 
     /// Drops the segment maps and the summary when the mark's reset stamp or generation differs from the last lookup's:
     /// a map taken under a mark whose update was later lost may pass over batches that are now different (Q-250,
     /// Q-1320), and a summary, segments that are.
-    pub(in crate::reader) fn keep_maps_under(
-        &mut self,
-        stamp: crate::mark::ResetStamp,
-        generation: u32,
-    ) {
-        let now = Some((stamp, generation));
+    pub(in crate::reader) fn keep_maps_under(&mut self, mark: &crate::mark::MarkSlot) {
+        self.mark = (mark.generation, mark.file_id);
+        let now = Some((mark.stamp, mark.generation));
         if self.under != now {
             let freed: usize = self.maps.values().map(|c| c.bytes).sum();
             self.maps.clear();

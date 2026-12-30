@@ -194,7 +194,7 @@ impl LogReader {
         let there = |id: u64| {
             slots.spans.slot_of(id).is_some() || seen.tail.iter().any(|n| n.file_id == id)
         };
-        let stood = self.caches.stood.iter().copied();
+        let stood = self.caches.stood.keys().copied();
         let gone: Vec<u64> = stood.filter(|&id| !there(id)).collect();
         let mut adrift = Vec::new();
         for id in gone {
@@ -392,7 +392,7 @@ impl LogReader {
                 return;
             }
         }
-        if self.caches.stood.contains(&file_id)
+        if self.caches.stood.contains_key(&file_id)
             && let Some(s) = &mut self.caches.slots
         {
             s.adrift.push(file_id);

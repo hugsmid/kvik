@@ -37,7 +37,7 @@ impl LogReader {
         within: Within,
     ) -> Result<(Lookup, Planned), ReaderError> {
         let mark = self.read_mark()?;
-        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        self.caches.keep_maps_under(&mark);
         // The lease's renewal is apart from the read: a failure to write it makes no range incomplete.
         let lease_kept = self.keep_alive().is_ok();
         let start = || {
@@ -117,7 +117,7 @@ impl LogReader {
             let slot = self.caches.spans().and_then(|s| s.slot_of(*id));
             slot.is_none() && listed.binary_search(id).is_err()
         });
-        if !gone.is_empty() && !self.unrecorded(gone, generation).is_empty() {
+        if !gone.is_empty() && !self.not_released(gone, generation).is_empty() {
             self.caches.vanished += 1;
         }
     }
@@ -218,8 +218,10 @@ impl LogReader {
         let Some(slots) = self.caches.slots.as_mut().filter(|s| !s.adrift.is_empty()) else {
             return false;
         };
-        let adrift = std::mem::take(&mut slots.adrift);
+        let mut adrift = std::mem::take(&mut slots.adrift);
         let still = self.unreleased(adrift.clone(), generation);
+        // The others were let go of.
+        adrift.retain(|id| self.caches.stood.contains_key(id));
         if still && let Some(slots) = &mut self.caches.slots {
             slots.adrift = adrift;
         }
@@ -439,7 +441,7 @@ impl LogReader {
         let before = p.out.facts.len();
         let read = self.lookup_segment(name, limit, &query, &mut p.out.facts);
         if p.out.facts.len() > before {
-            self.caches.stood.insert(name.file_id);
+            self.caches.stood.insert(name.file_id, name.generation);
         }
         if !read {
             self.released_under(name)?;

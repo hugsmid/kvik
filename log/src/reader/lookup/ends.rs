@@ -161,7 +161,7 @@ impl LogReader {
                                         }
                                     }
                                     ReaderError::SegmentMissing { file_id }
-                                        if !self.caches.stood.contains(&file_id) =>
+                                        if !self.caches.stood.contains_key(&file_id) =>
                                     {
                                         break;
                                     }

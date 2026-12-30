@@ -24,7 +24,8 @@ impl LogReader {
     }
 
     /// Forgets each segment a lookup took a fact from that is unlisted because the manifest names it released: its
-    /// facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066).
+    /// facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066), nor one of its loss
+    /// (Q-13254).
     pub(super) fn unreleased_gone(
         &mut self,
         listed: &std::collections::HashSet<u64>,
@@ -47,9 +48,30 @@ impl LogReader {
         !served && !gone.is_empty()
     }
 
-    /// Those of the segments `gone` that the manifest does not name released; the others no longer count as segments a
-    /// fact was taken from.
-    pub(super) fn unrecorded(&mut self, mut gone: Vec<u64>, generation: u32) -> Vec<u64> {
+    /// Those of the segments `gone` that the manifest neither names released nor holds lost (Q-13254); the others no
+    /// longer count as segments a fact was taken from.
+    pub(super) fn unrecorded(&mut self, gone: Vec<u64>, generation: u32) -> Vec<u64> {
+        let mut gone = self.not_released(gone, generation);
+        gone.retain(|&file_id| !self.let_go_lost(file_id));
+        gone
+    }
+
+    /// Lets go of segment `file_id`, which a lookup took a fact from, once it is gone and recorded losses hold its
+    /// positions; whether it did.
+    pub(super) fn let_go_lost(&mut self, file_id: u64) -> bool {
+        let Some(&generation) = self.caches.stood.get(&file_id) else {
+            return false;
+        };
+        let lost = self.recorded_lost(file_id, generation).unwrap_or(false);
+        if lost {
+            self.caches.stood.remove(&file_id);
+            self.caches.drop_segment(file_id);
+        }
+        lost
+    }
+
+    /// [`LogReader::unrecorded`] by the record of what was released alone.
+    pub(super) fn not_released(&mut self, mut gone: Vec<u64>, generation: u32) -> Vec<u64> {
         gone.retain(|&file_id| {
             // A restored store's older segments keep their generation, and a file id names one segment (A.12).
             let released = (0..=generation).rev().any(|g| {

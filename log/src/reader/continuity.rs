@@ -11,7 +11,8 @@ use super::{Fingerprint, LogReader, ReaderError, View, io_err};
 use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::manifest::{
-    LostRange, ManifestRead, listed_segments, read_manifest, released_prefix, released_segments,
+    LostRange, ManifestRead, ReleasedPrefix, listed_segments, read_manifest, released_prefix,
+    released_segments,
 };
 use crate::mark::MarkSlot;
 use crate::name::SegmentName;
@@ -450,15 +451,89 @@ impl LogReader {
             let Some((n, f)) = after else {
                 return Ok(false);
             };
-            let held = self
-                .segment_base(n, &*f)?
-                .is_some_and(|base| base > from && covered(&lost, g, from, base - 1));
+            let held = self.lost_to(&lost, from, n, &*f)?;
             if !held || n.file_id > gone.file_id {
                 return Ok(held);
             }
             next = n.file_id;
         }
         Ok(false)
+    }
+
+    /// Whether the ranges `lost` hold every position from `from` up to the segment `n`, there under its name; not if its
+    /// base does not read.
+    fn lost_to(
+        &self,
+        lost: &[LostRange],
+        from: u64,
+        n: SegmentName,
+        f: &dyn FsFile,
+    ) -> Result<bool, ReaderError> {
+        let base = self.segment_base(n, f)?;
+        Ok(base.is_some_and(|b| b > from && covered(lost, n.generation, from, b - 1)))
+    }
+
+    /// Whether segment `file_id` of `generation` is gone and recorded losses hold every position it can have held, by
+    /// the rule of [`LogReader::lost_up_to_next`]: from its base, where known, else from the end of what is there below
+    /// it, up to the next segment there (Q-13254). Not for the mark's segment, nor where either end cannot be told. A
+    /// segment that the listing misses only widens the range.
+    pub(super) fn recorded_lost(&self, file_id: u64, generation: u32) -> Result<bool, ReaderError> {
+        if (generation, file_id) >= self.caches.mark {
+            return Ok(false);
+        }
+        let (bytes, m) = self.manifest_now()?;
+        let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
+        if lost.is_empty() || self.probe(file_id, generation)?.is_some() {
+            return Ok(false);
+        }
+        let there = self.segments()?;
+        let (below, above) = there.split_at(there.partition_point(|n| n.file_id < file_id));
+        let Some(&n) = above.first().filter(|n| n.generation == generation) else {
+            return Ok(false);
+        };
+        let from = match self.verified.base((generation, file_id)) {
+            Some(base) => Some(base),
+            None => {
+                let released = released_prefix(&bytes, &m);
+                self.first_after((generation, file_id), below.last(), released)?
+            }
+        };
+        let (Some(from), Some((n, f))) = (from, self.open_segment(n)?) else {
+            return Ok(false);
+        };
+        self.lost_to(&lost, from, n, &*f)
+    }
+
+    /// The first position after `below`, the segment there next below segment `gone`, or after what was released below
+    /// it; `None` where it cannot be told.
+    fn first_after(
+        &self,
+        gone: (u32, u64),
+        below: Option<&SegmentName>,
+        released: Option<ReleasedPrefix>,
+    ) -> Result<Option<u64>, ReaderError> {
+        let g = gone.0;
+        if let Some(&n) = below.filter(|n| n.generation == g) {
+            let last = if n.sealed { self.sealed_last(n)? } else { None };
+            return Ok(last.and_then(|l| l.checked_add(1)));
+        }
+        if let Some(p) = released
+            && p.segments.range((g, 0)..gone).next().is_some()
+        {
+            let all = !p.unranged && p.segments.range(gone..).next().is_none();
+            let through = p.through.filter(|t| all && t.generation == g);
+            return Ok(through.and_then(|t| t.sequence.checked_add(1)));
+        }
+        Ok(match self.past.filter(|p| p.0 == g && p.1 < gone.1) {
+            Some(_) => self.past_through.checked_add(1),
+            None => self.begins_at_one(g).then_some(1),
+        })
+    }
+
+    /// Whether the reader knows that the first position of `generation` is 1 (Q-7004).
+    pub(super) fn begins_at_one(&self, generation: u32) -> bool {
+        let mut restored = self.cfg.set_aside.ends().iter();
+        generation == 0 || restored.any(|e| e.generation == generation)
     }
 
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in

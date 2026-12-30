@@ -619,7 +619,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   each segment newer than its answer (Q-12938).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
   removal fails each of those calls that could need it, by the series, times and positions asked for, with
-  `NotAvailable` until it is opened again (Q-12696), unless the live compacted files cover every position through that
+  `NotAvailable` until the loss of every position it held is recorded (Q-13254) or the reader is opened again
+  (Q-12696), unless the live compacted files cover every position through that
   segment: its next call then passes over it, as over a released prefix, and reads
   every fact (Q-11661); key lookups over a gap the removed segment leaves, all of it covered, read its positions from
   the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment goes that way between two of
@@ -1099,7 +1100,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   mark or the manifest unreadable), `losses()` returns those the process already holds and health is at least
   `Degraded` with `LossesUnknown`, never `Ok` (spec §11 Health, Q-201). A sealed segment that disappears with no
   manifest record naming its removal fails the next call of a reader that had read from it, and every later one until
-  the store, or the reader process, is restarted
+  the loss of every position it held is recorded, or the store, or the reader process, is restarted
   (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query; Q-951, Q-13254). A
   reader that had not, a reader process opened later and the next start pass over it. What it held that nothing else
   holds is a `DataLost` once two looks at the device at least 10 s apart agree that it is gone (Q-13018); until that

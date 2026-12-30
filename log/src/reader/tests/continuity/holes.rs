@@ -139,8 +139,8 @@ fn a_lookup_names_the_hole_it_met() {
             }
             record_lost(&fs, n.file_id, first, last);
             assert!(complete(&mut reader(&fs, 64)));
-            // One that took facts from a segment that is gone goes on missing it (Q-1066).
-            assert_eq!(complete(&mut live), zeroed);
+            // One that took facts from it lets go of them (Q-13254).
+            assert!(complete(&mut live), "{lowest} {zeroed}");
         }
     }
 }

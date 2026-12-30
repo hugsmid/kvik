@@ -49,7 +49,7 @@ pub struct Planned {
 #[derive(Debug, Default)]
 pub struct Ran {
     failed: Vec<usize>,
-    took: Vec<u64>,
+    took: Vec<(u64, u32)>,
 }
 
 impl Planned {
@@ -114,7 +114,7 @@ impl Planned {
                 Some(()) => {
                     out.segments_listed += 1;
                     if out.facts.len() > before {
-                        ran.took.push(job.name.file_id);
+                        ran.took.push((job.name.file_id, job.name.generation));
                     }
                 }
                 None => {
@@ -254,7 +254,7 @@ impl LogReader {
             let query = planned.query(job, lost);
             let read = self.lookup_segment(job.name, ScanLimit::End, &query, &mut out.facts);
             if out.facts.len() > before {
-                self.caches.stood.insert(job.name.file_id);
+                (self.caches.stood).insert(job.name.file_id, job.name.generation);
             }
             if !read {
                 self.released_under(job.name)?;

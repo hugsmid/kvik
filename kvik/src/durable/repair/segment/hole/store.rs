@@ -165,6 +165,51 @@ fn harm_that_compacted_files_serve_is_no_loss_and_leaves_history_whole() {
     }
 }
 
+/// The store read every fact of it before it went, and answers in the same run once the loss is recorded (Q-13254).
+#[test]
+fn a_series_read_from_a_gone_segment_answers_again_once_its_loss_is_recorded() {
+    for (compact, scrub) in SETTINGS {
+        let b = base("store-read-gone", kept(compact));
+        let (f, lost) = b.segments[2];
+        let s = open(&b, compact, scrub);
+        assert_eq!(history(&b, &s).unwrap(), FACTS);
+        b.remove(f);
+        fails_then_answers(&b, &s, lost, FACTS - 2);
+        assert_eq!(data_lost(&s), [(lost, true)]);
+        let unknown = |r: &Reason| matches!(r, Reason::LossesUnknown { .. });
+        until(&b, "health", || !reasons(&s).iter().any(unknown));
+        shut(s);
+        assert_eq!(b.lost(), [lost]);
+    }
+}
+
+/// The store's time stands still, so that it examines nothing and the records are the test's alone.
+#[test]
+fn a_series_read_from_a_gone_segment_stays_unavailable_while_a_position_is_unrecorded() {
+    let b = base("store-read-short", Kept::Unlisted);
+    let (f, (first, last)) = b.segments[2];
+    assert!(first < last);
+    let s = open(&b, false, false);
+    assert_eq!(history(&b, &s).unwrap(), FACTS);
+    b.remove(f);
+    let refused = || {
+        for _ in 0..3 {
+            let read = history(&b, &s);
+            assert!(
+                matches!(read, Err(QueryError::NotAvailable { .. })),
+                "{read:?}"
+            );
+        }
+    };
+    refused();
+    b.lose(f, (first, last - 1));
+    refused();
+    b.lose(f, (last, last));
+    until(&b, "history", || history(&b, &s).is_ok());
+    assert_eq!(history(&b, &s).unwrap(), FACTS - 2);
+    shut(s);
+}
+
 #[test]
 fn a_lookup_that_meets_a_hole_has_it_examined() {
     let b = base("store-lookup", Kept::Unlisted);
