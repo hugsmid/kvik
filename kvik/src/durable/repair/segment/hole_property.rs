@@ -108,13 +108,16 @@ proptest! {
     }
 }
 
-/// Harm to a sealed segment that no record lists, whose file stays.
+/// Harm to a sealed segment that no record lists.
 #[derive(Clone, Copy, Debug)]
 enum Hold {
     Zero,
     /// Cut at this share, in 256ths, of the file.
     Cut(u8),
     Trailer,
+    /// Header and trailer.
+    Ends,
+    Remove,
     /// One byte, at this share of the file: header, batch, padding, index or trailer.
     Flip(u16),
 }
@@ -124,6 +127,8 @@ fn hold() -> impl Strategy<Value = Hold> {
         Just(Hold::Zero),
         any::<u8>().prop_map(Hold::Cut),
         Just(Hold::Trailer),
+        Just(Hold::Ends),
+        Just(Hold::Remove),
         any::<u16>().prop_map(Hold::Flip),
     ]
 }
@@ -138,6 +143,8 @@ fn harm_by(b: &Base, i: usize, h: Hold) {
         Hold::Zero => b.zero(f),
         Hold::Cut(share) => b.cut(f, len as u64 * u64::from(share) / 256),
         Hold::Trailer => b.harm_trailer(f),
+        Hold::Ends => b.harm_ends(f),
+        Hold::Remove => drop(b.remove(f)),
         Hold::Flip(share) => b.flip(f, len * usize::from(share) / 65_536),
     }
 }
@@ -147,12 +154,15 @@ proptest! {
     /// and whenever the process stops. A loss is of no position that a batch holds.
     #[test]
     fn whatever_is_damaged_every_segment_is_listed_and_no_description_claims_a_position_in_silence(
-        harms in prop::collection::vec((0..5usize, hold()), 1..=2),
+        listed in 0..4usize,
+        harms in prop::collection::vec((0..5usize, hold()), 1..=3),
         crash in prop::option::of((0..12usize, any::<bool>())),
     ) {
-        let b = of(Kept::Unlisted);
+        let b = of(Kept::Part);
+        b.list(listed);
+        let unlisted = b.segments.len() - listed;
         for &(i, h) in &harms {
-            harm_by(&b, i, h);
+            harm_by(&b, listed + i % unlisted, h);
         }
         if let Some((n, power)) = crash {
             let mut d = b.start(false);

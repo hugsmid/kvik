@@ -60,7 +60,7 @@ impl Stands {
 }
 
 /// The positions of `first..=last` that need no loss. Not taken from the lost spans, which are checked against them.
-fn held(report: &ScanReport<'_>, (first, last): (u64, u64)) -> Ranges {
+pub(super) fn held(report: &ScanReport<'_>, (first, last): (u64, u64)) -> Ranges {
     let mut out = Vec::with_capacity(report.batches.len());
     let (mut next, mut from) = (first, HEADER_LEN as u64);
     for b in &report.batches {

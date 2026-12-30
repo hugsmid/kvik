@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
+use super::super::describe::held;
 use super::*;
 use crate::durable::repair::segment::loss::LostSpan;
 
@@ -127,6 +128,12 @@ impl Base {
     fn harm_header(&self, file_id: u64) {
         self.flip(file_id, 8);
     }
+
+    /// Neither end says which positions the segment had.
+    pub(in super::super) fn harm_ends(&self, file_id: u64) {
+        self.harm_trailer(file_id);
+        self.harm_header(file_id);
+    }
 }
 
 /// A started store whose segment `i` holds back the listing.
@@ -203,20 +210,7 @@ fn a_bad_trailer_alone_lists_with_no_loss() {
 fn a_bad_byte_between_batches_lists_with_no_loss() {
     let b = base("padding", Kept::Unlisted);
     let (f, range) = b.segments[2];
-    let bytes = b.bytes(f).unwrap();
-    let held = b.batches(f);
-    let log = b.dir.join(LOG_DIR);
-    let harmless = (HEADER_LEN..bytes.len()).find(|&at| {
-        let c = b.fork();
-        c.flip(f, at);
-        let id = c.id(f);
-        let bytes = c.bytes(f).unwrap();
-        let sealed = scan(&bytes, &id, ScanLimit::End).unwrap().seal.is_some();
-        sealed
-            && c.batches(f) == held
-            && kvik_log::writer::describe_sealed(&c.fs, &log, &id).is_err()
-    });
-    b.flip(f, harmless.expect("a byte of padding or of the index"));
+    b.flip(f, harmless(&b, f));
     let mut d = blocked(&b, 2);
     d.examine();
     assert_eq!(b.told().last(), Some(&b.listed(f, Some(range))));
@@ -264,6 +258,144 @@ fn an_io_error_makes_no_description() {
     d.wait(10);
     assert_eq!(b.lost(), [lost]);
     assert_eq!(b.told().last(), Some(&b.listed(f, Some(lost))));
+}
+
+/// A segment that could not be asked for is not taken for gone.
+#[test]
+fn an_io_error_below_one_without_header_or_trailer_makes_no_description() {
+    let b = base("describe-io-below", Kept::Part);
+    b.list(2);
+    let (gone, lost) = b.segments[2];
+    let f = b.segments[3].0;
+    b.remove(gone);
+    b.harm_ends(f);
+    let mut d = blocked(&b, 3);
+    let before = b.told();
+    let path = b.path(gone);
+    let name = path.file_name().unwrap().to_str();
+    d.b.fs.fail_opens(name);
+    d.run();
+    for _ in 0..4 {
+        d.wait(600);
+    }
+    assert_eq!(b.told(), before);
+    assert_eq!(d.latch.unreadable_holes(), [gone].into());
+    d.b.fs.fail_opens(None);
+    d.wait(600);
+    d.wait(10);
+    assert_eq!(b.lost(), [lost]);
+    assert!(d.latch.unreadable_holes().is_empty());
+}
+
+/// The writer may still write to the segment that would say where this one ends.
+#[test]
+fn an_unreadable_header_of_a_segment_on_the_way_makes_no_description() {
+    let b = base("describe-way", Kept::Unlisted);
+    let (f, range) = b.segments[2];
+    let above = b.segments[3].0;
+    b.harm_trailer(f);
+    b.harm_header(above);
+    let mut d = blocked(&b, 2);
+    let before = b.told();
+    d.way.lock().unwrap().as_mut().unwrap().insert(above);
+    d.run();
+    for _ in 0..4 {
+        d.wait(600);
+    }
+    assert_eq!(b.told(), before);
+    d.way.lock().unwrap().as_mut().unwrap().remove(&above);
+    d.wait(600);
+    d.wait(10);
+    assert_eq!(b.told()[before.len()..], [b.listed(f, Some(range))]);
+}
+
+/// The looks stand while the mark is not synced so far: one more is enough once it is.
+#[test]
+fn a_description_above_the_synced_mark_waits_with_its_looks() {
+    let b = base("describe-mark", Kept::Unlisted);
+    let (f, range) = b.segments[2];
+    b.harm_trailer(f);
+    let mut d = blocked(&b, 2);
+    let before = b.told();
+    let sync = |d: &Direct, through: u64| {
+        let mut m = d.slot.0.get().unwrap().wait().unwrap();
+        m.set_synced(Box::new(move || (0, through)));
+    };
+    sync(&d, range.1 - 1);
+    d.examine();
+    sync(&d, range.1);
+    d.wait(19);
+    assert_eq!(b.told(), before);
+    d.wait(1);
+    assert_eq!(b.told()[before.len()..], [b.listed(f, Some(range))]);
+}
+
+/// Where a byte that no check but `file_crc32c` sees lies in sealed segment `file_id`.
+fn harmless(b: &Base, file_id: u64) -> usize {
+    let held = b.batches(file_id);
+    let sealed = |at: &usize| {
+        let c = b.fork();
+        c.flip(file_id, *at);
+        let bytes = c.bytes(file_id).unwrap();
+        let id = c.id(file_id);
+        let s = scan(&bytes, &id, ScanLimit::End).unwrap();
+        let bad = s.seal.is_some_and(|s| !s.file_crc_matches(&bytes));
+        bad && c.batches(file_id) == held
+    };
+    let mut all = HEADER_LEN..b.bytes(file_id).unwrap().len();
+    all.find(sealed).expect("a byte of padding or of the index")
+}
+
+/// It passes its checks both times, so only the hash tells that the looks were at other bytes.
+#[test]
+fn a_file_changed_after_the_second_look_is_not_described() {
+    use kvik_log::block::{block_type, encode_block};
+    let b = base("describe-swapped", Kept::Unlisted);
+    let (f, range) = b.segments[0];
+    let mut other = b.bytes(f).unwrap();
+    let id = b.id(f);
+    let seal = scan(&other, &id, ScanLimit::End).unwrap().seal.unwrap();
+    let at = seal.trailer_offset as usize;
+    let byte = harmless(&b, f);
+    other[byte] = !other[byte];
+    let trailer = kvik_log::body::Trailer {
+        file_crc32c: kvik_log::crc::crc32c(&other[..at]),
+        ..seal.trailer
+    };
+    let mut block = Vec::new();
+    encode_block(
+        block_type::TRAILER,
+        other[at + 1],
+        &trailer.encode(),
+        &mut block,
+    )
+    .unwrap();
+    other[at..at + block.len()].copy_from_slice(&block);
+
+    let mut d = b.start(false);
+    d.block(f);
+    d.run();
+    d.b.clock.advance(Duration::from_secs(10));
+    while d.e.next() != Next::Device(0) {
+        d.e.step();
+    }
+    b.fs.poke(&b.path(f), 0, &other);
+    d.run();
+    assert_eq!(b.told(), []);
+    assert_eq!(d.latch.unreadable_holes(), [f].into());
+    d.wait(600);
+    d.wait(10);
+    assert_eq!(b.told(), [b.listed(f, Some(range))]);
+}
+
+/// Bytes that no batch holds before the index are no gap that a recovery entry left.
+#[test]
+fn no_position_of_a_bad_batch_is_held() {
+    let (b, f, _) = two_regions();
+    let (bytes, id) = (b.bytes(f).unwrap(), b.id(f));
+    let s = scan(&bytes, &id, ScanLimit::End).unwrap();
+    assert!(s.seal.is_some());
+    assert_eq!(held(&s, b.segments[0].1), b.batches(f));
 }
 
 #[test]
@@ -340,6 +472,20 @@ fn a_segment_that_reads_clean_is_listed_with_no_loss() {
     assert_eq!(b.told(), [b.listed(f, Some(range))]);
     assert_eq!(d.blocks.named(), []);
     d.assert_no_loss();
+    assert_eq!(d.latch.withdrawn_since(&mut 0), [f]);
+}
+
+/// What was found in it stands: only one that reads clean takes that back.
+#[test]
+fn a_description_as_it_stands_withdraws_no_loss() {
+    let b = base("withdraw", Kept::Unlisted);
+    let f = b.segments[2].0;
+    b.zero(f);
+    let mut d = blocked(&b, 2);
+    d.examine();
+    assert_eq!(d.blocks.named(), []);
+    assert_eq!(d.latch.withdrawn_since(&mut 0), []);
+    assert_eq!(d.latch.found_segments(), [f]);
 }
 
 #[test]
@@ -361,8 +507,7 @@ fn two_damaged_neighbours_split_at_a_verified_batch() {
     let b = base("neighbours", Kept::Unlisted);
     let ((f, x), (g, y)) = (b.segments[2], b.segments[3]);
     for i in [f, g] {
-        b.harm_trailer(i);
-        b.harm_header(i);
+        b.harm_ends(i);
     }
     // `f` may hold a batch or none: what `g` holds says where `f` ends.
     for (zeroed, lost) in [(false, vec![]), (true, vec![x])] {
@@ -449,6 +594,45 @@ fn a_recovery_gap_below_a_damaged_segment_is_not_recorded_lost() {
     d.examine();
     assert_eq!(b.told().last(), Some(&b.listed(g, Some(range))));
     assert_eq!(b.lost().len(), 1);
+}
+
+/// Nothing of the segment says where it begins: what lies between it and the one described below may have been a
+/// segment's that is gone, or emptied, and is recorded lost before the description claims it.
+#[test]
+fn a_gone_segment_below_one_without_header_or_trailer_is_recorded_lost_first() {
+    for emptied in [false, true] {
+        for listed in [0, 2] {
+            let b = base("gone-below", Kept::Part);
+            b.list(listed);
+            let (gone, lost) = b.segments[listed];
+            let (f, (_, last)) = b.segments[listed + 1];
+            if emptied {
+                b.cut(gone, 0);
+            } else {
+                b.remove(gone);
+            }
+            b.harm_ends(f);
+            let mut d = blocked(&b, listed + 1);
+            d.examine();
+            let want = [Told::Lost(f, lost), b.listed(f, Some((lost.0, last)))];
+            assert_eq!(b.told()[listed..], want, "emptied {emptied}, {listed}");
+            b.assert_no_silent_position();
+        }
+    }
+}
+
+/// No segment was between the two, so no segment held them.
+#[test]
+fn a_recovery_gap_right_below_one_without_header_or_trailer_is_not_recorded_lost() {
+    let mut b = base("recovery-gap-ends", Kept::Unlisted);
+    b.segments[1].1.1 -= 1;
+    b.list(2);
+    let (f, (first, last)) = b.segments[2];
+    b.harm_ends(f);
+    let mut d = blocked(&b, 2);
+    d.examine();
+    assert_eq!(b.told()[2..], [b.listed(f, Some((first - 1, last)))]);
+    d.assert_no_loss();
 }
 
 /// A description whose lost positions neither a batch nor a record names is refused, whoever asks.
