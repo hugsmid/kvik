@@ -86,6 +86,13 @@ pub(super) fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
     append(fs, RECORD_RESIDENCE, &fields);
 }
 
+/// [`record_released`] of a description that carries no range.
+pub(super) fn record_released_unranged(fs: &MemFs, n: SegmentName) {
+    let mut d = description(n);
+    d[2] = 0;
+    append(fs, RECORD_RESIDENCE, &[(1, d), (2, vec![1])]);
+}
+
 pub(super) fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
     let fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
     append(fs, RECORD_SEALED, &fields);

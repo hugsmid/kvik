@@ -1,6 +1,6 @@
 //! What a reader makes of a segment it took facts from once that is gone and its positions are recorded lost (Q-13254).
 
-use super::super::continuity::record_lost;
+use super::super::continuity::{record_lost, record_released_unranged};
 use super::summary::{look, whole};
 use super::*;
 
@@ -228,4 +228,63 @@ fn a_vanished_segment_with_none_of_its_generation_above_stays_missed() {
             assert_eq!(look(r, &every()).complete, [false; 4]);
         }
     }
+}
+
+/// A reader that knows the mark and took no fact, so no segment's first position is known to it.
+fn knows_the_mark(w: &mut Timed) -> LogReader {
+    let mut r = w.reader();
+    let m = w.mark();
+    r.caches.mark = (m.generation, m.file_id);
+    r
+}
+
+/// The recorded loss is of the gap below it.
+#[test]
+fn a_segment_still_there_is_not_let_go_of_by_the_loss_of_the_one_below_it() {
+    let mut w = Timed::new();
+    w.seal(6);
+    let all = w.sealed();
+    let span = w.sequences(all[2]);
+    let r = knows_the_mark(&mut w);
+    remove(&w, &all[2..3]);
+    lose(&w, all[2], span);
+    assert!(r.recorded_lost(all[2].file_id, 0).unwrap());
+    assert!(!r.recorded_lost(all[3].file_id, 0).unwrap());
+}
+
+/// Q-7094: such a release gives no bound, so nothing says where the segment above it began.
+#[test]
+fn a_segment_above_a_release_without_a_range_stays_missed() {
+    for ranged in [true, false] {
+        let mut w = Timed::new();
+        w.seal(6);
+        let all = w.sealed();
+        let [(_, one), (_, two), (_, last)] = [0, 1, 2].map(|k| w.sequences(all[k]));
+        let r = knows_the_mark(&mut w);
+        record_released_through(&w.fs, &[(all[0], one)]);
+        if ranged {
+            record_released_through(&w.fs, &[(all[1], two)]);
+        } else {
+            record_released_unranged(&w.fs, all[1]);
+        }
+        remove(&w, &all[..3]);
+        lose(&w, all[2], (one + 1, last));
+        assert_eq!(r.recorded_lost(all[2].file_id, 0).unwrap(), ranged);
+    }
+}
+
+/// Where the reader started says where a segment above that began, not one below.
+#[test]
+fn a_segment_below_where_the_reader_started_is_not_let_go_of_by_a_loss_above_it() {
+    let mut w = Timed::new();
+    w.seal(7);
+    let all = w.sealed();
+    let span = w.sequences(all[4]);
+    let mut r = knows_the_mark(&mut w);
+    let after = r.start_past(0, all[3].file_id).unwrap().unwrap();
+    assert_eq!(after.sequence + 1, span.0);
+    remove(&w, &all[..5]);
+    lose(&w, all[4], span);
+    assert!(r.recorded_lost(all[4].file_id, 0).unwrap());
+    assert!(!r.recorded_lost(all[2].file_id, 0).unwrap());
 }
