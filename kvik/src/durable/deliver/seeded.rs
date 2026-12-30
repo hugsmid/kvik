@@ -5,6 +5,7 @@
 use super::*;
 use crate::backend::Error;
 use crate::durable::history::span_of;
+use crate::durable::index::Known;
 use crate::durable::read::chunk_source::last_committed;
 use crate::durable::read::chunks::Chunks;
 use crate::durable::seed::Seed;
@@ -18,7 +19,7 @@ impl Deliverer {
     /// window empty above its latest `t`, and its last arrival where the series directory decides it.
     pub(crate) fn seed(&mut self, seed: &Seed) {
         let fold = self.index.take_fold();
-        self.index = Index::seeded(seed.entries(), &seed.series);
+        self.index = Index::seeded(seed.through, seed.entries(), &seed.series);
         if let Some(f) = fold {
             self.index.set_fold(f);
         }
@@ -187,20 +188,21 @@ impl Deliverer {
         }
     }
 
-    /// The last position committed at or before `at` (`spec.md` §2.3 As-of time): among the batches taken, else, below
-    /// a seeded start's seed, read from the log, else (seeded or not) from the compacted files of a released prefix; `NotAvailable`
+    /// The last position committed at or before `at` (`spec.md` §2.3 As-of time): among the batches the index holds,
+    /// else, below them, read from the log, else (seeded or not) from the compacted files of a released prefix; `NotAvailable`
     /// when one of those cannot be read.
     pub(super) fn commit_at(&self, at: i64, ctx: &Ctx<'_>) -> Result<LogPos, Error> {
-        if let Some(p) = self.index.commit_at(at) {
-            return Ok(p);
-        }
-        if let Some(through) = self.seeded {
-            self.slow.set(self.slow.get() + 1);
-            if let Some(p) = read_commit_at(ctx, through, at) {
-                return Ok(p);
+        let through = match self.index.commit_at(at) {
+            Known::Held(Some(p)) => return Ok(p),
+            Known::Held(None) => self.head,
+            Known::Below(f) => {
+                self.slow.set(self.slow.get() + 1);
+                if let Some(p) = read_commit_at(ctx, f.at, at) {
+                    return Ok(p);
+                }
+                f.at
             }
-        }
-        let through = self.seeded.unwrap_or(self.head);
+        };
         // The kept log holds no such batch: a released prefix's batches are only in the compacted files (Q-8082).
         let unreadable = || {
             Error::NotAvailable(

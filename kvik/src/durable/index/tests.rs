@@ -331,7 +331,11 @@ fn no_index_map_or_registry_file_holds_a_label_change() {
     );
     let held: Vec<_> = i.entries.iter().map(|(_, (_, e))| e.clone()).collect();
     assert_eq!(held, vec![alias.clone()]);
-    let seeded = Index::seeded([(at(1), 0, &label_change()), (at(2), 0, &alias)], &[]);
+    let seeded = Index::seeded(
+        at(2),
+        [(at(1), 0, &label_change()), (at(2), 0, &alias)],
+        &[],
+    );
     assert_eq!(seeded.entries.len(), 1);
     let mut below = Index::default();
     below.restore_below([(at(1), 0, label_change())]);
@@ -360,7 +364,7 @@ fn the_next_batch_has_a_commit_time_only_where_it_follows_the_position() {
     i.apply(&[two(5), two(7), two(20)], MARK);
     let after = |i: &Index| {
         (3..=22)
-            .map(|s| i.commit_time_after(p(s)))
+            .map(|s| i.commit_time_after(p(s)).told())
             .collect::<Vec<_>>()
     };
     let mut want = vec![None; 20];
@@ -372,22 +376,22 @@ fn the_next_batch_has_a_commit_time_only_where_it_follows_the_position() {
         cause: VoidCause::Rewritten,
     };
     i.apply(&[void(p(8)), batch(9, vec![fact(2, 1.0); 13])], MARK);
-    assert_eq!(i.commit_time_after(p(8)), Some(9));
-    assert_eq!(i.commit_time_after(p(20)), Some(9));
+    assert_eq!(i.commit_time_after(p(8)).told(), Some(9));
+    assert_eq!(i.commit_time_after(p(20)).told(), Some(9));
     i.apply(&[void(p(8))], MARK);
-    assert_eq!(i.commit_time_after(p(8)), None);
-    assert_eq!(i.commit_time_after(p(6)), Some(7));
+    assert_eq!(i.commit_time_after(p(8)).told(), None);
+    assert_eq!(i.commit_time_after(p(6)).told(), Some(7));
 }
 
 #[test]
 fn the_origin_is_followed_by_the_first_batch_of_the_log_and_by_no_later_one() {
     let mut i = Index::without_facts();
-    assert_eq!(i.commit_time_after(LogPos::default()), None);
+    assert_eq!(i.commit_time_after(LogPos::default()).told(), None);
     i.apply(&[batch(1, vec![fact(0, 1.0)])], MARK);
-    assert_eq!(i.commit_time_after(LogPos::default()), Some(1));
+    assert_eq!(i.commit_time_after(LogPos::default()).told(), Some(1));
     let mut released = Index::without_facts();
     released.apply(&[batch(2, vec![fact(0, 1.0)])], MARK);
-    assert_eq!(released.commit_time_after(LogPos::default()), None);
+    assert_eq!(released.commit_time_after(LogPos::default()).told(), None);
 }
 
 /// `batch` in `generation`, committed at 100.
@@ -414,8 +418,8 @@ fn the_last_batch_of_a_generation_is_followed_by_the_first_of_the_next() {
             &[batch(5, vec![fact(0, 1.0)]), batch_of(generation, first)],
             MARK,
         );
-        assert_eq!(i.commit_time_after(p(5)), want, "{at}");
-        assert_eq!(i.commit_time_after(p(6)), None, "{at}: 6 is missing");
+        assert_eq!(i.commit_time_after(p(5)).told(), want, "{at}");
+        assert_eq!(i.commit_time_after(p(6)).told(), None, "{at}: 6 is missing");
     }
 }
 
@@ -428,6 +432,161 @@ fn the_last_position_there_can_be_has_no_batch_that_follows_it() {
     };
     let mut i = Index::without_facts();
     i.apply(&[batch(5, vec![fact(0, 1.0)]), batch_of(1, 1)], MARK);
-    assert_eq!(i.commit_time_after(last(0)), None);
-    assert_eq!(i.commit_time_after(last(1)), None);
+    assert_eq!(i.commit_time_after(last(0)).told(), None);
+    assert_eq!(i.commit_time_after(last(1)).told(), None);
+}
+
+fn p(sequence: u64) -> LogPos {
+    LogPos {
+        generation: 0,
+        sequence,
+    }
+}
+
+fn void_above(above: LogPos) -> ReadEvent {
+    ReadEvent::Void {
+        above,
+        cause: VoidCause::Rewritten,
+    }
+}
+
+/// An index that lets go of all but the newest `n` batches, and the whole one, both without facts.
+fn bounded(n: usize) -> [Index; 2] {
+    commits::KEEP_AT_OPEN.set(Some(n));
+    let i = Index::without_facts();
+    commits::KEEP_AT_OPEN.set(None);
+    let whole = Index {
+        no_facts: true,
+        ..Index::whole()
+    };
+    [i, whole]
+}
+
+#[test]
+fn the_index_holds_the_newest_batches_and_says_below_for_the_rest() {
+    let [mut i, mut whole] = bounded(3);
+    // Two positions a batch, one batch missing between 5 and 8.
+    let batches = [1, 3, 8, 10, 12, 14].map(|s| batch(s, vec![fact(0, 1.0), fact(1, 1.0)]));
+    for (k, b) in batches.iter().enumerate() {
+        for x in [&mut i, &mut whole] {
+            x.apply(std::slice::from_ref(b), MARK);
+        }
+        assert_eq!(i.commits.held(), (k + 1).min(3));
+        let floor = i.commits.floor();
+        // The last position let go, not one more or less.
+        let want = [None, None, None, Some(2), Some(4), Some(9)][k];
+        assert_eq!(floor.map(|f| f.at.sequence), want);
+        assert!(floor.is_none_or(|f| f.ended));
+        for s in 0..=16 {
+            let got = i.commit_time_after(p(s));
+            match floor.filter(|f| p(s) < f.at) {
+                Some(f) => assert_eq!(got, Known::Below(f)),
+                None => assert_eq!(got, whole.commit_time_after(p(s)), "after {s}"),
+            }
+        }
+        for at in 0..=15 {
+            let got = i.commit_at(at);
+            let want = whole.commit_at(at);
+            match (floor, want) {
+                (Some(f), Known::Held(q)) if q.is_none_or(|q| q <= f.at) => {
+                    assert_eq!(got, Known::Below(f), "at {at}")
+                }
+                _ => assert_eq!(got, want, "at {at}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn the_index_holds_a_fixed_number_of_batches_however_many_it_takes() {
+    let mut i = Index::without_facts();
+    let mut most = 0;
+    for s in 1..=60_000u64 {
+        let ReadEvent::Batch(mut b) = batch(1, Vec::new()) else {
+            unreachable!()
+        };
+        // Every other one after a gap, so that both maps fill.
+        (b.first, b.last, b.commit_time) = (p(3 * s + s % 2), p(3 * s + 2), s as i64);
+        i.batch(&b);
+        most = most.max(i.commits.held());
+    }
+    assert_eq!(most, commits::KEEP + commits::KEEP / 16);
+    assert!(i.commits.held() >= commits::KEEP);
+}
+
+#[test]
+fn a_void_below_what_is_held_moves_the_floor_and_marks_the_summaries_stale() {
+    let one = |s| batch(s, vec![fact(s as i64, 1.0)]);
+    let taken = |upto| {
+        let [mut i, _] = bounded(2);
+        i.apply(&(1..=upto).map(one).collect::<Vec<_>>(), MARK);
+        i
+    };
+    let floor = |i: &Index| i.commits.floor().map(|f| (f.at.sequence, f.ended));
+    let mut i = taken(6);
+    assert_eq!(floor(&i), Some((4, true)));
+    i.apply(&[void_above(p(6))], MARK);
+    assert!(!i.summary_stale(), "nothing lies above it");
+    i.apply(&[void_above(p(5))], MARK);
+    assert_eq!((floor(&i), i.commits.held()), (Some((4, true)), 1));
+    assert!(i.summary_stale());
+
+    let mut i = taken(6);
+    i.apply(&[void_above(p(2))], MARK);
+    assert_eq!((floor(&i), i.commits.held()), (Some((2, false)), 0));
+    assert!(i.summary_stale());
+    // Nothing is held now, and batches up to 2 were still taken.
+    i.set_summary(ById::default());
+    i.apply(&[void_above(p(2))], MARK);
+    assert!(!i.summary_stale());
+    i.apply(&[void_above(p(1))], MARK);
+    assert!(i.summary_stale());
+    assert_eq!(floor(&i), Some((1, false)));
+}
+
+#[test]
+fn a_batch_after_such_a_void_follows_the_position_it_follows() {
+    let [mut i, _] = bounded(2);
+    let one = |s| batch(s, vec![fact(s as i64, 1.0)]);
+    i.apply(&(1..=6).map(one).collect::<Vec<_>>(), MARK);
+    i.apply(&[void_above(p(3)), batch(4, vec![fact(0, 1.0); 2])], MARK);
+    for s in [3, 4] {
+        assert_eq!(i.commit_time_after(p(s)), Known::Held(Some(4)), "{s}");
+    }
+    assert_eq!(i.commit_time_after(p(5)), Known::Held(None));
+    assert!(matches!(i.commit_time_after(p(2)), Known::Below(_)));
+    // One that leaves a gap after the void does not follow it.
+    i.apply(&[void_above(p(3)), one(5)], MARK);
+    assert_eq!(i.commit_time_after(p(3)), Known::Held(None));
+    assert_eq!(i.commit_time_after(p(4)), Known::Held(Some(5)));
+}
+
+#[test]
+fn the_first_batch_of_the_next_generation_follows_a_floor_only_where_a_batch_ends_there() {
+    // At a seed, or where a batch was let go, one ends.
+    let mut seeded = Index::seeded(p(5), [], &[]);
+    let [mut trimmed, _] = bounded(1);
+    trimmed.apply(&[batch(5, vec![fact(0, 1.0)])], MARK);
+    for i in [&mut seeded, &mut trimmed] {
+        i.apply(&[batch_of(1, 1)], MARK);
+        assert_eq!(i.commits.floor().map(|f| f.at), Some(p(5)));
+        assert_eq!(i.commit_time_after(p(5)), Known::Held(Some(100)));
+        assert_eq!(i.commit_time_after(p(6)), Known::Held(None));
+    }
+    // A void may end anywhere: the log tells.
+    let [mut voided, _] = bounded(1);
+    voided.apply(
+        &[
+            batch(4, vec![fact(0, 1.0); 3]),
+            batch(7, vec![fact(0, 1.0)]),
+        ],
+        MARK,
+    );
+    voided.apply(&[void_above(p(5)), batch_of(1, 1)], MARK);
+    assert!(matches!(voided.commit_time_after(p(5)), Known::Below(f) if !f.ended));
+    for next in [batch_of(1, 2), batch_of(2, 1)] {
+        let mut i = Index::seeded(p(5), [], &[]);
+        i.apply(&[next], MARK);
+        assert_eq!(i.commit_time_after(p(5)), Known::Held(None));
+    }
 }

@@ -342,7 +342,7 @@ pub(crate) fn pass_recorded(events: &mut Vec<ReadEvent>, recorded: &[LostRange])
 impl Tail {
     /// The state at `seed`, with decision windows of at most `budget` bytes.
     pub(crate) fn new(seed: &Seed, budget: usize) -> Tail {
-        let index = Index::seeded(seed.entries(), &seed.series);
+        let index = Index::seeded(seed.through, seed.entries(), &seed.series);
         let mut decider = Decider::with_budget(budget);
         let mut counters = ById::default();
         for e in &seed.series {

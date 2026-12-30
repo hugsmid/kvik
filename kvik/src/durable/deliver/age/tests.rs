@@ -39,10 +39,9 @@ fn a_void_takes_back_the_batch_found_only_where_it_lies_above_the_void() {
         },
     };
     let found = |events: &[ReadEvent]| {
-        let f = events
-            .iter()
-            .fold(None, |f, e| super::first_above(p(2), f, e));
-        f.map(|(last, t)| (last.sequence, t))
+        let mut f = super::FirstAbove::new(p(2));
+        events.iter().for_each(|e| f.take(e));
+        f.found.map(|(last, t)| (last.sequence, t))
     };
     let (below, voided, again) = (batch(1, 2, 10), batch(3, 4, 20), batch(3, 3, 30));
     let events = [below, voided, void(2), again];

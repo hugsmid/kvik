@@ -81,10 +81,11 @@ pub(crate) struct Hub {
     owed: Mutex<Owed>,
     /// The cursor file writes running.
     writes: Writes,
-    /// The commit time read from the log for a cursor below the seed, by consumer, and the cursor's value ([`super::age`]).
+    /// The commit time read from the log for a cursor below those the index holds, by consumer, and the cursor's value
+    /// ([`super::age`]).
     pub(super) age_reads: Mutex<BTreeMap<String, (LogPos, Option<i64>)>>,
-    /// Those reads, which [`Hub::delivery_stats`] counts among the slow ones.
-    pub(super) age_slow: AtomicU64,
+    /// Reads of the log for an age or a start time, which [`Hub::delivery_stats`] counts among the slow ones.
+    pub(super) slow_reads: AtomicU64,
     /// [`IDLE_READ`], which a unit test may lengthen at open.
     idle_read: Duration,
     /// What the `kvik-deliver` thread waits on while no consumer is known (Q-3270).
@@ -140,7 +141,7 @@ impl Hub {
             owed: Mutex::default(),
             writes: Writes::default(),
             age_reads: Mutex::default(),
-            age_slow: AtomicU64::new(0),
+            slow_reads: AtomicU64::new(0),
             idle_read: idle_read(),
             signal: Arc::default(),
             starts: super::gate_start::Starts::default(),
@@ -276,7 +277,7 @@ impl Hub {
     /// Counts of what taking the log met.
     pub(crate) fn delivery_stats(&self) -> DeliveryStats {
         let mut s = lock(&self.published).delivery();
-        s.slow_path += self.age_slow.load(Ordering::Relaxed);
+        s.slow_path += self.slow_reads.load(Ordering::Relaxed);
         s
     }
 

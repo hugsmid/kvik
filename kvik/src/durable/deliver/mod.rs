@@ -404,7 +404,7 @@ pub(crate) struct Deliverer {
     /// Series whose last fact at a seeded start's seed may have been outranked: their last arrival is read from the
     /// log when first needed, unless one was taken since (`None` until read).
     arrival_unknown: RefCell<BTreeMap<u32, Option<Option<i64>>>>,
-    /// The seed of a seeded start: commit times below it are read from the log when needed.
+    /// The seed of a seeded start.
     seeded: Option<LogPos>,
     view: View,
     /// Entries applied to `view` and times it was rebuilt.
