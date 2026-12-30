@@ -15730,12 +15730,16 @@ Lead, durability. A damaged segment that no record lists is described after its 
 Its range may come from its neighbours alone, or from its own blocks where they read. Scenario: a recovery entry left out
 the positions between two segments, which are a possible loss with no lost range; the range by the neighbours would
 record them as `data_lost` of the damaged segment.
-**Provisional default (recommended).** Its own header's first position and its trailer's last; where the header does not
-read, the trailer's first, else the end described below it plus one, or 1 in generation 0; where the trailer does not
-read, the position before what follows: the next readable header above, or the first verified batch of a segment whose
-header does not read. With no batch above, the lower segment takes every position up to the next header and the upper
-one has no range. Positions that live undamaged compacted files serve are not recorded lost. Where nothing says the
-first position (a restored generation with nothing described below, no header, trailer or batch), it stays unlisted.
+**Provisional default (recommended).** Its own header's first position and its trailer's last; where the header does
+not read, the trailer's first, else the end described below it plus one, or 1 in generation 0; where the trailer does
+not read, the position before what follows: the next readable header above, or the first verified batch of a segment
+whose header does not read. With no batch above, the lower segment takes every position up to the next header and the
+upper one has no range. Where neither its header nor its trailer reads and another segment may have been between it
+and the one described below it (their file ids are not neighbours), the positions below its first verified batch are
+recorded lost with no bytes: a recovery gap cannot be told there from a segment that is gone, whose positions the
+range would otherwise claim in silence. Positions that live undamaged compacted files serve are not recorded lost.
+Where nothing says the first position (a restored generation with nothing described below, no header, trailer or
+batch), it stays unlisted.
 **Settle by.** Review.
 
 ## Q-13842 — `SegmentDamaged` once a damaged segment is listed as it stands (lead)

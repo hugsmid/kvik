@@ -10,6 +10,7 @@ use kvik_files::desc::{FileClass, FileDescription, kind};
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::Fs;
 use kvik_log::header::HEADER_LEN;
+use kvik_log::manifest::LossCause;
 use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, ScanReport, scan};
 use kvik_log::store::LOG_DIR;
@@ -75,6 +76,23 @@ pub(super) fn held(report: &ScanReport<'_>, (first, last): (u64, u64)) -> Ranges
         out.push((next, last));
     }
     out
+}
+
+/// The positions from `first` to the first batch of `report`, of which its bytes say nothing: a lost span with no bytes,
+/// as that of a cut.
+fn unsaid(report: &ScanReport<'_>, first: u64) -> Option<LostSpan> {
+    let start = HEADER_LEN as u64;
+    let b = report.batches.first().filter(|b| b.offset <= start)?;
+    let last = b.commit.first_sequence.checked_sub(1)?;
+    (first <= last).then_some(LostSpan {
+        first,
+        last,
+        start,
+        end: start,
+        cause: LossCause::Corruption,
+        time_before: None,
+        time_after: Some(b.commit.commit_time),
+    })
 }
 
 /// What came of asking for a description.
@@ -233,7 +251,8 @@ impl Sight {
             return Ok(None);
         };
         let base = p.base(self.name, bytes).filter(|&b| b > 0);
-        let first = match base.or(trailer.map(|t| t.first_sequence)) {
+        let said = base.or(trailer.map(|t| t.first_sequence));
+        let first = match said {
             Some(first) => Some(first),
             None => {
                 for id in self.below.id + 1..file_id {
@@ -258,14 +277,22 @@ impl Sight {
             _ => (first.ok_or(None)?, last),
         };
         let range = (first <= last).then_some((first, last));
-        let lost = range.map(|(a, z)| spans(&s, bytes.len() as u64, ((g, a), (g, z))));
+        let mut lost = range.map_or(Vec::new(), |(a, z)| {
+            spans(&s, bytes.len() as u64, ((g, a), (g, z)))
+        });
+        // Another segment may have held what lies between this one and the one described below it, unless they are
+        // neighbours; no recovery gap can be told from its positions then.
+        let apart = said.is_none() && self.below.id + 1 < file_id;
+        let gap = range.filter(|_| apart).and_then(|r| unsaid(&s, r.0));
+        let from = gap.map(|g| g.last + 1);
+        lost.splice(0..0, gap);
         Ok(Some(Stands {
             generation: g,
             file_id,
             hash: Sha256::digest(bytes).into(),
             range,
-            held: range.map_or(Vec::new(), |r| held(&s, r)),
-            spans: lost.unwrap_or_default(),
+            held: range.map_or(Vec::new(), |(a, z)| held(&s, (from.unwrap_or(a), z))),
+            spans: lost,
             sound: base.is_some() && s.seal.as_ref().is_some_and(|s| s.file_crc_matches(bytes)),
         }))
     }

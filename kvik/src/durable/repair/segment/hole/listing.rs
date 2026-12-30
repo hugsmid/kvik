@@ -126,7 +126,8 @@ impl Base {
     }
 
     fn harm_header(&self, file_id: u64) {
-        self.flip(file_id, 8);
+        let last = self.bytes(file_id).unwrap().len() - 1;
+        self.flip(file_id, last.min(8));
     }
 
     /// Neither end says which positions the segment had.
