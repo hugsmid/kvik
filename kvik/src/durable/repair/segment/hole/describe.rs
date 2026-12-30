@@ -80,7 +80,7 @@ pub(super) fn held(report: &ScanReport<'_>, (first, last): (u64, u64)) -> Ranges
 
 /// The positions from `first` to the first batch of `report`, of which its bytes say nothing: a lost span with no bytes,
 /// as that of a cut.
-fn unsaid(report: &ScanReport<'_>, first: u64) -> Option<LostSpan> {
+pub(super) fn unsaid(report: &ScanReport<'_>, first: u64) -> Option<LostSpan> {
     let start = HEADER_LEN as u64;
     let b = report.batches.first().filter(|b| b.offset <= start)?;
     let last = b.commit.first_sequence.checked_sub(1)?;

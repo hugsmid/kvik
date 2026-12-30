@@ -3,7 +3,7 @@
 
 use sha2::{Digest, Sha256};
 
-use super::super::describe::held;
+use super::super::describe::{held, unsaid};
 use super::*;
 use crate::durable::repair::segment::loss::LostSpan;
 
@@ -396,7 +396,9 @@ fn no_position_of_a_bad_batch_is_held() {
     let (bytes, id) = (b.bytes(f).unwrap(), b.id(f));
     let s = scan(&bytes, &id, ScanLimit::End).unwrap();
     assert!(s.seal.is_some());
-    assert_eq!(held(&s, b.segments[0].1), b.batches(f));
+    let range = b.segments[0].1;
+    assert_eq!(held(&s, range), b.batches(f));
+    assert_eq!(unsaid(&s, range.0), None, "its bytes name the first one");
 }
 
 #[test]
@@ -633,6 +635,25 @@ fn a_recovery_gap_right_below_one_without_header_or_trailer_is_not_recorded_lost
     let mut d = blocked(&b, 2);
     d.examine();
     assert_eq!(b.told()[2..], [b.listed(f, Some((first - 1, last)))]);
+    d.assert_no_loss();
+}
+
+/// Its header says that the segment began below its first batch, whatever else is gone below it.
+#[test]
+fn a_recovery_gap_that_the_header_names_is_not_recorded_lost() {
+    use kvik_log::header::FileHeader;
+    let b = base("recovery-gap-header", Kept::Part);
+    b.list(1);
+    b.remove(b.segments[1].0);
+    let (f, (first, last)) = b.segments[2];
+    let bytes = b.bytes(f).unwrap();
+    let mut h = FileHeader::decode(bytes[..HEADER_LEN].try_into().unwrap()).unwrap();
+    h.base_sequence = first - 1;
+    b.fs.poke(&b.path(f), 0, &h.encode());
+    b.harm_trailer(f);
+    let mut d = blocked(&b, 2);
+    d.examine();
+    assert_eq!(b.told()[1..], [b.listed(f, Some((first - 1, last)))]);
     d.assert_no_loss();
 }
 

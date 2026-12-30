@@ -248,8 +248,9 @@ fn a_segment_still_there_is_not_let_go_of_by_the_loss_of_the_one_below_it() {
     let r = knows_the_mark(&mut w);
     remove(&w, &all[2..3]);
     lose(&w, all[2], span);
-    assert!(r.recorded_lost(all[2].file_id, 0).unwrap());
+    // Asked first: its own first position is not known to the reader yet.
     assert!(!r.recorded_lost(all[3].file_id, 0).unwrap());
+    assert!(r.recorded_lost(all[2].file_id, 0).unwrap());
 }
 
 /// Q-7094: such a release gives no bound, so nothing says where the segment above it began.
