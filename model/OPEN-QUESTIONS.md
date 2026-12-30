@@ -375,6 +375,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13255 | §7 Readers; Q-12937, Q-13248 | A segment recorded released that a reader cannot let go (lead's default, open) |
 | Q-13841 | §8 Corrupt block; `format.md` A.14 `0x22`; Q-221 | The range of a damaged segment described as it stands (lead's default, open) |
 | Q-13842 | §11 Health; Q-221 | `SegmentDamaged` once a damaged segment is listed as it stands (lead's default, open) |
+| Q-13843 | §7 Release; Q-7101, Q-7102, Q-13248 | A released segment that is there below a released one that is gone (lead's default, open) |
 | Q-13844 | §7 Readers; Q-13254 | A gone segment recorded lost whose end nothing there tells (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
@@ -15742,6 +15743,21 @@ Lead, API. The log writer raises the reason when its description fails and never
 **Provisional default (recommended).** It stays until the writer stops: the segment is damaged still. The next start
 describes no listed segment, so it is not raised again; the recorded loss speaks for the positions that are gone.
 **Settle by.** The rebuild of a damaged segment from its verified batches.
+
+## Q-13843 — A released segment that is there below a released one that is gone (lead)
+Lead, reads. Two neighbours of an older generation are recorded released, the upper one is gone and the lower one is
+there. A new reader that is given every restored end answers `Released` at every lookup: it says the release for the gap
+above the lower one, and lets nothing go by it.
+**Provisional default (recommended).** As it stands; no store leaves this state. A release takes the lowest sealed
+segment of the current generation, records it, removes it and syncs the directory before it looks at the next. A failed
+removal is tried again on the same segment, and after a failed sync that process releases nothing more (Q-7101). A start
+syncs the directory before it reads it, and a segment that a power loss brings back is the lowest again and is removed
+again (Q-7102). A restore writes a manifest that names no segment released. That leaves removal by hand, or a device
+that loses a removal after it reported a later sync of the directory done; in the current generation the next release
+then removes the lower one. Pinned as `no_crash_of_a_release_leaves_a_released_segment_below_one_that_is_gone`,
+`no_second_crash_after_a_removal_not_synced_leaves_one_below_one_that_is_gone` and
+`a_restored_stores_manifest_names_no_released_segment`.
+**Settle by.** Review.
 
 ## Q-13844 — A gone segment recorded lost whose end nothing there tells (lead)
 Lead, reads. Q-13254 judges a gone segment by the next one there. The last segment of an older generation has none of its
