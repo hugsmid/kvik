@@ -197,6 +197,8 @@ struct FactRec {
 enum Rec {
     Fact(Arc<FactRec>),
     Entry(Entry),
+    /// The commit time of a batch whose last position holds neither.
+    End(i64),
 }
 
 /// A funnel's part of a resync.

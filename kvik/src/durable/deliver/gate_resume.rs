@@ -385,7 +385,6 @@ impl Deliverer {
             Unread::Below => NoReplay::Bound,
             Unread::Failed => NoReplay::Unusable,
         })?;
-        // The commit times below are asked only from `from` on, where the index holds every batch.
         debug_assert!(self.items_from <= from);
         let mut view = self.view_before(from);
         let defs: BTreeMap<ConditionId, Gate> = view
@@ -423,65 +422,51 @@ impl Deliverer {
             .unwrap_or_default();
         let mut matching = Matching::new();
         note_matching(&view, defs.values(), k.at, &mut matching);
-        let mut items: Vec<(LogPos, Item)> = self
+        // Each with its batch's commit time: its receive time, as live judging takes it (Q-13911).
+        let mut items: Vec<(LogPos, Option<i64>, Body)> = self
             .items
             .range(from..)
             .take_while(|(p, _)| **p <= head)
-            .map(|(p, rec)| {
-                let body = match rec {
-                    Rec::Fact(f) => Body::Fact {
+            .map(|(p, rec)| match rec {
+                Rec::Fact(f) => {
+                    let body = Body::Fact {
                         fact: super::gate_history::fact_item(&f.stored.row, self),
                         outranked: f.outranked,
-                    },
-                    Rec::Entry(e) => {
-                        if let Entry::Routing(r) = e
-                            && r.consumer == name
-                            && let Some(g) = &r.gate
-                            && let Some(spec) = &g.spec
-                        {
-                            names.insert(g.id, spec.name.clone());
-                        }
-                        let body = gate_body(name, e, &view);
-                        if let Body::Watch { gate, .. } = &body {
-                            note_matching(&view, [gate], core_pos(*p), &mut matching);
-                        }
-                        view.apply(*p, e);
-                        match (
-                            super::gate_history::defined(e),
-                            super::gate_history::params_changed(e),
-                        ) {
-                            (Some(id), _) => Body::Define {
-                                series: kvik_model::types::SeriesId(id),
-                                names: super::gate_history::names_of(id, &view),
-                            },
-                            (None, Some(id)) => Body::Params {
-                                series: kvik_model::types::SeriesId(id),
-                            },
-                            (None, None) => body,
-                        }
+                    };
+                    (*p, Some(f.stored.received_at), body)
+                }
+                // A batch ending in a label change holds no item there, and still moves the frontier (Q-1582, Q-13408).
+                Rec::End(t) => (*p, Some(*t), Body::Other),
+                Rec::Entry(e) => {
+                    if let Entry::Routing(r) = e
+                        && r.consumer == name
+                        && let Some(g) = &r.gate
+                        && let Some(spec) = &g.spec
+                    {
+                        names.insert(g.id, spec.name.clone());
                     }
-                };
-                let item = Item {
-                    position: core_pos(*p),
-                    body,
-                };
-                (*p, item)
+                    let body = gate_body(name, e, &view);
+                    if let Body::Watch { gate, .. } = &body {
+                        note_matching(&view, [gate], core_pos(*p), &mut matching);
+                    }
+                    view.apply(*p, e);
+                    let body = match (
+                        super::gate_history::defined(e),
+                        super::gate_history::params_changed(e),
+                    ) {
+                        (Some(id), _) => Body::Define {
+                            series: kvik_model::types::SeriesId(id),
+                            names: super::gate_history::names_of(id, &view),
+                        },
+                        (None, Some(id)) => Body::Params {
+                            series: kvik_model::types::SeriesId(id),
+                        },
+                        (None, None) => body,
+                    };
+                    (*p, self.index.entry_time(*p), body)
+                }
             })
             .collect();
-        // A batch ending in a label change holds no item there, and still moves the frontier (Q-1582, Q-13408).
-        let ends: Vec<LogPos> = self
-            .index
-            .batch_ends(from, head)
-            .filter(|p| !self.items.contains_key(p))
-            .collect();
-        items.extend(ends.into_iter().map(|p| {
-            let item = Item {
-                position: core_pos(p),
-                body: Body::Other,
-            };
-            (p, item)
-        }));
-        items.sort_by_key(|(p, _)| *p);
         // A reset point after the checkpoint reseeds every instance where it lies (design §4.4 step 5, Q-2170): at its
         // recovery entry, or for a lost range at its last position, before the next entry and at the commit time
         // before it, as the model's history places it.
@@ -491,37 +476,22 @@ impl Deliverer {
             .take_while(|(p, _)| **p <= head)
             .map(|(p, _)| *p)
             .collect();
-        let mut items: Vec<(LogPos, Item)> = items
-            .into_iter()
-            .map(|(p, i)| match resets.binary_search(&p) {
-                Ok(_) => (
-                    p,
-                    Item {
-                        position: i.position,
-                        body: Body::Reset,
-                    },
-                ),
-                Err(_) => (p, i),
-            })
-            .collect();
-        for r in &resets {
-            if let Err(at) = items.binary_search_by_key(r, |(p, _)| *p) {
-                let item = Item {
-                    position: core_pos(*r),
-                    body: Body::Reset,
-                };
-                items.insert(at, (*r, item));
+        for r in resets.iter() {
+            match items.binary_search_by_key(r, |(p, ..)| *p) {
+                Ok(at) => items[at].2 = Body::Reset,
+                Err(at) => items.insert(at, (*r, None, Body::Reset)),
             }
         }
         let mut last_commit = k.now;
         let mut timed = Vec::with_capacity(items.len());
-        for (p, item) in items {
-            let commit = match item.body {
-                Body::Reset if !self.items.contains_key(&p) => last_commit,
-                _ => self.index.commit_time_of(p).ok_or(NoReplay::Unusable)?,
+        for (p, commit, body) in items {
+            let commit = match body {
+                Body::Reset => commit.unwrap_or(last_commit),
+                _ => commit.ok_or(NoReplay::Unusable)?,
             };
             last_commit = last_commit.max(commit);
-            timed.push((commit, item));
+            let position = core_pos(p);
+            timed.push((commit, Item { position, body }));
         }
         Ok(Replaying {
             snap,

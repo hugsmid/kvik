@@ -439,6 +439,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13805 | §7 Readers; Q-13449 | The log reader of a gate's start (provisional, lead) |
 | Q-13806 | §6 Gates, Resume; Q-8153; Q-13449 | What a take after a long time away still costs (provisional, lead) |
 | Q-13899 | §7 Readers; §8 Attention; Q-951, Q-11596 | Health while a lookup fails over a missing segment the reader had read past (open, lead) |
+| Q-13911 | §6 Gates, Resume; `format.md` A.7 | The instants a gate's replay runs at (provisional, lead) |
 
 | Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
 | Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
@@ -9133,6 +9134,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13805 | 1.0 | Provisional: one for each call that has a start to judge |
 | Q-13806 | 1.0 | Provisional: left as it is, bounded by `conditions.replay_max` |
 | Q-13899 | 1.0 | Open: health stays `Ok`; recommended: a lookup notes the missing segment as a round does |
+| Q-13911 | 1.0 | Provisional: the receive time each record holds |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -20668,4 +20670,15 @@ segment noted in the first order is forgotten at a restart as well.
 until a lookup finds it back or losses hold it. That needs the lookup to say which segment it missed, where today it
 says only which ranges are incomplete. Both orders, with what each reports today, are in
 `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`.
+**Settle by.** 1.0.
+
+## Q-13911 — The instants a gate's replay runs at (lead)
+Lead, gates. A replay fed a gate each record at its batch's commit time, looked up by position among the commit times
+the process kept. Those are no longer kept for every batch, and the record itself holds its receive time, which the writer
+sets as the batch's commit time (`format.md` A.7).
+**Provisional default (recommended).** A replay takes the receive time of a fact or an entry, as the judging of a batch
+taken live does. A batch whose last position holds neither, as one that ends in a label change, is kept as a record of
+its own with its commit time, counted in `limits.delivery_memory`. Pinned by
+`a_batch_ending_in_a_label_change_moves_a_replays_frontier_without_the_index` and
+`a_gate_replay_with_another_consumers_records_held_reads_no_log`.
 **Settle by.** 1.0.

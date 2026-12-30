@@ -229,7 +229,7 @@ impl Deliverer {
             self.restore(job.at, facts, commits);
             return Catch::Held;
         }
-        // The commit times of a chunk are left out of the index, which would have a gap up to the batches it holds.
+        // Without the batch ends, which only a gate's replay reads, from the kept records.
         let mut side: BTreeMap<LogPos, Rec> = self
             .entries
             .range(job.at..job.end)
@@ -283,14 +283,16 @@ impl Deliverer {
         Ok(())
     }
 
-    /// Keeps the entries and `facts` from `at` up to the records kept.
+    /// Keeps the entries, `facts` and batch ends from `at` up to the records kept.
     fn restore(&mut self, at: LogPos, facts: Vec<ReadFact>, commits: Vec<(LogPos, i64)>) {
-        // The index holds every batch from the lowest it has to the head, those of `items_from` on among them.
-        self.index.take_commits(commits);
-        let entries = self.entries.range(at..self.items_from);
+        let from = self.items_from;
+        let entries = self.entries.range(at..from);
         self.items
             .extend(entries.map(|(p, e)| (*p, Rec::Entry(e.clone()))));
         self.items.extend(facts.into_iter().map(fact_rec));
+        for (p, t) in commits.into_iter().filter(|(p, _)| *p < from) {
+            self.items.entry(p).or_insert(Rec::End(t));
+        }
         self.items_from = at;
         self.note_held(0);
     }
@@ -506,6 +508,9 @@ impl Deliverer {
                 }
                 _ => {}
             }
+        }
+        if !self.loading && !self.items.contains_key(&b.last) {
+            self.hold(b.last, Rec::End(commit));
         }
         self.head = self.head.max(b.last);
         self.last_commit_time = self.last_commit_time.max(commit);
