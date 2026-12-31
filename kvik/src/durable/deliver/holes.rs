@@ -7,6 +7,7 @@ use super::recent::Unread;
 use super::*;
 use crate::durable::pass_missing::{chunks_now, file_of, pass_missing};
 use crate::durable::read::chunks::Chunks;
+use crate::durable::start::{log_reader, log_reader_past};
 
 /// How long a consumer that waits at a hole leaves the log unread.
 const LOOK_AGAIN: i64 = SECOND;
@@ -156,9 +157,13 @@ impl Deliverer {
             }
         }
         let taken = self.taken();
-        let Ok(mut reader) = crate::durable::start::log_reader(ctx.dir, ctx.env) else {
+        // Its lookups go on leaving out the start's torn prefix (Q-7645) where that still can be told.
+        let Ok(mut reader) =
+            log_reader_past(ctx.dir, ctx.env, self.past).or_else(|_| log_reader(ctx.dir, ctx.env))
+        else {
             return false;
         };
+        reader.restart();
         let chunks = chunks_now(ctx.dir, ctx.env, &reader);
         let run = match pass_missing(&mut reader, file_id, &chunks, &self.latch, None) {
             Ok(Some(p)) => {
@@ -329,8 +334,7 @@ pub(super) fn lost_from(
     dir: &Path,
     env: &Env,
 ) -> Result<Vec<(LogPos, LogPos)>, Unread> {
-    let reader =
-        crate::durable::start::log_reader(dir, env).map_err(|e| Unread::Failed(file_of(&e)))?;
+    let reader = log_reader(dir, env).map_err(|e| Unread::Failed(file_of(&e)))?;
     let of = |l: &kvik_log::manifest::LostRange| (log_pos(l.first), log_pos(l.last));
     let all = reader.lost_ranges().iter().map(of);
     let from = all

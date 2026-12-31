@@ -170,7 +170,7 @@ impl Run {
     }
 
     /// As [`Run::emit`], in a segment of its own above those before it, which seal.
-    fn seal_then(&self, t: i64) -> u64 {
+    pub(super) fn seal_then(&self, t: i64) -> u64 {
         let sealed = || self.w.log().as_ref().unwrap().stats().sealed_segments;
         let before = sealed();
         self.b.clock.advance(SEAL + Duration::from_secs(1));

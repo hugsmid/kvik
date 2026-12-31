@@ -73,3 +73,25 @@ fn a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start
     assert_eq!(b.lost(), []);
     s.shut();
 }
+
+/// The deliverer's reader follows that segment: it is started again past it.
+#[test]
+fn a_gate_seeded_after_the_newest_sealed_segment_went_counts_the_facts_below_it() {
+    let b = whole_base(
+        "unseeded-newest",
+        Kept::Unlisted,
+        ["low", "mid", "level"],
+        16,
+        gate,
+    );
+    let s = Run::try_open(&b, Kept::Unlisted, false, false).unwrap();
+    s.seal_then(0);
+    let (newest, _) = *b.sealed().last().unwrap();
+    assert!(newest > b.segments.last().unwrap().0);
+    b.remove(newest);
+    // The loss of the newest one is recorded once the log goes on.
+    s.emit(1);
+    s.w.take_consumer("low", Start::Now, &Select::None).unwrap();
+    until_whole(&b, &s);
+    s.shut();
+}

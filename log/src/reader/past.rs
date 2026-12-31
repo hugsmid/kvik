@@ -32,6 +32,21 @@ impl LogReader {
         generation: u32,
         file_id: u64,
     ) -> Result<Option<Position>, ReaderError> {
+        let after = self.follow_past(generation, file_id)?;
+        if let Some(after) = after {
+            self.past = Some((generation, file_id));
+            self.past_through = after.sequence;
+            self.caches.drop_slots();
+        }
+        Ok(after)
+    }
+
+    /// [`LogReader::start_past`] for the refreshes alone.
+    fn follow_past(
+        &mut self,
+        generation: u32,
+        file_id: u64,
+    ) -> Result<Option<Position>, ReaderError> {
         if self.view.generation.is_some() || self.view.taken != Position::default() {
             return Ok(None);
         }
@@ -67,13 +82,11 @@ impl LogReader {
             floor: after,
             ..View::default()
         };
-        self.past = Some((generation, file_id));
-        self.past_through = after.sequence;
-        self.caches.drop_slots();
         Ok(Some(after))
     }
 
-    /// [`LogReader::start_past`] for segment `file_id`, which is gone, and every one gone after it.
+    /// Starts the refreshes, as [`LogReader::start_past`], past segment `file_id`, which is gone, and every one gone
+    /// after it. A lookup still answers from the segments below them, and judges the hole.
     pub fn start_past_gone(
         &mut self,
         generation: u32,
@@ -87,7 +100,7 @@ impl LogReader {
             return Ok(None);
         };
         let last = next.file_id - 1;
-        let Some(through) = self.start_past(generation, last)? else {
+        let Some(through) = self.follow_past(generation, last)? else {
             return Ok(None);
         };
         let first = self.end_below(generation, file_id)?.saturating_add(1);

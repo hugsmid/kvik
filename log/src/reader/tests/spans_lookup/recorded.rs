@@ -286,3 +286,25 @@ fn a_segment_below_where_the_reader_started_is_not_let_go_of_by_a_loss_above_it(
     assert!(lost(&r, &w, all[4].file_id));
     assert!(!lost(&r, &w, all[2].file_id));
 }
+
+/// Only the refreshes start past a segment that is gone.
+#[test]
+fn a_reader_started_past_a_segment_that_is_gone_looks_up_the_facts_below_it() {
+    let mut w = Timed::new();
+    w.seal(7);
+    let all = w.sealed();
+    let before = look(&mut w.reader(), &[all_of(1)]).facts.len();
+    let span = w.sequences(all[4]);
+    remove(&w, &all[4..5]);
+    let mut r = w.reader();
+    let run = r.start_past_gone(0, all[4].file_id).unwrap().unwrap();
+    assert_eq!((run.first.sequence, run.last.sequence), span);
+    assert!(!whole(&look(&mut r, &[all_of(1)])));
+    lose(&w, all[4], span);
+    let got = look(&mut r, &[all_of(1)]);
+    assert!(whole(&got));
+    let kept = |f: &&FoundFact| !(span.0..=span.1).contains(&f.position.sequence);
+    assert_eq!(got.facts.iter().filter(kept).count(), got.facts.len());
+    assert!(got.facts.iter().any(|f| f.position.sequence < span.0));
+    assert!(got.facts.len() < before);
+}
