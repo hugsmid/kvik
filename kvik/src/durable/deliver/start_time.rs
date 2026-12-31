@@ -144,13 +144,13 @@ impl StartJob {
         chunks: Option<&Chunks>,
     ) -> Option<Option<LogPos>> {
         let mut reader = crate::durable::start::log_reader(dir, env).ok()?;
-        self.latch.followed_by(&mut reader);
+        let mark = self.latch.followed_by(&mut reader);
         if let Some(c) = chunks {
             reader.serve_through(c.through());
         }
         let lost = |file_id, start, end| {
             let recorded = |f, a, z| self.damaged.covers(f, a, z);
-            self.latch.judge(recorded, file_id, start, end)
+            self.latch.judge(mark, recorded, file_id, start, end)
         };
         let found = reader.position_at(self.at, &lost);
         let _ = reader.close();

@@ -11,10 +11,8 @@ use std::time::Duration;
 
 use kvik_log::writer::share::MOST_CHARGED;
 use kvik_log::writer::{Position as LogPos, Watch};
-use kvik_model::summary::Params;
-use kvik_tree::Level;
-use kvik_tree::set::{DAY, Policy, QUARTER, cover_levels};
-use kvik_tree::write::{Fact, Identity, Merge, Opening, TreeFiles, WriteError, folded_levels};
+use kvik_tree::set::{DAY, Policy};
+use kvik_tree::write::{Fact, Identity, Merge, Opening, TreeFiles, WriteError};
 
 use super::dirty::{Dirty, Key};
 use super::read::{STRETCH_MAX, past_stretch};
@@ -34,8 +32,10 @@ mod maintain;
 pub(crate) mod pace;
 mod settle;
 mod work;
+mod writes;
 
 use work::{Budget, InHand, Task, Unit};
+use writes::{Writes, stored, writes};
 
 /// The checkpoint interval (Q-1423): taken this long after each quarter-hour of wall time.
 pub(crate) const INTERVAL: Duration = Duration::from_secs(15 * 60);
@@ -684,51 +684,6 @@ impl Job {
         }
         Ok(None)
     }
-}
-
-/// The levels a series stores among the folded ones (spec §5.1 density rule, §5.4 for interval series).
-fn stored(p: &Params, levels: &[Level]) -> Vec<Level> {
-    folded_levels(levels)
-        .into_iter()
-        .filter(|l| match l.width {
-            w if w == kvik_tree::MINUTE => p.stores(0),
-            w if w == QUARTER => p.stores(1),
-            _ => false,
-        })
-        .collect()
-}
-
-/// A series a checkpoint writes: its dirty quarter-hours, the levels it stores, and whether one is the finest cover
-/// level (its roll-ups are then recomputed).
-struct Writes {
-    id: u32,
-    quarters: Vec<i64>,
-    levels: Vec<Level>,
-    base: bool,
-}
-
-/// The series of `keys` that store a level and are not in `skip`, in ascending id.
-fn writes(v: &View, keys: &[Key], skip: &BTreeSet<u64>, levels: &[Level]) -> Vec<Writes> {
-    let registry = v.latest().registry();
-    let finest = cover_levels(levels).last().map(|l| l.id);
-    let mut out = Vec::new();
-    for group in keys.chunk_by(|a, b| a.0 == b.0) {
-        let id = group[0].0;
-        let Some(series) = registry.get(id) else {
-            continue;
-        };
-        let stores = stored(&windows::params(&series.def), levels);
-        if stores.is_empty() || skip.contains(&u64::from(id)) {
-            continue;
-        }
-        out.push(Writes {
-            id,
-            quarters: group.iter().map(|k| k.1).collect(),
-            base: stores.iter().any(|l| Some(l.id) == finest),
-            levels: stores,
-        });
-    }
-    out
 }
 
 /// A fact read failing inside a streamed checkpoint, or the tree's write error.
