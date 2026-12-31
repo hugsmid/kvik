@@ -117,3 +117,49 @@ fn quarantine_without_its_file_is_an_a14_error() {
     let (out, res) = g.run("verify --no-lease --format jsonl");
     assert_row(&out, res, "MANIFEST", "error", "A.14");
 }
+
+/// The unlink waits for the readers' leases, so a released segment can stay on disk, and be damaged there. Nothing reads
+/// it and the next release takes it away.
+#[test]
+fn a_released_segment_still_on_disk_and_damaged_is_a_note() {
+    const KVL: &str = "log/00000000-0000000000000002.kvl";
+    let whole = GoldenStore::new().read(KVL);
+    let header = kvik_log::header::HEADER_LEN;
+    let mut in_batch = whole.clone();
+    in_batch[header + 40] ^= 0xFF;
+    let mut in_trailer = whole.clone();
+    *in_trailer.last_mut().unwrap() ^= 0xFF;
+    let cases = [
+        ("whole", whole.clone(), ""),
+        ("a batch", in_batch, "A.14"),
+        ("the trailer", in_trailer, "A.14"),
+        ("cut short", whole[..whole.len() / 2].to_vec(), "A.14"),
+    ];
+    for (case, bytes, clause) in cases {
+        let g = GoldenStore::new();
+        let released = Residence {
+            segments: vec![kvl2_description(&g)],
+            residence: RELEASED_NO_COPY,
+        };
+        append_record(&g, released.to_body());
+        g.write(KVL, &bytes);
+        let (out, _) = g.run("verify --no-lease --format jsonl");
+        let rows = rows_for(&out, KVL);
+        let [row] = rows[..] else {
+            panic!("{case}: {out}")
+        };
+        assert_eq!(
+            json_str_field(row, "result").as_deref(),
+            Some("ok"),
+            "{case}: {row}"
+        );
+        assert_eq!(
+            json_str_field(row, "clause").as_deref(),
+            Some(clause),
+            "{case}: {row}"
+        );
+        assert_eq!(row.contains("released"), case != "whole", "{case}: {row}");
+        assert!(!row.contains("put back"), "{case}: {row}");
+        assert!(!out.contains("\"result\":\"error\""), "{case}: {out}");
+    }
+}
