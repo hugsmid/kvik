@@ -54,6 +54,8 @@ fn step(b: &Base) {
 }
 
 proptest! {
+    // Each case is a store and its waits, over a second.
+    #![proptest_config(ProptestConfig::with_cases(ProptestConfig::default().cases.min(1_024)))]
     #[test]
     fn a_consumer_passes_no_fact_in_silence_and_every_loss_shown_is_recorded(
         kept in listing(),

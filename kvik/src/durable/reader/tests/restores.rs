@@ -579,8 +579,8 @@ fn run(ops: &[Op]) {
 }
 
 proptest! {
-    // A case takes most of a second. `PROPTEST_CASES`, where set, is taken as it is.
-    #![proptest_config(ProptestConfig::with_cases((ProptestConfig::default().cases / 8).max(16)))]
+    // A case takes over a second.
+    #![proptest_config(ProptestConfig::with_cases((ProptestConfig::default().cases / 8).clamp(16, 512)))]
     #[test]
     fn a_kept_reader_answers_as_a_new_one_over_restores_into_the_same_directory(ops in history()) {
         run(&ops);

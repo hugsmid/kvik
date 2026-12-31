@@ -325,6 +325,12 @@ jobs:
     #     configurations (kvik-edge-config) runs at most 2,048: 49 s and
     #     2.8 GB. So about 6 and 3 minutes on a runner three times slower,
     #     plus the build.
+    #   - The property of consumers at holes in the log (kvik-holes-consumers)
+    #     runs at most 1,024 cases, about 1.2 s a case locally on a busy
+    #     machine, two thirds of it waits: about 20 minutes. The one of a
+    #     reader kept across restores (kvik-reader-restores) runs an eighth
+    #     of the cases, at most 512, about 2.6 s a case: about 22 minutes.
+    #     Each plus the build.
     name: deep (${{ matrix.shard }})
     needs: deep-shards
     runs-on: ubuntu-latest
