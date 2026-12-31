@@ -162,7 +162,7 @@ fn a_file_judged_lost_whose_local_file_does_not_open_stays_owed() {
         }
     };
     assert!(
-        matches!(failed, Step::Failed(UploadError::Io(_))),
+        matches!(failed, Step::Failed(UploadError::Unreadable { file, .. }) if file == s1.file_ref()),
         "{failed:?}"
     );
     h.fs.fail_opens(None);

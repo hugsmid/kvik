@@ -98,7 +98,7 @@ enum Step {
     /// The calls in flight are polled; a complete call is seen when its flag (cycled) is set.
     Poll(Vec<bool>),
     /// The positions of the `n`-th complete call with positions (cycled), through as many more calls, are lost, and
-    /// reported lost through as many more positions as the third field says (Q-937);
+    /// reported lost through as many more positions as the third field says;
     /// then a poll, and a call for each series and offset, of one reading that far below its old reference, the
     /// lowest first.
     Lose(usize, u8, u8, Vec<bool>, Vec<u8>),

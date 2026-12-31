@@ -523,3 +523,31 @@ fn a_segment_gone_unnoticed_is_not_forgotten_by_builds_that_fail() {
     assert!(whole(&got) && !got.facts.is_empty());
     assert!(r.caches.away.is_empty());
 }
+
+/// Q-13864: a mark that went back leaves a segment of its generation above it, which no build takes.
+#[test]
+fn a_segment_back_above_an_older_mark_has_no_summary_built_again() {
+    let mut w = Timed::new();
+    w.seal_in(4, 1);
+    let old = w.fs.read(&w.path_of(MARK)).unwrap();
+    let named = w.mark().file_id;
+    w.seal_in(8, 1);
+    let all = w.sealed();
+    let above = *all.iter().rfind(|n| n.file_id > named + 1).unwrap();
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    look(&mut r, &[all_of(9)]);
+    let (needs, below) = (times_of(&w, above), times_of(&w, all[1]));
+    let bytes = w.fs.read(&w.path(above)).unwrap();
+    remove(&w, &[above]);
+    assert!(look(&mut r, &needs).facts.is_empty());
+    put_back(&w, above, &bytes);
+    *seen.mark.lock().unwrap() = Some(old);
+    seen.take();
+    let before = r.caches.vanished();
+    for _ in 0..20 {
+        assert!(!look(&mut r, &below).facts.is_empty());
+    }
+    let (dropped, listings) = (r.caches.vanished() - before, seen.take().2);
+    assert!(dropped <= 2 && listings <= 2, "{dropped}, {listings}");
+    assert!(r.caches.away.contains(&(above.generation, above.file_id)));
+}

@@ -57,9 +57,9 @@ impl Regions {
         n
     }
 
-    /// The reports of `found` a region stands for that no lost range of `recorded` holds whole. A find runs to the mark
-    /// where no batch follows its region in the segment, so past what the examination records of that segment (Q-12743);
-    /// it may have taken in a find of any later segment.
+    /// The reports of `found` a region stands for that no lost range of `recorded` holds whole. A find runs to
+    /// the next batch read, or to the mark with none, so it can pass what the examination records of its segment
+    /// (Q-12743), and it may have taken in a find of any later segment.
     pub(crate) fn unrecorded_finds(
         &self,
         found: &[LossReport],

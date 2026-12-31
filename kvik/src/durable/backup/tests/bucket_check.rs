@@ -69,6 +69,11 @@ impl Watch {
         lock(&self.wakers).drain(..).for_each(Waker::wake);
     }
 
+    fn free_only(&self, op: Op) {
+        lock(&self.held).retain(|(o, _)| *o != op);
+        lock(&self.wakers).drain(..).for_each(Waker::wake);
+    }
+
     fn refuse(&self, op: Op, key: &str) {
         lock(&self.refused).push((op, key.into()));
     }

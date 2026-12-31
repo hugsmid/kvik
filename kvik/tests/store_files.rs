@@ -187,9 +187,14 @@ fn modes_of_a_new_store(dir: &Path, env: Env) -> BTreeMap<PathBuf, u32> {
         std::thread::sleep(Duration::from_millis(10));
     }
     let r = Reader::open(ReaderConfig::new(dir).env(env)).unwrap();
-    let out = modes(dir);
+    let open = modes(dir);
     drop(r);
     shut(s);
+    // While the store runs a file can be seen before its mode is set, or be renamed: only what a close takes away is
+    // judged as it was then.
+    let mut out = modes(dir);
+    let gone = |p: &Path| p.extension().is_some_and(|x| x == "lease" || x == "slot");
+    out.extend(open.into_iter().filter(|(p, _)| gone(p)));
     for ext in ["kvl", "lease", "slot"] {
         let mut names = out.keys().filter_map(|p| p.extension());
         assert!(names.any(|x| x == ext), "no .{ext} file");

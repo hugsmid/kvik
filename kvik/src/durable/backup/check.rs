@@ -102,7 +102,9 @@ impl Checker {
     /// under a file's key is for the check to find, as that takes the file out of the queue (Q-12777).
     pub(super) fn one_file(&self, e: &UploadError) -> bool {
         match e {
-            UploadError::LocalHash { .. } | UploadError::TooLarge { .. } => true,
+            UploadError::LocalHash { .. }
+            | UploadError::TooLarge { .. }
+            | UploadError::Unreadable { .. } => true,
             UploadError::Verify(VerifyError::Sink(SinkError::Exists { key })) => {
                 matches!(self.keys.parse(key), Some(ObjectName::File { .. }))
             }

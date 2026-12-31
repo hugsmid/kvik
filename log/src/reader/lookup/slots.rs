@@ -391,8 +391,8 @@ impl LogReader {
 
     /// Whether a segment whose slot was forgotten is there again, by its sealed name (Q-13864); [`AWAY_TRIED`] are tried a
     /// call, in turn. It stays one to try until the summary holds it: it may leave again before that is built. One between
-    /// the slot of `last` and the mark's is left to be met by name; a mark of no segment has none. One released since is not looked for, and the manifest, as held
-    /// then, says so.
+    /// the slot of `last` and the mark's is left to be met by name; a mark of no segment has none. One no build takes
+    /// under this mark asks for none, and one released since is not looked for: the manifest, as held then, says so.
     fn one_is_back(&mut self, last: SegmentName, mark: &MarkSlot) -> bool {
         if self.caches.away.is_empty() {
             return false;
@@ -424,7 +424,7 @@ impl LogReader {
                 && matches!(self.open_sealed(name), Ok(Some(_)))
             {
                 self.gone.is_back(n);
-                if file_id <= last.file_id || file_id > mark.file_id {
+                if up_to(&name, mark) && (file_id <= last.file_id || file_id > mark.file_id) {
                     self.caches.back.push(name);
                     back = true;
                 }

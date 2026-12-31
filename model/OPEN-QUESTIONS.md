@@ -3339,9 +3339,16 @@ at 64 cases, and with that seed in 10 runs of 12.
 **Decided.** The report ends before the next batch the read returns, in whatever segment (`spec.md` §3 Recovery rule 2,
 "to the next valid batch"), as the closed range does (Q-938); at the tail it ends at the mark, as before. A region that
 lost no position gives no report. The scan below a seed stops at the seed's batch and so cannot see where a region after
-it ends: it leaves that region to the start's own pass, which reads on from the seed.
+it ends: it notes no loss that begins above the seed, since the start's own pass reads on from the seed and reports
+those. A region it meets with no batch after it, the seed's own batch damaged, ends at the seed's position at the latest.
+**Limit.** With the scan in the background, damage that lands after the pass has read the bytes and before the scan does
+is met by the scan alone. Where the loss begins above the seed, `losses()` does not report it in that run and health is
+degraded by the region counted (`LocalDataUnreadable`); the next start reports it. This is the accepted limit of
+`spec.md` §3 Recovery rule 2 for bytes the writer's process has already read. A loss that begins at or below the seed is
+reported, up to the seed at the latest where no batch follows it.
 Tests: `damage_to_the_last_batch_of_a_sealed_segment_loses_only_that_batch`,
-`a_loss_at_a_sealed_segments_end_and_a_recorded_one_after_it_are_reported_by_every_start`
+`a_loss_at_a_sealed_segments_end_and_a_recorded_one_after_it_are_reported_by_every_start`,
+`a_seed_on_the_damaged_last_batch_of_its_segment_loses_only_that_batch`
 (`kvik/src/durable/seed/tests/segment_end.rs`),
 `an_open_ended_region_and_its_report_end_before_the_next_batch_of_the_part`,
 `damage_to_the_last_batch_of_two_sealed_segments_is_two_losses_and_a_replay_is_recorded`;
@@ -18245,7 +18252,7 @@ forgotten none pays nothing (`a_vanished_segment_that_is_back_is_read_by_a_reade
 `a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_and_finds_one_that_is_back`,
 `a_segment_gone_again_before_the_summary_is_built_is_read_once_it_is_back`,
 `a_segment_gone_unnoticed_when_the_summary_is_built_again_is_read_once_it_is_back`,
-`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`, 
+`a_segment_that_is_back_above_the_last_one_of_the_summary_is_read`,
 `the_last_segment_that_is_back_under_a_mark_of_no_segment_is_read`, `a_lookup_through_the_spans_equals_the_walk`,
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or

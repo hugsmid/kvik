@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
@@ -340,12 +341,18 @@ impl FillHold {
     }
 }
 
+/// What is done to a file on the file system beneath.
+pub type Then = fn(&dyn Fs, &Path);
+type OnOpen = (PathBuf, Arc<AtomicUsize>, Then);
+
 /// A file system that records every call that could change a file or take a lock, with its path.
 #[derive(Debug, Clone)]
 pub struct Recording {
     inner: Arc<dyn Fs>,
     hold: Option<Arc<FillHold>>,
     vanish: Vec<PathBuf>,
+    /// Calls for each file whose opens are watched, with how many came so far.
+    on_open: Vec<OnOpen>,
     pub log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
 }
 
@@ -363,6 +370,7 @@ impl Recording {
             inner,
             hold: None,
             vanish: Vec::new(),
+            on_open: Vec::new(),
             log: Arc::default(),
         }
     }
@@ -371,6 +379,15 @@ impl Recording {
     pub fn vanishing(inner: Arc<dyn Fs>, vanish: Vec<PathBuf>) -> Self {
         Recording {
             vanish,
+            ..Recording::new(inner)
+        }
+    }
+
+    /// [`Recording::new`] that does each `then` to its file as the file is opened for the third time.
+    pub fn at_third_open(inner: Arc<dyn Fs>, then: Vec<(PathBuf, Then)>) -> Self {
+        let on_open = then.into_iter().map(|(p, f)| (p, Arc::default(), f));
+        Recording {
+            on_open: on_open.collect(),
             ..Recording::new(inner)
         }
     }
@@ -392,6 +409,11 @@ impl Fs for Recording {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
         if mode != OpenMode::Read {
             self.note("open for writing", path);
+        }
+        for (_, n, then) in self.on_open.iter().filter(|(p, ..)| p == path) {
+            if n.fetch_add(1, Ordering::SeqCst) == 2 {
+                then(&*self.inner, path);
+            }
         }
         let inner = self.inner.open(path, mode)?;
         Ok(Box::new(RecordingFile {
