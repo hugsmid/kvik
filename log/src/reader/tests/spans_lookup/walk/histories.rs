@@ -587,3 +587,20 @@ fn a_time_in_a_segment_that_is_back_and_cut_since_is_answered_as_a_new_reader_do
     ];
     through_as_of(ops, (4 << 20, None)).unwrap();
 }
+
+/// The last lookup reads the segment in use and is cut short, so it gives nothing of it; the restore takes that segment.
+#[test]
+fn a_reader_whose_lookup_was_cut_short_stands_by_what_it_read_over_a_restore() {
+    let one = Some(Ask { series: 1, ..ALL });
+    let ops = vec![
+        (Op::Remove(195), None, vec![]),
+        (Op::Lose(21_438), one, vec![]),
+        (Op::LosePart(0, false), None, vec![]),
+        (Op::Seal, None, vec![(0, 0)]),
+        (Op::Return(0), None, vec![]),
+        (Op::Write(1, 1, 0), one, vec![]),
+        (Op::Restore, None, vec![]),
+        (Op::Tell(0, false), None, vec![]),
+    ];
+    through_as_of(ops, (448, None)).unwrap();
+}

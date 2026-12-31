@@ -587,6 +587,13 @@ fn look(
     }
     let files: BTreeMap<Position, u64> = h.facts.iter().map(|f| (f.at, f.file_id)).collect();
     l.took.extend(got.facts.iter().map(|f| files[&f.position]));
+    if got.complete.contains(&false) {
+        // An answer cut short may leave out facts that were read.
+        let here = h.w.sealed().into_iter().map(|n| n.file_id);
+        let here = here.chain([h.w.mark().file_id]);
+        l.took
+            .extend(here.filter(|id| l.r.caches.stood.contains_key(id)));
+    }
     if let Some(spans) = l.r.caches.spans() {
         let names = spans.present().filter_map(|k| spans.name(k));
         l.knew.extend(names.map(|n| n.file_id));

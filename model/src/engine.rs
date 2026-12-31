@@ -4244,7 +4244,9 @@ impl Model {
             let mut released = false;
             let mut flush = None;
             for (p, e) in v.entries.range(next..) {
-                if !local.contains(p) {
+                // One recorded lost is passed over for its reset point.
+                let gone = lost.iter().any(|(a, b)| a <= p && p <= b);
+                if !local.contains(p) && !gone {
                     released = true;
                     break;
                 }
@@ -4255,7 +4257,7 @@ impl Model {
                 let fact = e
                     .fact()
                     .filter(|f| routed(&c.decl, &v.routes, f))
-                    .filter(|_| !lost.iter().any(|(a, b)| a <= p && p <= b));
+                    .filter(|_| !gone);
                 if fact.is_some()
                     && let Some(rp) = pending
                 {
