@@ -10,6 +10,8 @@ use kvik_backup::fake::{MemSink, block_on};
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 use proptest::prelude::*;
 
+use crate::durable::lock;
+use crate::durable::read::cut;
 use crate::durable::read::live::tests::{Held, apply};
 use crate::durable::restore::open_tests::{Rig, SRC, emit, gauge, settle_seed_files, shut, source};
 use crate::read::{LiveId, LiveOptions, Query, Selection};
@@ -299,6 +301,40 @@ fn a_catch_up_begun_before_a_restore_sends_no_set_aside_fact() {
         assert_eq!(held[&t].tail, every_fact(&new), "begun {begun}");
         shut(s);
     }
+}
+
+/// The new log reader gives cut ids again: a view of before that ends later releases none of the new one's cuts, and
+/// a read under it keeps nothing for the calls of the restored store, whose manifest epochs start again.
+#[test]
+fn a_view_of_before_a_restore_neither_releases_a_cut_nor_keeps_a_read_after_it() {
+    let r = Rig::new();
+    let sink = backed_up_then_more(&r);
+    let kept = reader(&r);
+    let d = kept.durable().unwrap().unwrap();
+    for _ in 0..8 {
+        r.clock.advance(TICK);
+        d.snapshot().unwrap();
+    }
+    let old = d.snapshot().unwrap();
+    restore_over(&r, &sink, false, || {});
+    let s = write_on(&r);
+    let new = (0..20)
+        .map(|_| {
+            r.clock.advance(TICK);
+            d.snapshot().unwrap()
+        })
+        .find(|v| v.cut().id == old.cut().id)
+        .expect("the new log reader gives the id again");
+    let live = || cut::check(d.lock().log.as_mut().unwrap(), new.cut());
+    assert!(live().is_ok());
+    let _ = d.compacted_latest(&old, 1);
+    assert!(lock(&d.compacted_latest).is_none());
+    drop(old);
+    d.release_dropped();
+    assert!(live().is_ok());
+    d.compacted_latest(&new, 1).unwrap();
+    assert!(lock(&d.compacted_latest).is_some());
+    shut(s);
 }
 
 #[test]

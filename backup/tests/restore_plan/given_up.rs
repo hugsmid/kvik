@@ -149,3 +149,16 @@ fn a_covered_segment_with_no_copy_below_a_carried_end_is_passed_where_a_copied_o
     assert_eq!(of(&[1, 3], false), not_copied(2));
     assert_eq!(of(&[1, 2], true), not_copied(3));
 }
+
+/// Its positions past the end that a restore took of its generation are set aside, so not this restore's loss.
+#[test]
+fn a_covered_segment_past_a_carried_end_is_not_named_lost() {
+    let mut h = History::new(1);
+    let files = [(seg(0, 1, 1, 10), 1), (seg(0, 2, 11, 20), 2)];
+    h.push(read_record((0, 20), &files).to_body());
+    h.seal(seg(0, 3, 21, 30)).seal(seg(1, 4, 1, 10)).copy(4);
+    publish(&mut h, compacted(1, 21, 30));
+    let p = plan_of(&h);
+    assert_eq!(p.record.restored_end, (1, 10));
+    assert_eq!(named(&p), []);
+}

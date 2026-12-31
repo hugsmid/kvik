@@ -146,7 +146,7 @@ impl Session {
                 _ => None,
             })
             .min()
-            .filter(|_| !again)
+            // Begun again, no start is left: the first batch took each, and none opens after it.
             .unwrap_or_default();
         // A start below the kept log is told `Lagged` to the last released position at the first batch (Q-8305).
         let released = r.released_through()?.filter(|t| *t > low);
