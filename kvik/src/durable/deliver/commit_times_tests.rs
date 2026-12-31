@@ -757,3 +757,90 @@ fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
         w.shut();
     }
 }
+
+/// The position a batch of one reading ends at, committed `secs` from now.
+fn emit_in(store: &crate::Store, w: (&crate::env::ManualClock, &Hub), secs: u64) -> LogPos {
+    let (clock, hub) = w;
+    clock.advance(Duration::from_secs(secs));
+    let r = crate::Reading::new(SeriesId(1), clock.wall(), crate::Value::F64(1.0));
+    block_on(store.emit(&[r])).unwrap();
+    hub.run_quiet(|d, c| {
+        d.pump(c);
+        d.head
+    })
+}
+
+/// A start ahead of the clock: a batch committed before it during the read answers, though it is no longer held.
+#[test]
+fn a_batch_taken_and_let_go_while_a_start_is_read_for_makes_the_take_read_again() {
+    let mut w = keeping(1);
+    emits(&mut w, 3);
+    KEEP_AT_OPEN.set(Some(1));
+    w.step(&Step::Directory(usize::MAX));
+    KEEP_AT_OPEN.set(None);
+    assert!(w.store().stats().ingest.start_seeded);
+    let before = slow_path(&w);
+    let start = Start::Time(crate::Timestamp(w.clock.wall().0 + 5_000_000_000));
+    let reading = Pause::new(&w.dir, Point::StartRead);
+    let hub = hub_of(&w);
+    let want = std::thread::scope(|t| {
+        let store = w.store();
+        let taker = t.spawn(move || block_on(store.consumer("c", start, Select::None)).unwrap());
+        reading.reached();
+        let want = emit_in(store, (&w.clock, &hub), 1);
+        for _ in 0..3 {
+            emit_in(store, (&w.clock, &hub), 10);
+        }
+        let held = hub.run_quiet(|d, _| d.index.floor()).unwrap();
+        assert!(held.at > want, "{held:?}");
+        reading.release();
+        drop(taker.join().unwrap());
+        want
+    });
+    assert_eq!(slow_path(&w), before + 2);
+    assert_eq!(cursor(&w, "c"), crate::durable::index::pos(want));
+    w.shut();
+}
+
+#[test]
+fn a_consumer_being_taken_is_in_use_while_its_start_is_read_for_again() {
+    let mut w = keeping(2);
+    let times = emits(&mut w, 8);
+    let start = Start::Time(crate::Timestamp(times[3]));
+    let committed = Pause::new(&w.dir, Point::TakeCommitted);
+    std::thread::scope(|t| {
+        let store = w.store();
+        let emits = Select::Ids(vec![SeriesId(3)]);
+        let taker = t.spawn(move || block_on(store.consumer("old", start, emits)).unwrap());
+        committed.reached();
+        hub_of(&w).run_quiet(|d, _| d.voids += 1);
+        let reading = Pause::new(&w.dir, Point::StartRead);
+        committed.release();
+        reading.reached();
+        let again = block_on(store.consumer("old", start, Select::None)).map(drop);
+        assert!(
+            matches!(again, Err(crate::error::ConsumerError::InUse(_))),
+            "{again:?}"
+        );
+        reading.release();
+        taker.join().unwrap();
+    });
+    w.shut();
+}
+
+#[test]
+fn an_age_the_log_could_not_be_read_for_is_read_for_again() {
+    let mut w = keeping(2);
+    let mut c = block_on(w.store().consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::All))).unwrap();
+    let times = emits(&mut w, 8);
+    assert!(c.try_next().unwrap().is_some());
+    let age = || w.store().consumer_stats("c").unwrap().cursor_age;
+    w.fs.fail_reads(Some("log/"));
+    assert_eq!(age(), None);
+    w.fs.fail_reads(None);
+    let since = w.clock.wall().0 - times[0];
+    assert_eq!(age(), Some(Duration::from_nanos(since as u64)));
+    drop(c);
+    w.shut();
+}

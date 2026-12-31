@@ -51,6 +51,39 @@ fn a_void_takes_back_the_batch_found_only_where_it_lies_above_the_void() {
     assert_eq!(found(&kept), Some((4, Some(20))));
 }
 
+/// The last batch of the generation may be lost or released.
+#[test]
+fn a_generation_follows_a_position_only_where_a_batch_is_read_to_end_there() {
+    let batch = |generation, sequence, commit_time| {
+        let p = LogPos {
+            generation,
+            sequence,
+        };
+        ReadEvent::Batch(ReadBatch {
+            file_id: 1,
+            offset: 0,
+            first: p,
+            last: p,
+            commit_time,
+            content: BatchContent {
+                first_sequence: sequence,
+                received_at: commit_time,
+                items: Vec::new(),
+            },
+        })
+    };
+    for (last, want) in [(5, Some(100)), (4, None)] {
+        let mut f = super::FirstAbove::new(LogPos {
+            generation: 0,
+            sequence: 5,
+        });
+        for e in [batch(0, last, 50), batch(1, 1, 100)] {
+            f.take(&e);
+        }
+        assert_eq!(f.time(), want, "a batch ends at {last}");
+    }
+}
+
 #[test]
 fn a_batch_acknowledged_and_not_yet_taken_counts_from_its_commit() {
     let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());

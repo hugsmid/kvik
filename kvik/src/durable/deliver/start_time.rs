@@ -180,18 +180,11 @@ impl Hub {
 fn read_back(dir: &Path, env: &Env, through: LogPos, at: i64) -> Option<LogPos> {
     let mut span = BACK_WINDOW;
     loop {
-        // Only batches committed by `at` can answer; a void drops those it passes over.
         let mut commits: Vec<LogPos> = Vec::new();
         let whole = read_window((dir, env), through, span, |events| {
-            for e in events {
-                match e {
-                    ReadEvent::Batch(b) if b.last <= through && b.commit_time <= at => {
-                        commits.push(b.last)
-                    }
-                    ReadEvent::Void { above, .. } => commits.retain(|p| p <= above),
-                    _ => {}
-                }
-            }
+            events
+                .iter()
+                .for_each(|e| committed_by(&mut commits, e, through, at));
         })?;
         if let Some(p) = commits.last() {
             return Some(*p);
@@ -200,5 +193,53 @@ fn read_back(dir: &Path, env: &Env, through: LogPos, at: i64) -> Option<LogPos> 
             return None;
         }
         span = span.saturating_mul(2);
+    }
+}
+
+/// Adds to `commits` the end of a batch up to `through` committed by `at`; a void drops those it passes over.
+fn committed_by(commits: &mut Vec<LogPos>, e: &ReadEvent, through: LogPos, at: i64) {
+    match e {
+        ReadEvent::Batch(b) if b.last <= through && b.commit_time <= at => commits.push(b.last),
+        ReadEvent::Void { above, .. } => commits.retain(|p| p <= above),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kvik_log::content::BatchContent;
+    use kvik_log::reader::{ReadBatch, VoidCause};
+
+    use super::*;
+
+    #[test]
+    fn a_batch_a_void_took_back_answers_for_no_start() {
+        let p = |sequence| LogPos {
+            generation: 0,
+            sequence,
+        };
+        let batch = |sequence, commit_time| {
+            ReadEvent::Batch(ReadBatch {
+                file_id: 1,
+                offset: 0,
+                first: p(sequence),
+                last: p(sequence),
+                commit_time,
+                content: BatchContent {
+                    first_sequence: sequence,
+                    received_at: commit_time,
+                    items: Vec::new(),
+                },
+            })
+        };
+        let void = ReadEvent::Void {
+            above: p(2),
+            cause: VoidCause::Recovery { entry: p(3) },
+        };
+        let mut commits = Vec::new();
+        for e in [batch(1, 10), batch(2, 20), batch(3, 30), void, batch(3, 99)] {
+            committed_by(&mut commits, &e, p(9), 40);
+        }
+        assert_eq!(commits, [p(1), p(2)]);
     }
 }
