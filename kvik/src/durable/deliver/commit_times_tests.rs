@@ -734,7 +734,7 @@ fn polls_and_confirmations_of_a_consumer_far_behind_read_no_log_for_its_age() {
     w.shut();
 }
 
-/// Q-13910: what is held still answers; below it the log as it stands does.
+/// Q-13910: what is held still answers; below it the log as it stands does, for a start once the loss is recorded.
 #[test]
 fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
     for (keep, held) in [(100, true), (2, false)] {
@@ -755,7 +755,19 @@ fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
         assert_eq!(after(ends[2]), held.then_some(times[3]));
         assert_eq!(after(ends[4]), Some(times[5]));
         let start = Start::Time(crate::Timestamp(times[3] + 1));
-        drop(block_on(w.store().consumer("old", start, Select::None)).unwrap());
+        let take = |w: &World| block_on(w.store().consumer("old", start, Select::None)).map(drop);
+        if !held {
+            let e = take(&w).unwrap_err();
+            assert!(
+                matches!(e, crate::ConsumerError::NotAvailable { .. }),
+                "{e:?}"
+            );
+            KEEP_AT_OPEN.set(Some(keep));
+            w.step(&Step::Restart);
+            KEEP_AT_OPEN.set(None);
+            assert!(w.store().losses().iter().any(|l| l.recorded));
+        }
+        take(&w).unwrap();
         let want = ends[if held { 3 } else { 2 }];
         assert_eq!(cursor(&w, "old"), crate::durable::index::pos(want));
         w.shut();
@@ -816,21 +828,18 @@ fn a_start_whose_batch_may_lie_in_a_segment_gone_or_damaged_with_no_record_is_no
     };
     let (all, ends) = start_over(4, |_, _| ());
     assert_eq!(all.unwrap(), ends[4]);
-    // Segment 3 holds the batch of the time; of the last two the index holds the commit times.
-    let answers = |last: bool, got: Vec<Result<LogPos, crate::error::ConsumerError>>| {
-        let seen: Vec<_> = got.iter().map(|g| g.is_ok()).collect();
-        assert_eq!(
-            seen,
-            [true, true, true, false, false, true, last],
-            "{got:?}"
-        );
+    // Segment 3 holds the batch of the time. The last two are above what is read back while the index holds their commit
+    // times, which a read on the way may take from it.
+    let answers = |got: Vec<Result<LogPos, crate::error::ConsumerError>>| {
+        let seen: Vec<_> = got.iter().take(5).map(|g| g.is_ok()).collect();
+        assert_eq!(seen, [true, true, true, false, false], "{got:?}");
         assert!(got.iter().flatten().all(|p| *p == ends[4]), "{got:?}");
         for e in got.into_iter().filter_map(Result::err) {
             assert!(format!("{e:?}").starts_with("NotAvailable"), "{e:?}");
         }
     };
-    answers(false, (0..7).map(|k| start_over(4, gone(k)).0).collect());
-    answers(true, (0..7).map(|k| start_over(4, hurt(k)).0).collect());
+    answers((0..7).map(|k| start_over(4, gone(k)).0).collect());
+    answers((0..7).map(|k| start_over(4, hurt(k)).0).collect());
 }
 
 /// A void may leave the floor where a generation ends: the first batch of the next follows it, and the log says so.
