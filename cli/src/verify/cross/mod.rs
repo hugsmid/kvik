@@ -13,6 +13,7 @@ mod derived;
 
 use derived::{check_chunk_indexes, check_derived, check_label_parts, check_tree_roots};
 
+use super::checks::{Held, damaged_but_held};
 use super::{CompactedInfo, LogSegmentInfo, ResultKind, StoreSummary, VerifyRow};
 
 /// Adds to a failed row that live compacted `files` hold what no loss names, and what ends the failure (Q-13548).
@@ -25,20 +26,27 @@ fn held_by(row: &mut VerifyRow, files: &str) {
 
 const WRONG_HASH: &str = "SHA-256 disagrees with MANIFEST 0x22 record";
 
-/// Judges each listed segment whose bytes are not those listed but whose positions are all held elsewhere: a note where
-/// recorded losses name them all, else an error, as in health. Before the checks across files, whose findings on the
-/// row stand: a gap before a segment is not in its listed range.
+/// Judges each listed segment whose bytes are not those listed but that is released or whose positions are all held
+/// elsewhere: a note where it is released or recorded losses name them all, else an error. Before the checks across
+/// files, whose findings on the row stand: a gap before a segment is not in its listed range.
 fn judge_held_segments(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSummary) {
     for seg in &summary.log_segments {
-        if let Some(files) = super::checks::damaged_but_held(summary, seg)
+        if let Some(held) = damaged_but_held(summary, seg)
             && let Some(row) = rows.get_mut(&seg.path)
         {
-            match files {
-                Some(files) => {
+            match held {
+                Held::In(files) => {
                     row.fail(ResultKind::Error, "A.14", WRONG_HASH);
                     held_by(row, &files);
                 }
-                None => row.excuse("A.14", WRONG_HASH, "its positions are all recorded as lost"),
+                Held::Lost => {
+                    row.excuse("A.14", WRONG_HASH, "its positions are all recorded as lost");
+                }
+                Held::Released => row.excuse(
+                    "A.14",
+                    WRONG_HASH,
+                    "the segment is released, and nothing reads it",
+                ),
             }
         }
     }
@@ -269,12 +277,13 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
                 manifest_kvl.insert((desc.generation, desc.file_id));
                 let rel = format!("log/{:08x}-{:016x}.kvl", desc.generation, desc.file_id);
                 let holders = || super::checks::holders(&man.catalogue, desc);
+                let released = man.catalogue.released().contains_key(&desc.file_ref());
                 if let Some(seg) = local_kvl.get(&(desc.generation, desc.file_id)) {
                     if let Some(h) = seg.sha256
                         && h != desc.hash
                         && let Some(row) = rows.get_mut(&seg.path)
                     {
-                        if holders().is_none() {
+                        if !released && holders().is_none() {
                             row.fail(ResultKind::Error, "A.14", WRONG_HASH);
                         }
                     } else if let (Some(first), Some(last)) =
@@ -288,7 +297,7 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
                             "segment sequence range disagrees with MANIFEST record",
                         );
                     }
-                } else if on_hot && !man.catalogue.released().contains_key(&desc.file_ref()) {
+                } else if on_hot && !released {
                     let mut r = VerifyRow::ok(rel.clone(), "log-segment");
                     let lost = desc.range.filter(|(first, last)| {
                         let mut of = lost_in_bucket.iter();

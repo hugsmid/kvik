@@ -28,11 +28,18 @@ pub(crate) fn holders(c: &Catalogue, d: &FileDescription) -> Option<Option<Strin
     Some(Some(files.join(", ")))
 }
 
-/// [`holders`] of the sealed segment `seg` where its bytes are no longer those the manifest lists.
-pub(crate) fn damaged_but_held(
-    summary: &StoreSummary,
-    seg: &LogSegmentInfo,
-) -> Option<Option<String>> {
+/// Why a listed segment whose bytes are not those listed is no loss of facts.
+pub(crate) enum Held {
+    /// It is released: nothing reads it, and what is left of it goes with the next release (A.12).
+    Released,
+    /// Recorded losses name every position of it.
+    Lost,
+    /// These live compacted files hold what no loss names.
+    In(String),
+}
+
+/// How the facts of the sealed segment `seg` are [`Held`] where its bytes are no longer those the manifest lists.
+pub(crate) fn damaged_but_held(summary: &StoreSummary, seg: &LogSegmentInfo) -> Option<Held> {
     let c = &summary.manifest.as_ref()?.catalogue;
     let f = FileRef {
         kind: kind::LOG_SEGMENT,
@@ -40,7 +47,13 @@ pub(crate) fn damaged_but_held(
     };
     let d = &c.file(f)?.description;
     let changed = seg.sealed && d.generation == seg.generation && seg.sha256? != d.hash;
-    changed.then(|| holders(c, d))?
+    if !changed {
+        return None;
+    }
+    if c.released().contains_key(&f) {
+        return Some(Held::Released);
+    }
+    holders(c, d).map(|files| files.map_or(Held::Lost, Held::In))
 }
 
 /// Fails each segment's region or gap that the recorded log-scoped losses do not cover, and notes the covered
