@@ -364,6 +364,7 @@ fn crash_at_each_write(mode: RestoreMode) {
         let r = Rig {
             fs: base.fs.snapshot(),
             clock: base.clock.clone(),
+            envs: base.envs.clone(),
         };
         let sink = copy_of(&bucket);
         r.fs.crash_after(n);

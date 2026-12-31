@@ -36,6 +36,8 @@ pub(crate) fn settle(s: &Store) {
 pub(crate) struct Rig {
     pub fs: MemFs,
     pub clock: ManualClock,
+    /// Environments made: each draws ids of its own, as no two processes share one.
+    pub envs: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Rig {
@@ -43,6 +45,7 @@ impl Rig {
         Rig {
             fs: MemFs::new(),
             clock: ManualClock::new(Timestamp(1_767_225_600_000_000_000)),
+            envs: Default::default(),
         }
     }
 
@@ -50,6 +53,8 @@ impl Rig {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         env.background_timers = false;
+        let made = self.envs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        env.entropy = Arc::new(crate::env::FixedEntropy::new((made << 24) + 1));
         env
     }
 

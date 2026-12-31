@@ -317,6 +317,7 @@ fn a_stop_at_any_file_operation_then_restart_and_attach_reach_idle() {
         let run = Rig {
             fs: clean.snapshot(),
             clock: r.clock.clone(),
+            envs: r.envs.clone(),
         };
         let s = open(&run);
         let sink = Arc::new(MemSink::new());
