@@ -350,6 +350,8 @@ fn copy_of(sink: &MemSink) -> Arc<MemSink> {
 
 /// A crash at each write of a restore leaves either no openable store or one serving every restored fact; calling
 /// the restore again then finishes it (`spec.md` §8 Restore, Failures and end), unless a full one's store has opened.
+/// A restored mark names no boot, so §3 Recovery rule 1 holds from the store's first start on, not before: a remount
+/// here is no case of its own.
 fn crash_at_each_write(mode: RestoreMode) {
     let base = Rig::new();
     let ids = {
@@ -361,17 +363,14 @@ fn crash_at_each_write(mode: RestoreMode) {
     let mut n = 0;
     loop {
         let mut opened_end = None;
-        let r = Rig {
-            fs: base.fs.snapshot(),
-            clock: base.clock.clone(),
-            envs: base.envs.clone(),
-        };
+        let r = base.copy();
         let sink = copy_of(&bucket);
         r.fs.crash_after(n);
         let first = r.restore_as(DST, sink.clone(), mode.clone());
         let crashed = r.fs.crashed();
         r.fs.power_loss();
         r.fs.restart();
+        r.boot.reboot();
         if !crashed {
             first.unwrap();
             assert!(n > 0);

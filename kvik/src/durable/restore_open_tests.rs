@@ -20,7 +20,7 @@ mod carried;
 
 use super::*;
 use crate::durable::compact::job::Shared;
-use crate::env::ManualClock;
+use crate::env::{BootId, FixedBootId, ManualClock};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Fact, Reading, SeriesId, Value};
@@ -40,6 +40,7 @@ pub(crate) struct Rig {
     pub clock: ManualClock,
     /// Environments made: each draws ids of its own, as no two processes share one.
     pub envs: Arc<std::sync::atomic::AtomicU64>,
+    pub boot: FixedBootId,
 }
 
 impl Rig {
@@ -48,12 +49,29 @@ impl Rig {
             fs: MemFs::new(),
             clock: ManualClock::new(Timestamp(1_767_225_600_000_000_000)),
             envs: Default::default(),
+            boot: FixedBootId::new(Some([1; 16])),
+        }
+    }
+
+    /// These files at this moment, on a machine of their own.
+    pub fn copy(&self) -> Rig {
+        self.with(&self.fs)
+    }
+
+    /// [`Rig::copy`] with the files of `fs`.
+    pub fn with(&self, fs: &MemFs) -> Rig {
+        Rig {
+            fs: fs.snapshot(),
+            clock: self.clock.clone(),
+            envs: self.envs.clone(),
+            boot: FixedBootId::new(self.boot.current()),
         }
     }
 
     pub fn env(&self) -> Env {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
+        env.boot = Arc::new(self.boot.clone());
         env.background_timers = false;
         let made = self.envs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         env.entropy = Arc::new(crate::env::FixedEntropy::new((made << 24) + 1));

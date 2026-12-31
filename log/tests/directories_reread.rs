@@ -180,6 +180,7 @@ fn a_crash_at_each_write(place: usize) {
                 let mut r = reread_to_a_crash(place, shape, Some(n));
                 if power {
                     r.fs.power_loss_partial(n as u64);
+                    r.boot += 1;
                 } else {
                     r.fs.restart();
                 }

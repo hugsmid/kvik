@@ -507,11 +507,11 @@ fn a_description_matching_its_layout_opens_without_a_registry() {
 #[test]
 fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_opens_degraded_naming_it()
  {
-    let r = released_store("released-unreadable");
+    let mut r = released_store("released-unreadable");
     let files = kvc_files(&r);
     // The first file holds no definition; the registry file stays whole (Q-7855).
     r.fs.poke(files.first().unwrap(), 64, b"XXXXXXXX");
-    r.fs.power_loss();
+    r.power_loss();
     let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
     let named = match w.health() {
         Health::Degraded { reasons } => reasons
@@ -595,7 +595,7 @@ fn refuses_registry_missing(r: &Rig) {
 #[test]
 fn a_start_skipping_every_damaged_file_with_a_registry_file_behind_the_release_refuses_registry_missing()
  {
-    let r = released_store("released-registry-behind");
+    let mut r = released_store("released-registry-behind");
     let store_id = descriptor_id(&r);
     plant_registry(&r, store_id, |f| {
         f.through = 0;
@@ -605,7 +605,7 @@ fn a_start_skipping_every_damaged_file_with_a_registry_file_behind_the_release_r
     for p in kvc_files(&r) {
         r.fs.poke(&p, 64, b"XXXXXXXX");
     }
-    r.fs.power_loss();
+    r.power_loss();
     refuses_registry_missing(&r);
 }
 
@@ -613,7 +613,7 @@ fn a_start_skipping_every_damaged_file_with_a_registry_file_behind_the_release_r
 #[test]
 fn a_start_skipping_a_damaged_file_whose_registry_entry_only_the_registry_file_holds_refuses_registry_missing()
  {
-    let r = released_store("released-registry-entry-lost");
+    let mut r = released_store("released-registry-entry-lost");
     let store_id = descriptor_id(&r);
     let (generation, file_id, least) = file_without_definition(&r, store_id);
     plant_registry(&r, store_id, |f| {
@@ -630,7 +630,7 @@ fn a_start_skipping_a_damaged_file_whose_registry_entry_only_the_registry_file_h
     });
     let path = crate::durable::compact::final_path(&r.dir, generation, file_id);
     r.fs.poke(&path, 64, b"XXXXXXXX");
-    r.fs.power_loss();
+    r.power_loss();
     refuses_registry_missing(&r);
 }
 
@@ -638,7 +638,7 @@ fn a_start_skipping_a_damaged_file_whose_registry_entry_only_the_registry_file_h
 #[test]
 fn a_start_skipping_every_damaged_file_with_a_registry_file_of_another_generation_refuses_registry_missing()
  {
-    let r = released_store("released-registry-other-generation");
+    let mut r = released_store("released-registry-other-generation");
     let store_id = descriptor_id(&r);
     plant_registry(&r, store_id, |f| {
         f.generation += 1;
@@ -648,7 +648,7 @@ fn a_start_skipping_every_damaged_file_with_a_registry_file_of_another_generatio
     for p in kvc_files(&r) {
         r.fs.poke(&p, 64, b"XXXXXXXX");
     }
-    r.fs.power_loss();
+    r.power_loss();
     refuses_registry_missing(&r);
 }
 
@@ -656,7 +656,7 @@ fn a_start_skipping_every_damaged_file_with_a_registry_file_of_another_generatio
 #[test]
 fn a_start_skipping_a_damaged_file_with_a_recovery_entry_only_in_the_registry_file_opens_degraded()
 {
-    let r = released_store("released-registry-recovery");
+    let mut r = released_store("released-registry-recovery");
     let store_id = descriptor_id(&r);
     let (generation, file_id, least) = file_without_definition(&r, store_id);
     plant_registry(&r, store_id, |f| {
@@ -678,7 +678,7 @@ fn a_start_skipping_a_damaged_file_with_a_recovery_entry_only_in_the_registry_fi
     });
     let path = crate::durable::compact::final_path(&r.dir, generation, file_id);
     r.fs.poke(&path, 64, b"XXXXXXXX");
-    r.fs.power_loss();
+    r.power_loss();
     let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
     assert!(
         matches!(w.health(), Health::Degraded { .. }),
@@ -703,9 +703,9 @@ fn kvc_files(r: &Rig) -> Vec<std::path::PathBuf> {
 #[test]
 fn a_start_after_a_power_loss_with_the_file_holding_the_definition_damaged_refuses_registry_missing()
  {
-    let r = released_store("released-definition-damaged");
+    let mut r = released_store("released-definition-damaged");
     r.fs.poke(kvc_files(&r).last().unwrap(), 64, b"XXXXXXXX");
-    r.fs.power_loss();
+    r.power_loss();
     match Writer::open(&r.config) {
         Err(crate::OpenError::RegistryMissing { series: 1, .. }) => {}
         Err(e) => panic!("refused otherwise: {e}"),
@@ -716,8 +716,8 @@ fn a_start_after_a_power_loss_with_the_file_holding_the_definition_damaged_refus
 /// S1 (Q-7856): a missing live file is not damage the start names.
 #[test]
 fn a_start_after_a_power_loss_with_a_live_compacted_file_missing_refuses() {
-    let r = released_store("released-file-missing");
-    r.fs.power_loss();
+    let mut r = released_store("released-file-missing");
+    r.power_loss();
     r.fs.remove_file(kvc_files(&r).first().unwrap()).unwrap();
     let opened = Writer::open(&r.config);
     assert!(opened.is_err(), "{:?}", opened.map(|w| w.health()));
@@ -726,13 +726,13 @@ fn a_start_after_a_power_loss_with_a_live_compacted_file_missing_refuses() {
 /// S2: a short read is damage (Q-7750).
 #[test]
 fn a_start_after_a_power_loss_with_a_compacted_file_cut_short_opens_degraded_naming_it() {
-    let r = released_store("released-file-short");
+    let mut r = released_store("released-file-short");
     let path = kvc_files(&r).first().unwrap().clone();
     let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
     f.set_len(64).unwrap();
     f.sync_all().unwrap();
     drop(f);
-    r.fs.power_loss();
+    r.power_loss();
     let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
     assert!(
         matches!(&w.health(), Health::Degraded { reasons } if reasons
@@ -748,6 +748,8 @@ fn a_start_after_a_power_loss_with_a_compacted_file_cut_short_opens_degraded_nam
 mod all_released;
 #[cfg(test)]
 mod as_of_time;
+#[cfg(test)]
+mod boots;
 #[cfg(test)]
 mod copy_repair;
 #[cfg(test)]

@@ -332,6 +332,7 @@ impl Case {
             fs: self.w.fs.clone(),
             clock: self.w.clock.clone(),
             envs: Default::default(),
+            boot: crate::env::FixedBootId::new(Some([self.w.boot; 16])),
         };
         let from = self.w.dir.to_str().unwrap();
         rig.listed(self.w.store(), from, last);

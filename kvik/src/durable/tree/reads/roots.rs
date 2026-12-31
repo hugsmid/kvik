@@ -1,8 +1,9 @@
 //! Which roots a tree read holds and when it takes a newer one.
 
-use super::super::tests::open_hand_marked;
+use super::super::tests::{open_hand_marked, open_hand_rebooted};
 use super::*;
 use crate::config::MarkSync;
+use kvik_log::writer::Position;
 
 #[test]
 fn repeated_reads_with_no_new_root_decode_the_root_once() {
@@ -132,9 +133,13 @@ fn the_writers_reader_serves_the_rebuilt_root_once_settle_ends_a_rebuild_owed_fr
     assert_eq!(r.tree_counts().root_seq, Some(rebuilt));
 }
 
-#[test]
-fn a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty() {
-    let mut rig = Rig::new_hand("root-reset-stretch");
+/// Emits after a checkpoint, lets a reader take the facts, and loses the page cache with the mark below them. Returns
+/// the rig opened again, the reader, the last position it had read, and the newest root before and after.
+fn reset_under_a_reader(
+    name: &str,
+    reboot: bool,
+) -> (Rig, Arc<DurableReader>, Position, [Root; 2]) {
+    let mut rig = Rig::new_hand(name);
     let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
     rig.emit(Intent::Normal, &first);
     rig.checkpoint();
@@ -142,27 +147,58 @@ fn a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty
     // The mark timer runs on real time: a mark synced before the crash leaves nothing to reset.
     let never = MarkSync::Interval(Duration::from_secs(3_600));
     rig.w = open_hand_marked(&rig.fs, &rig.clock, &rig.dir, never);
-    let voided: Vec<(i64, u8)> = (0..5).map(|k| (HOUR + k * 16 * MIN + S, 7)).collect();
-    rig.emit(Intent::Normal, &voided);
+    let above: Vec<(i64, u8)> = (0..5).map(|k| (HOUR + k * 16 * MIN + S, 7)).collect();
+    rig.emit(Intent::Normal, &above);
     let r = reader_of(&rig);
     assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
     let before = rig.newest_root();
     let seen = r.with_latest(|v| Ok(v.state().durable)).unwrap();
     let synced = rig.w.log().as_ref().unwrap().stats().mark_synced;
-    assert!(synced < seen, "the crash takes the voided readings back");
+    assert!(synced < seen, "the readings lie above the synced mark");
 
     rig.fs.crash_after(0);
     let _ = rig.w.shutdown();
     rig.fs.power_loss();
-    rig.w = open_hand(&rig.fs, &rig.clock, &rig.dir);
+    rig.w = if reboot {
+        open_hand_rebooted(&rig.fs, &rig.clock, &rig.dir)
+    } else {
+        open_hand(&rig.fs, &rig.clock, &rig.dir)
+    };
     let after = rig.newest_root();
     assert_ne!(after.reset, before.reset, "the log was reset");
-    assert_eq!(after.checkpoint, before.checkpoint);
-    // In quarter-hours the voided readings were not in, from below the position the reader had read to.
+    (rig, r, seen, [before, after])
+}
+
+/// Quarter-hours the readings above the mark were not in, from at most the position after the one the reader had read to.
+fn takes_new_facts(rig: &mut Rig, r: &Arc<DurableReader>, seen: Position) {
     let new: Vec<(i64, u8)> = (0..20).map(|k| (3 * HOUR + k * 16 * MIN + S, 90)).collect();
     rig.emit(Intent::Normal, &new);
     assert!(rig.w.log().as_ref().unwrap().stats().durable > seen);
-    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    assert!(assert_t7_on(r, rig, &ranges(rig.now())) > 0);
+}
+
+/// `spec.md` §3 Recovery rule 1: the remount takes the readings the reader had read, the last batch acknowledged.
+#[test]
+fn a_reader_past_a_reset_under_a_root_of_the_same_k_takes_the_new_facts_as_dirty() {
+    let (mut rig, r, seen, [before, after]) = reset_under_a_reader("root-reset-stretch", false);
+    assert_eq!(after.checkpoint, before.checkpoint);
+    takes_new_facts(&mut rig, &r, seen);
+}
+
+/// Rule 3: a reboot keeps them, and the root published under the new stamp covers them and the recovery entry.
+#[test]
+fn a_reader_past_a_reboot_keeps_what_it_read_and_takes_the_new_facts() {
+    let (mut rig, r, seen, [before, after]) = reset_under_a_reader("root-reset-reboot", true);
+    assert!(before.checkpoint < seen);
+    assert_eq!(after.checkpoint, next(seen));
+    takes_new_facts(&mut rig, &r, seen);
+}
+
+fn next(p: Position) -> Position {
+    Position {
+        sequence: p.sequence + 1,
+        ..p
+    }
 }
 
 #[test]

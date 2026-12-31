@@ -314,11 +314,7 @@ fn a_stop_at_any_file_operation_then_restart_and_attach_reach_idle() {
             assert!(stopped > 0);
             return;
         }
-        let run = Rig {
-            fs: clean.snapshot(),
-            clock: r.clock.clone(),
-            envs: r.envs.clone(),
-        };
+        let run = r.with(&clean);
         let s = open(&run);
         let sink = Arc::new(MemSink::new());
         run.fs.crash_after(n);

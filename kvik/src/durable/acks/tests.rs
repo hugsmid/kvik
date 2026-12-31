@@ -474,7 +474,8 @@ fn a_kill_at_the_acknowledgement_append_leaves_either_state_and_no_third() {
                 None => r.fs.power_loss(),
                 Some(s) => r.fs.power_loss_partial(s),
             }
-            let r = rig_on(r.fs.snapshot(), "kill", false);
+            let mut r = rig_on(r.fs.snapshot(), "kill", false);
+            r.config.env.reboot();
             let w = Writer::open(&r.config).unwrap();
             let acked = acknowledged(&w);
             let seen = w.attention().is_empty();

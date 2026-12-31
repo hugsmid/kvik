@@ -42,7 +42,7 @@ pub(in crate::durable) fn open_with(
     dir: &Path,
     tree: bool,
 ) -> Arc<Writer> {
-    open_marked(fs, clock, dir, tree, LogConfig::default().mark_sync)
+    open_marked(fs, clock, dir, tree, LogConfig::default().mark_sync, false)
 }
 
 fn open_marked(
@@ -51,8 +51,12 @@ fn open_marked(
     dir: &Path,
     tree: bool,
     mark_sync: MarkSync,
+    rebooted: bool,
 ) -> Arc<Writer> {
     let mut env = Env::test(clock.clone());
+    if rebooted {
+        env.reboot();
+    }
     env.fs = Arc::new(fs.clone());
     env.background_timers = false;
     let config = StoreConfig::new(dir, "Etc/UTC")
@@ -77,6 +81,11 @@ pub(super) fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writ
     open_hand_marked(fs, clock, dir, LogConfig::default().mark_sync)
 }
 
+/// [`open_hand`] on the boot after the one of the other opens here, as after a power loss.
+pub(super) fn open_hand_rebooted(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
+    open_hand_on(fs, clock, dir, LogConfig::default().mark_sync, true)
+}
+
 /// [`open_hand`] with `log.mark_sync`: its default syncs the mark a second of real time after a batch.
 pub(super) fn open_hand_marked(
     fs: &MemFs,
@@ -84,8 +93,18 @@ pub(super) fn open_hand_marked(
     dir: &Path,
     mark_sync: MarkSync,
 ) -> Arc<Writer> {
+    open_hand_on(fs, clock, dir, mark_sync, false)
+}
+
+fn open_hand_on(
+    fs: &MemFs,
+    clock: &ManualClock,
+    dir: &Path,
+    mark_sync: MarkSync,
+    rebooted: bool,
+) -> Arc<Writer> {
     super::job::HAND_STEPPED_AT_OPEN.set(true);
-    let w = open_marked(fs, clock, dir, true, mark_sync);
+    let w = open_marked(fs, clock, dir, true, mark_sync, rebooted);
     super::job::HAND_STEPPED_AT_OPEN.set(false);
     let log = w.log().as_ref().unwrap().stats();
     let synced = if log.mark_synced < log.durable {

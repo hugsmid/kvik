@@ -107,6 +107,41 @@ impl Rig {
         limits: crate::config::Limits,
         share: Option<f64>,
     ) -> Result<Arc<Writer>, crate::OpenError> {
+        Writer::open(&self.config(fs, job, limits, share))
+    }
+
+    /// Opens on the boot after the one of [`Rig::open`], as after a power loss.
+    fn open_rebooted(&self, job: Job) -> Arc<Writer> {
+        let fs = Arc::new(self.fs.clone());
+        let mut config = self.config(fs, job, crate::config::Limits::default(), None);
+        config.env.reboot();
+        let before = self.mark_boot();
+        let w = Writer::open(&config).unwrap();
+        assert_ne!(self.mark_boot(), before, "the start is on another boot");
+        w
+    }
+
+    /// The boot the mark names.
+    fn mark_boot(&self) -> [u8; 16] {
+        let id = kvik_log::store::read_descriptor(&self.fs, &self.dir)
+            .unwrap()
+            .store_id;
+        let p = self.dir.join(kvik_log::store::LOG_DIR);
+        let b = self.fs.read(&p.join(kvik_log::store::MARK)).unwrap();
+        kvik_log::mark::read_mark(&b, &id)
+            .unwrap()
+            .unwrap()
+            .1
+            .boot_id
+    }
+
+    fn config(
+        &self,
+        fs: Arc<dyn Fs>,
+        job: Job,
+        limits: crate::config::Limits,
+        share: Option<f64>,
+    ) -> StoreConfig {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
@@ -139,7 +174,7 @@ impl Rig {
         if let Some(s) = share {
             config.maintenance = config.maintenance.cpu_share(s);
         }
-        Writer::open(&config)
+        config
     }
 
     fn open(&self, job: Job) -> Arc<Writer> {

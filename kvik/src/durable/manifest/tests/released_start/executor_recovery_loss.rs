@@ -23,11 +23,11 @@ pub(super) fn open_segment(r: &Rig) -> PathBuf {
 pub(super) fn crashed(
     name: &str,
     before: impl FnOnce(&Rig, &Arc<Writer>, SeriesId),
-    power: impl FnOnce(&Rig),
+    power: impl FnOnce(&mut Rig),
 ) -> Rig {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
-    let r = rig(name, true);
+    let mut r = rig(name, true);
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     emit(&w, id, 0, "A");
@@ -36,7 +36,7 @@ pub(super) fn crashed(
     // `MemFs` handles outlive a power loss: a writer still running would sync a mark over what the loss took.
     r.fs.crash_after(0);
     drop(w);
-    power(&r);
+    power(&mut r);
     r
 }
 
@@ -114,7 +114,7 @@ fn a_power_loss_on_a_file_system_that_keeps_its_syncs_records_no_log_scoped_loss
                 let c = Reading::new(id, Timestamp(2), Value::Text("C".into()));
                 let _ = w.emit(&[c], Intent::Normal, true).unwrap();
             },
-            |r| r.fs.power_loss_partial(seed),
+            |r| r.power_loss_partial(seed),
         );
         let (logged, did, d) = seal_and_release(&r, true);
         assert!(logged.is_empty(), "seed {seed}: {logged:?}");
@@ -152,7 +152,7 @@ fn a_power_loss_during_a_sync_records_no_log_scoped_loss() {
                 until("the sync of C", || out.load(Ordering::SeqCst));
             },
             |r| {
-                r.fs.power_loss_partial(seed);
+                r.power_loss_partial(seed);
                 lost.store(true, Ordering::SeqCst);
             },
         );
@@ -179,7 +179,7 @@ pub(super) fn on17(name: &str) -> Rig {
             let last = b.iter().rposition(|&x| x != 0).unwrap();
             r.fs.poke(&p, last - 8, &[!b[last - 8]]);
         },
-        |r| r.fs.power_loss(),
+        |r| r.power_loss(),
     )
 }
 
@@ -272,7 +272,7 @@ fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_bat
             let last = b.iter().rposition(|&x| x != 0).unwrap();
             r.fs.poke(&p, last - 8, &[!b[last - 8]]);
         },
-        |r| r.fs.power_loss(),
+        |r| r.power_loss(),
     );
     let (_, _, d) = seal_and_release(&r, false);
     let outputs = run_over(&r, &d, 0).unwrap();

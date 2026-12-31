@@ -283,7 +283,7 @@ fn crash_sweep(sweep: usize, [quarantined_only, one_of_two]: &mut [bool; 2]) {
             (0, 0) | (1, 2) => {}
             other => panic!("n = {n}: {other:?}"),
         }
-        let w = r.open(Job::ListOnly);
+        let w = r.open_rebooted(Job::ListOnly);
         let mut e = examine(&r, &w, &d);
         settle(&mut e, d.file_id);
         let got = losses(&r, &id, &d);

@@ -485,6 +485,26 @@ impl Env {
     }
 }
 
+#[cfg(test)]
+impl Env {
+    /// Boots the machine again, as after a power loss: the next start is under another boot identity
+    /// (`spec.md` §3 Recovery rule 3). Without this it is a start on the same boot (rule 1).
+    pub(crate) fn reboot(&mut self) {
+        let boot = FixedBootId::new(self.boot.current());
+        boot.reboot();
+        self.boot = Arc::new(boot);
+    }
+}
+
+#[cfg(test)]
+impl FixedBootId {
+    /// Changes the identity to one this one has not had.
+    pub(crate) fn reboot(&self) {
+        let next = |id| u128::from_le_bytes(id).wrapping_add(1).to_le_bytes();
+        self.set(self.current().map(next));
+    }
+}
+
 impl Env {
     /// The records the deliverer may hold, where a test sets them.
     pub(crate) fn delivery_records(&self) -> Option<usize> {

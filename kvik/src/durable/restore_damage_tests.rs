@@ -162,11 +162,7 @@ fn damage_in_the_restored_log_is_reported_where_it_is() {
         for (i, segment) in old.iter().enumerate() {
             for place in [Place::Start, Place::Middle, Place::End] {
                 let case = format!("{new} new facts, segment {i}, {place:?}");
-                let r = Rig {
-                    fs: whole.fs.snapshot(),
-                    clock: whole.clock.clone(),
-                    envs: whole.envs.clone(),
-                };
+                let r = whole.copy();
                 let hit = in_segment(segment, place);
                 let (from, to) = (hit[0].first, hit[1].last);
                 damage(&r, hit);
@@ -236,11 +232,7 @@ fn a_restored_store_torn_by_a_kill_reads_the_same_in_the_next_two_starts() {
             .into_iter()
             .flat_map(|k| [(k, 0u64), (k, 1)])
         {
-            let r = Rig {
-                fs: fs.snapshot(),
-                clock: whole.clock.clone(),
-                envs: whole.envs.clone(),
-            };
+            let r = whole.with(fs);
             r.fs.power_loss_partial(seed);
             let case = format!("image {i}, {kill:?}, seed {seed}");
             let s = open_after(&r, kill, 1);
@@ -248,11 +240,7 @@ fn a_restored_store_torn_by_a_kill_reads_the_same_in_the_next_two_starts() {
             let recovered = s.stats().restore.report.unwrap().generation;
             assert!(recovered > end.generation, "{case}");
             // The second start follows a kill of the first.
-            let r = Rig {
-                fs: r.fs.snapshot(),
-                clock: whole.clock.clone(),
-                envs: whole.envs.clone(),
-            };
+            let r = r.copy();
             shut(s);
             r.fs.power_loss_partial(seed + 2);
             let s = open_after(&r, kill, 2);
@@ -298,11 +286,7 @@ fn an_acknowledged_fact_above_the_synced_mark_outlives_a_power_loss() {
     let image = whole.fs.snapshot();
     shut(s);
     for kill in [Kill::Reboot, Kill::Remount] {
-        let r = Rig {
-            fs: image.snapshot(),
-            clock: whole.clock.clone(),
-            envs: whole.envs.clone(),
-        };
+        let r = whole.with(&image);
         r.fs.power_loss();
         let s = open_after(&r, kill, 1);
         let got = (positions(&s, ids), lost(&s));

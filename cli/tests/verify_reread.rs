@@ -94,6 +94,7 @@ fn verify_reports_no_a18_error_after_a_crash_in_a_reread_and_a_start() {
                 }
                 if power {
                     r.fs.power_loss_partial(n as u64);
+                    r.boot += 1;
                 } else {
                     r.fs.restart();
                 }

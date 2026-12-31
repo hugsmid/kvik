@@ -210,7 +210,7 @@ fn a_loss_at_a_sealed_segments_head(name: &str) -> Rig {
 fn a_loss_at_a_sealed_segments_head_at(name: &str) -> (Rig, u64) {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
-    let r = rig(name, true);
+    let mut r = rig(name, true);
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     emit(&w, id, 0, "A");
@@ -239,7 +239,7 @@ fn a_loss_at_a_sealed_segments_head_at(name: &str) -> (Rig, u64) {
     let lost = scanned.batches[0].commit.first_sequence;
     let end = scanned.batches[0].end() as usize;
     r.fs.poke(&p, end - 8, &[!b[end - 8]]);
-    r.fs.power_loss();
+    r.power_loss();
     drop(w);
     seal_twice(&r);
     (r, lost)

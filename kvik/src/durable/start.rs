@@ -572,12 +572,12 @@ mod tests {
         let fs = Arc::new(kvik_log::fs::MemFs::new());
         env.fs = fs.clone();
         let dir = Path::new("start-whole");
-        let config = || {
+        let config = |env: &Env| {
             StoreConfig::new(dir, "Etc/UTC")
                 .create_if_missing(true)
                 .env(env.clone())
         };
-        let s = block_on(Store::open(config())).unwrap();
+        let s = block_on(Store::open(config(&env))).unwrap();
         let spec = SeriesSpec::new(
             "a/b/v",
             Kind::Gauge {
@@ -603,7 +603,8 @@ mod tests {
         fs.crash_after(0);
         drop(s);
         fs.power_loss();
-        let s = block_on(Store::open(config())).unwrap();
+        env.reboot();
+        let s = block_on(Store::open(config(&env))).unwrap();
         let last = Reading::new(SeriesId(1), Timestamp(T0 + 4_000 * S), Value::F64(1.0));
         block_on(s.emit(&[last])).unwrap();
         block_on(s.shutdown()).unwrap();

@@ -56,7 +56,7 @@ fn release(rel: &mut TestReleaser, a: &mut impl Records, r: &Rig) {
     panic!("no end");
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum After {
     Restart,
     PowerLoss,
@@ -94,8 +94,12 @@ fn cut_short(r: &Rig, mut a: Appender, n: usize, after: After) -> bool {
 }
 
 /// A start of the store, which syncs the log directory before it reads it.
-fn start(r: &Rig) {
-    let w = Writer::open(&r.config).unwrap();
+fn start(r: &Rig, after: After) {
+    let mut config = r.config.clone();
+    if after != After::Restart {
+        config.env.reboot();
+    }
+    let w = Writer::open(&config).unwrap();
     assert!(w.losses().is_empty());
     w.shutdown().unwrap();
 }
@@ -118,7 +122,7 @@ fn no_crash_of_a_release_leaves_a_released_segment_below_one_that_is_gone() {
             let what = format!("{after:?} at {n}");
             in_order(&run, &what);
             states.insert(recorded(&run));
-            start(&run);
+            start(&run, after);
             in_order(&run, &what);
             finish(&run, &what);
             if !crashed {
@@ -153,7 +157,7 @@ fn no_second_crash_after_a_removal_not_synced_leaves_one_below_one_that_is_gone(
             let gone = k + usize::from(matches!(op, FaultOp::SyncDir));
             let there = recorded(&run).iter().filter(|t| **t).count();
             assert_eq!(there, 3 - gone, "{what}");
-            start(&run);
+            start(&run, After::Restart);
             let clean = run.fs.snapshot();
             for after in AFTER {
                 for n in 0.. {

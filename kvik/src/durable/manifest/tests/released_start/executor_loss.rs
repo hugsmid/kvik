@@ -414,14 +414,14 @@ fn a_release_with_no_lost_file_is_not_counted_under_a_file_loss() {
 /// H-9 across a restart: `written_at` is rebuilt from the image, so the hold still runs from the loss record.
 #[test]
 fn an_abandoned_segment_is_held_for_release_after_from_the_loss_record_across_a_restart() {
-    let (r, descs) = one_compacted("exec-lost-restart");
+    let (mut r, descs) = one_compacted("exec-lost-restart");
     let at = later(&r);
     let lost_at = at.now - DAY;
     {
         let mut a = appender(&r);
         lost_one_of_the_run(&r, &descs, &mut a, lost_at);
     }
-    r.fs.power_loss();
+    r.power_loss();
     let mut a = appender(&r);
     let did = drive(&mut releaser(), &mut a, &r, &at);
     assert_eq!(first_answer(&did), &Did::Held(Held::Hold), "{did:?}");
@@ -467,7 +467,7 @@ fn a_segment_recorded_before_the_call_is_held_again_at_its_unlink() {
 /// again, not held for ever.
 #[test]
 fn a_segment_back_under_a_recorded_file_loss_is_released_again() {
-    let (r, descs) = one_compacted("exec-lost-back");
+    let (mut r, descs) = one_compacted("exec-lost-back");
     let at = later(&r);
     {
         let mut a = appender(&r);
@@ -485,7 +485,7 @@ fn a_segment_back_under_a_recorded_file_loss_is_released_again() {
     };
     r.fs.remove_file(&r.dir.join(LOG_DIR).join(name.to_string()))
         .unwrap();
-    r.fs.power_loss();
+    r.power_loss();
     assert!(present(&r, &descs[0]), "the unsynced removal is undone");
     let mut a = appender(&r);
     let mut rel = releaser();

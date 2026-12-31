@@ -6,13 +6,13 @@ use super::*;
 /// and the loss can then be recorded.
 #[test]
 fn a_power_loss_over_a_damaged_compacted_file_opens_degraded_and_the_loss_is_recordable() {
-    let r = released_store("lost-power-open");
+    let mut r = released_store("lost-power-open");
     let w = Writer::open(&r.config).unwrap();
     let f = live_compacted(&w).remove(0);
     damage(&r, &f);
     w.shutdown().unwrap();
     drop(w);
-    r.fs.power_loss();
+    r.power_loss();
     let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
     assert!(
         matches!(w.health(), Health::Degraded { .. }),
@@ -45,7 +45,7 @@ fn a_power_loss_at_any_file_operation_of_recording_a_file_lost_opens_with_a_hold
             break;
         }
         let fs = clean.snapshot();
-        let run = Rig {
+        let mut run = Rig {
             config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
             fs,
             clock: r.clock.clone(),
@@ -57,9 +57,9 @@ fn a_power_loss_at_any_file_operation_of_recording_a_file_lost_opens_with_a_hold
         drop(w);
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         if n % 2 == 0 {
-            run.fs.power_loss();
+            run.power_loss();
         } else {
-            run.fs.power_loss_partial(n as u64);
+            run.power_loss_partial(n as u64);
         }
         let w = Writer::open(&run.config).unwrap_or_else(|e| panic!("{n}: {e}"));
         sound(&w, &run);
@@ -162,9 +162,9 @@ fn a_mark_made_after_the_loss_is_recorded_does_not_report_the_file_damaged() {
 /// Q-7800: an io error reading a compacted file at a start after a power loss is not damage: the start refuses.
 #[test]
 fn an_io_error_reading_a_compacted_file_at_the_start_still_refuses() {
-    let r = released_store("lost-power-io");
+    let mut r = released_store("lost-power-io");
     Writer::open(&r.config).unwrap().shutdown().unwrap();
-    r.fs.power_loss();
+    r.power_loss();
     r.fs.fail_nth(FaultOp::Read, ".kvc", 0, std::io::ErrorKind::Other);
     let refused = Writer::open(&r.config).expect_err("an io error is not damage");
     assert!(

@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
+use kvik_backup::fake::block_on;
 use kvik_log::directory::status::StatusFile;
 use kvik_log::directory::{Family, Frame, write_file};
 use kvik_log::fs::MemFs;
@@ -8,6 +9,7 @@ use kvik_log::fs::MemFs;
 use super::*;
 use crate::env::ManualClock;
 use crate::time::Timestamp;
+use crate::{Kind, Reader, ReaderConfig, SeriesSpec, Store, StoreConfig};
 
 const ID: [u8; 16] = [7; 16];
 const SEC: u64 = 1_000_000_000;
@@ -266,4 +268,26 @@ fn the_pressure_flag_halves_the_byte_budget_too() {
     .unwrap();
     b.charge((16 << 20) + (2 << 20), 0);
     assert_eq!(r.last_pause(), Duration::from_secs(3));
+}
+
+/// Every wait of a light call follows a count, so three calls that count nothing waited for nothing.
+#[test]
+fn light_calls_with_no_light_rate_do_not_wait() {
+    let mut env = crate::env::Env::test(ManualClock::new(Timestamp(1_000 * SEC as i64)));
+    env.fs = Arc::new(MemFs::new());
+    let config = StoreConfig::new("light-none", "Etc/UTC").create_if_missing(true);
+    let s = block_on(Store::open(config.env(env.clone()))).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/c", Kind::Text, ""))).unwrap();
+    let counted = |config: ReaderConfig| {
+        let r = Reader::open(config.env(env.clone())).unwrap();
+        let before = CHARGES.with(Cell::get);
+        for _ in 0..3 {
+            r.live(id).unwrap();
+        }
+        CHARGES.with(Cell::get) - before
+    };
+    let config = || ReaderConfig::new("light-none");
+    assert_eq!(counted(config().query_budgets(1 << 40, 50)), 0);
+    assert_eq!(counted(config().light_units(1 << 30)), 3);
+    block_on(s.shutdown()).unwrap();
 }

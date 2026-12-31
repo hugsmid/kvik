@@ -101,7 +101,7 @@ fn recovers(
         After::Partial(seed) => r.fs.power_loss_partial(seed),
     }
     if !matches!(after, After::Restart) {
-        r.boot = [2; 16];
+        r.boot = 2;
         r.fs.restart();
     }
     // A copy has its original beside it.
@@ -211,7 +211,7 @@ fn a_crash_at_any_operation_of_a_start_that_keeps_a_file_aside_keeps_it() {
                 drop(LogWriter::open(
                     store,
                     r.cfg.clone(),
-                    Some(r.boot),
+                    Some([r.boot; 16]),
                     mono,
                     wall,
                 ));
@@ -222,7 +222,7 @@ fn a_crash_at_any_operation_of_a_start_that_keeps_a_file_aside_keeps_it() {
                 After::Partial(seed) => r.fs.power_loss_partial(seed),
             }
             if !matches!(after, After::Restart) {
-                r.boot = [2; 16];
+                r.boot = 2;
                 r.fs.restart();
             }
             for _ in 0..2 {

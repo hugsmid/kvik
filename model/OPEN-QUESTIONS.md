@@ -12167,10 +12167,11 @@ count; the restored store then rightly lacked that series. The rig now removes a
 facts (`lossy` in `kvik/src/durable/restore_loss_tests.rs`).
 
 ## Q-9670 — `RegistryMissing` in the torn-store test
-Lead, tests. Open. `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
+Lead, tests. Settled (Q-10365). `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
 failed once in a full workspace run (`writer: Refused("RegistryMissing { .. series: 0 }")`) and passed 5 of 5 alone.
-Suspected the Q-9650 pattern: the seal timer puts a definition in the segment the test makes unreadable (not traced).
-**Provisional default (recommended).** Send it to the next flake batch; trace which segment holds the definition.
+Not the test's timing: the segment search read headers below its candidate and failed at the unreadable segment, so a
+start gave up its seed. The search no longer does (Q-10365). Since then the whole torn-store binary passes 300 of 300
+runs beside four busy loops, and that test alone 300 of 300.
 
 ## Q-9720 — Seeding many wide window folds at one attach
 A fold is seeded by the first evaluation that needs it, on the deliver thread. Measured (`examples/fanout.rs --seed`,
@@ -21352,6 +21353,17 @@ Tests: `log/src/reader/tests/continuity/voided_tail.rs`, both halves.
 **Settle by.** Any change that lets a start void batches of a sealed segment, or that replaces a sealed segment by one
 with other positions.
 
+## Q-13881 — The saved-points property asserted a reach that 256 histories can miss
+Recorded and settled by a fix round; test-only.
+**Scenario.** From 256 cases up a part of `saved_points_follow_the_model` asserts that a check found a point voided above
+an earlier position by a recovery entry. About one generated history in fifty reaches that (130 of 6,144 over 24 seeds,
+2 to 14 of a part's 256), so 256 histories all miss it in about four runs in a thousand; no run of the 24 did.
+**Decision.** Fixed histories, compared as the property's own are, reach every case it counts at any number of cases. A
+quarter of the generated histories are aimed at that case, so the floor stays at 256 and no other claim changes.
+Tests: `reach::fixed_histories_reach_every_case_the_saved_points_property_counts` (`kvik/tests/saved_points/reach.rs`),
+`saved_points_follow_the_model_over_power_losses_and_damage_part_01` to `_part_16`.
+**Settle by.** Settled.
+
 ## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
 Recorded and settled by a fix round; test-only.
 **Scenario.** `a_seeded_start_gives_what_the_start_from_the_whole_log_gives` compares the provisional stream's events of
@@ -21430,3 +21442,41 @@ not its commit times are bounded; the log's answer is none where the floor lies 
 **Provisional default (recommended).** Left as it is. To mend it the index has to take in the damaged regions a read meets,
 which tell how far their segment reached.
 **Settle by.** 1.0.
+
+## Q-13883 — The week fixture took the seal of a definition's segment for its fact's
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_kill_at_any_file_operation_of_a_split_week_merge_leaves_a_store_that_splits_the_week_after_restart`
+defines a series and then seals a segment with one fact of it. On a loaded machine the 200 ms seal interval passes
+between the two: the definition's segment is sealed and listed, the fixture goes on, and the store is closed with the fact
+in the open segment. After a kill past the last publish the hand-driven job plans before the restarted store lists that
+segment. That job's lister is its own, so it is not told, waits for nothing, and the week is never split. 7 of 100 runs
+beside four busy loops; with the interval forced to pass there, 9 of 16.
+**Decision.** The fixture waits until the fact's own position is listed. With the same delay 16 of 16 runs pass.
+A split of a week whose last series is defined in a segment of its own is pinned by
+`a_week_is_split_whole_where_its_last_series_is_defined_in_a_segment_of_its_own`.
+**Settle by.** Settled.
+
+## Q-13884 — The side-job fixture's clock ran out before the job's thread had run
+Recorded and settled by a fix round; test-only.
+**Scenario.** `side_job` ticks the clock 55 minutes, 2 ms of real time a tick, while the store's own job merges on the
+maintenance thread, and then lets the clock stand still so that the merge's inputs stay inside the grace hour. A thread
+that is late for those ticks is left waiting for a clock that no longer moves, and the fixture gives up after 30 s
+("merged"). 9 of 100 runs of the restored week's kill loop, all while a build ran beside them; with 20 ms added to each
+turn of the thread every run fails.
+**Decision.** The fixture steps the store's own job as far as it goes before each tick, so a tick passes only once nothing
+is due without it. The 55 ticks and the grace hour are unchanged. With 20 ms and with 100 ms added every run passes.
+**Settle by.** Settled.
+
+## Q-13885 — The release and loss property asked rare cases of 256 histories of any seed
+Recorded and settled by a fix round; test-only.
+**Scenario.** `the_engine_and_the_model_agree_on_release_and_file_loss` runs 256 histories at least and asserts how often
+each case came up. Without a seed it draws fixed histories that meet every floor. With `PROPTEST_RNG_SEED` set it draws
+others, and 15 of 60 seeds met a rare case too seldom, most often a loss refused because another file holds the facts
+(`FileHolds`), which about ten in 1,024 histories reach.
+**Decision.** Fixed histories, compared as the property's own are, reach every rare case at any number of cases. Of a
+fresh seed the floors of the rare cases are asked from 1,024 histories up; the common ones are asked at any count, and
+the fixed histories of a run without a seed meet every floor as before.
+Tests (`kvik/tests/release_loss_model.rs`): `fixed_histories_reach_the_rare_cases_the_property_counts`, the property, and
+for the two rare cases the first leaves out, `an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules`
+(`InputsHeld`) and `a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides` (a lost file listed again).
+**Settle by.** Settled.

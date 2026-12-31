@@ -33,6 +33,7 @@ fn one_closing_whatever_the_stop(before: fn(&mut Pair) -> Position, write: fn(&m
             p.twin.model.crash();
             if power {
                 p.fs.power_loss();
+                p.config.env.reboot();
             } else {
                 p.fs.restart();
             }
@@ -127,6 +128,7 @@ fn one_record_a_region_whatever_the_stop(k: usize, pairs: &[(usize, usize)]) {
                 p.twin.model.crash();
                 if power {
                     p.fs.power_loss();
+                    p.config.env.reboot();
                 } else {
                     p.fs.restart();
                 }
