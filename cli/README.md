@@ -45,10 +45,10 @@ gaps below the mark, and its torn tail when the mark lies inside it (a lost last
 a commit boundary), pass on the same terms (Q-11533).
 
 A sealed segment the manifest lists and the disk lacks is an error, unless recorded losses of cause 3 (lost in the
-bucket) alone cover its whole range: the row is then `ok` with a detail that names it (Q-13548). It is `ok` too, missing
-or with other bytes than the manifest lists, once live compacted files hold every position of it that recorded losses do
-not name; with other bytes, also where recorded losses name them all. The detail then names the files or the losses, and
-says what is wrong with the segment. A position held by neither leaves the error. Any other listed file that is missing
+bucket) alone cover its whole range: the row is then `ok` with a detail that names it (Q-13548). One with other
+bytes than the manifest lists is `ok`, with a detail that says so, where recorded losses name every position of it. Missing or
+with other bytes, one whose other positions live compacted files hold is still an error: the detail names those files and
+says that a sound copy put back repairs it. Any other listed file that is missing
 is an error.
 
 An identical copy of a sealed segment under a further name is a warning whose detail starts `stray file:` and names the
