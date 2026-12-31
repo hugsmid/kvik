@@ -390,7 +390,10 @@ impl Releaser {
                     read += h.1;
                     self.hashed.insert((generation, file_id), h);
                 }
-                Err(e) if i == 0 => return Err(e),
+                Err(e) if i == 0 => {
+                    self.stats.awaiting_why = Some(format!("hash: {e}"));
+                    return Err(e);
+                }
                 Err(_) => {
                     segments.truncate(i);
                     break;
@@ -518,7 +521,10 @@ impl Releaser {
         };
         // A.12: what lies under a released name may be a stray put there since the listing, never deleted.
         let known = self.hashed.get(&r.segment()).and_then(|h| h.0);
-        if !listing::is_released_now(x.fs, x.dir, x.store_id, &name, known)? {
+        let is_it = listing::is_released_now(x.fs, x.dir, x.store_id, &name, known)
+            .inspect_err(|e| self.stats.awaiting_why = Some(format!("hash: {e}")))?;
+        if !is_it {
+            self.stats.awaiting_why = Some("Stray".into());
             return Err(io::Error::other(format!(
                 "{name} is not the segment released"
             )));

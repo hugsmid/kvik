@@ -106,6 +106,7 @@ fn a_file_put_under_a_segments_name_after_its_check_is_not_unlinked() {
         }
         let e = refused.unwrap().unwrap_err();
         assert!(e.to_string().contains("not the segment released"), "{e}");
+        assert_eq!(rel.stats().awaiting_why.as_deref(), Some("Stray"));
         assert_eq!(r.fs.read(&fs.at).unwrap(), fs.bytes);
         assert_eq!(rel.stats().released_segments, 0);
         // The next steps know it: one a reader takes for the segment goes aside, and the next segment is released.
@@ -372,4 +373,44 @@ fn a_release_record_ends_below_a_file_that_cannot_be_read() {
     r.fs.fail_opens(None);
     let did = drive(&mut rel, &mut a, &r, &at);
     assert!(did.contains(&Did::Unlinked(key(&descs[1]))), "{did:?}");
+}
+
+/// Nothing is recorded, and the next step reads it again.
+#[test]
+fn a_release_whose_first_file_does_not_read_to_its_end_fails_as_the_read_did() {
+    let begun = |steps: usize| {
+        let (r, _, descs, _) = compacted("release-first-unreadable");
+        let (mut a, mut rel, at) = (appender(&r), releaser(), later(&r));
+        for _ in 0..steps {
+            let did = step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap();
+            assert_eq!(did, Did::Read);
+        }
+        (r, descs, a, rel, at)
+    };
+    let (r, _, mut a, mut rel, at) = begun(0);
+    let mut before = 0;
+    while step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap() == Did::Read {
+        before += 1;
+    }
+    let mut failed = 0;
+    // The hash is read in the step that records the release, after its check read the ends of the file.
+    for skip in 0..16 {
+        let (r, descs, mut a, mut rel, at) = begun(before);
+        let path = segment_path(&r.dir, descs[0].generation, descs[0].file_id);
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let kind = io::ErrorKind::TimedOut;
+        r.fs.fail_nth(FaultOp::Read, name, skip, kind);
+        // A read of the second check ends the record before its first segment: another error, retried too.
+        if let Err(e) = step(&mut rel, &mut a, &r, &at, &BTreeSet::new())
+            && e.kind() == kind
+        {
+            let why = rel.stats().awaiting_why.clone();
+            assert_eq!(why, Some(format!("hash: {e}")), "read {skip}");
+            failed += 1;
+        }
+        while present(&r, &descs[0]) {
+            let _ = step(&mut rel, &mut a, &r, &at, &BTreeSet::new());
+        }
+    }
+    assert!(failed > 0);
 }
