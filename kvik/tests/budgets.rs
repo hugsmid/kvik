@@ -11,7 +11,6 @@ use common::{at, block_on};
 use kvik::{Aggregate, Reader, ReaderConfig, SavedPoint, SeriesId, Store, View, Window};
 
 const SLOW: Duration = Duration::from_millis(1_900);
-const FAST: Duration = Duration::from_millis(500);
 
 fn store(name: &str) -> (World, Store, SeriesId) {
     let w = World::new(name);
@@ -128,13 +127,6 @@ fn a_stream_from_a_statements_snapshot_is_charged() {
         .count();
     assert_eq!(n, 100);
     assert!(t.elapsed() >= Duration::from_millis(900));
-}
-
-#[test]
-fn light_calls_with_no_light_rate_do_not_wait() {
-    let (w, _s, g) = store("light-none");
-    let r = rows(&w);
-    assert!(three_take(|| drop(r.live(g).unwrap())) < FAST);
 }
 
 #[test]

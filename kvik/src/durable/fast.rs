@@ -425,10 +425,7 @@ impl Stream {
             if now >= until {
                 return None;
             }
-            let mut wait = until - now;
-            if self.recheck || self.fast.closing.load(Ordering::SeqCst) {
-                wait = wait.min(RECHECK);
-            }
+            let wait = self.wait_of(until - now);
             let s = lock(&self.bell.rung);
             if *s == rung {
                 drop(
@@ -438,6 +435,15 @@ impl Stream {
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 );
             }
+        }
+    }
+
+    /// How long a call to [`Self::next`] with `left` of its timeout waits for the bell.
+    fn wait_of(&self, left: Duration) -> Duration {
+        if self.recheck || self.fast.closing.load(Ordering::SeqCst) {
+            left.min(RECHECK)
+        } else {
+            left
         }
     }
 
