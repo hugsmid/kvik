@@ -20728,7 +20728,7 @@ Pinned by `a_take_from_an_old_time_lets_live_delivery_run_while_it_reads` and
 Lead, reads. The first batch of a generation follows the last batch of the one before (Q-13233). Where that last batch is lost,
 the batch before it seems to be the last, and a cursor there has the age of the next generation's first batch, a later one,
 where the rule asks for none. It takes a restore and damage to one batch of an older generation. The index does so whether or
-not its commit times are bounded; the log's answer is none where the floor lies in the cursor's generation.
+not its commit times are bounded; the log's answer is none where the floor lies above the cursor in its generation.
 **Provisional default (recommended).** Left as it is. To mend it the index has to take in the damaged regions a read meets,
 which tell how far their segment reached.
 **Settle by.** 1.0.

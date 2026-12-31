@@ -758,6 +758,25 @@ fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
     }
 }
 
+/// A void may leave the floor where a generation ends: the first batch of the next follows it, and the log says so.
+#[test]
+fn the_log_tells_the_batch_after_a_floor_where_a_generation_ends() {
+    let mut c = Case::new(1_000, false);
+    c.restore();
+    label(&c.w);
+    let head = c.check_head();
+    let ends = c.whole.batches.keys();
+    let old = ends.filter(|p| p.generation < head.generation).max();
+    let old = *old.expect("a batch of the generation before");
+    let want = c.whole.index.commit_time_after(old).told();
+    assert!(want.is_some());
+    assert_eq!(c.hub().read_commit_time(old, old).unwrap(), want);
+    c.w.shut();
+    KEEP_AT_OPEN.set(None);
+    LISTS.set(true);
+    MANIFEST.set(false);
+}
+
 /// The position a batch of one reading ends at, committed `secs` from now.
 fn emit_in(store: &crate::Store, w: (&crate::env::ManualClock, &Hub), secs: u64) -> LogPos {
     let (clock, hub) = w;

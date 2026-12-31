@@ -126,18 +126,16 @@ impl Hub {
             sequence: AROUND,
         };
         let mut first = FirstAbove::new(p);
-        let mut upto = if through.generation > p.generation {
-            near
-        } else {
-            near.min(through)
-        };
+        // At the end of a generation a void may leave the floor at `p` itself.
+        let beyond = through == p || through.generation > p.generation;
+        let mut upto = if beyond { near } else { near.min(through) };
         loop {
             let (u, more) = reader.refresh_upto(opening::LOAD_PART, upto)?;
             u.events.iter().for_each(|e| first.take(e));
             if more && !(upto == ahead && first.found.is_some()) {
                 continue;
             }
-            if first.found.is_some() || upto == ahead || through.generation == p.generation {
+            if first.found.is_some() || upto == ahead || !beyond {
                 break;
             }
             upto = ahead;
