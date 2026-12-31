@@ -42,6 +42,42 @@ pub(super) fn routed(name: &str, kept: Kept) -> Base {
     b
 }
 
+/// As [`routed`], each consumer of `names` with a gate on the first series; the first confirms nothing, the second up
+/// to position `mid`, the others everything.
+pub(super) fn whole_base(
+    name: &str,
+    kept: Kept,
+    names: [&'static str; 3],
+    mid: u64,
+    gate: fn(u32) -> crate::gate::Gate,
+) -> Base {
+    let b = base_with(name, kept, |rig| {
+        for n in names {
+            rig.w.take_consumer(n, Start::Now, &Select::None).unwrap();
+            rig.moving(|| rig.w.route(n, &Funnel::facts(Select::All)).unwrap());
+            rig.moving(|| rig.w.watch(n, "high", &gate(rig.ids[0].0)).unwrap());
+            rig.w.release(n);
+        }
+    });
+    let s = Run::open(&b, kept, true, false);
+    for (n, to) in [(names[1], mid), (names[2], u64::MAX)] {
+        s.w.take_consumer(n, Start::Now, &Select::None).unwrap();
+        let mut done = false;
+        s.until(n, |s| {
+            while let Some(d) = s.w.poll_delivery(n, None).unwrap() {
+                done |= d.position.sequence >= to
+                    || matches!(&d.kind, DeliveryKind::Resync(r) if r.cause == ResyncCause::Resume);
+                if d.position.sequence <= to {
+                    s.w.confirm(n, d.id).unwrap();
+                }
+            }
+            done
+        });
+    }
+    s.shut();
+    b
+}
+
 pub(super) struct Run {
     b: Base,
     pub(super) w: Arc<Writer>,

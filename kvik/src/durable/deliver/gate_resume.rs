@@ -572,8 +572,8 @@ impl Deliverer {
         let Some(run) = rt.gates.as_ref() else {
             return false;
         };
-        // A new count in the file would leave the next start nothing to tell of.
-        if rt.gate_lost.is_some() {
+        // A new count in the file would leave the next start nothing to tell of; and an empty core is no state.
+        if rt.gate_lost.is_some() || run.unseeded.is_some() {
             return false;
         }
         let at = run

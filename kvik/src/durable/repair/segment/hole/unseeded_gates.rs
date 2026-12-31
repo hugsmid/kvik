@@ -1,0 +1,75 @@
+//! A window gate whose facts a hole keeps from being read when its consumer is taken (Q-13992).
+
+use super::consumers::{Run, whole_base};
+use super::*;
+use crate::consume::{DeliveryKind, Select, Start};
+use crate::gate::{Gate, GateState, Input, Level};
+use crate::read::Aggregate;
+use crate::types::SeriesId;
+
+/// Over every fact.
+fn gate(series: u32) -> Gate {
+    let two_days = Duration::from_secs(172_800);
+    let all = Input::window(SeriesId(series), two_days, Aggregate::Max);
+    let all = all.cadence(Duration::from_secs(600)).min_coverage(0);
+    Gate::levels(all, [0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5].map(Level::above))
+}
+
+/// Of the facts left: the highest is 6.
+const WHOLE: GateState = GateState::Level(6);
+
+fn taken(b: &Base) -> Run {
+    let s = Run::try_open(b, Kept::Unlisted, false, false).unwrap();
+    s.w.take_consumer("low", Start::Now, &Select::None).unwrap();
+    s
+}
+
+/// Takes and confirms everything `"low"` is handed until its gate stands at [`WHOLE`].
+fn until_whole(b: &Base, s: &Run) {
+    let mut state = None;
+    for _ in 0..4_000 {
+        while let Some(d) = s.w.poll_delivery("low", None).unwrap() {
+            match &d.kind {
+                DeliveryKind::Transition(t) => state = t.to.clone(),
+                DeliveryKind::Resync(r) if !r.gates.is_empty() => {
+                    state = Some(r.gates[0].state.clone());
+                }
+                _ => {}
+            }
+            s.w.confirm("low", d.id).unwrap();
+        }
+        if state == Some(WHOLE) {
+            return;
+        }
+        b.clock.advance(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("{state:?}, {:?}", b.lost());
+}
+
+fn holed(name: &str) -> (Base, u64, Vec<u8>) {
+    let b = whole_base(name, Kept::Unlisted, ["low", "mid", "level"], 16, gate);
+    let f = b.segments[2].0;
+    let bytes = b.remove(f);
+    (b, f, bytes)
+}
+
+#[test]
+fn a_gate_that_a_hole_kept_from_its_seed_stands_once_the_loss_is_recorded() {
+    let (b, ..) = holed("unseeded-recorded");
+    let s = taken(&b);
+    until_whole(&b, &s);
+    assert_eq!(b.lost(), [b.segments[2].1]);
+    s.shut();
+}
+
+#[test]
+fn a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start() {
+    let (b, f, bytes) = holed("unseeded-stopped");
+    taken(&b).shut();
+    b.put(f, &bytes);
+    let s = taken(&b);
+    until_whole(&b, &s);
+    assert_eq!(b.lost(), []);
+    s.shut();
+}

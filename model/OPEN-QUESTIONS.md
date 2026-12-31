@@ -222,6 +222,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13916 | §4 Resync, At-least-once; invariant 25 | A cursor record a killed run wrote and had not synced (provisional, lead) |
 | Q-13990 | §4 Resync | The `resync` of a range recorded at run time, after a crash (settled) |
 | Q-13991 | §4 Resync; Q-13990 | Facts of a recorded lost range that memory or a file that is back still holds (provisional, lead) |
+| Q-13992 | §6 Gates, Resume; Q-1881 | A gate whose seed a hole keeps from being read (provisional, lead) |
 | Q-1393 | §6 Gates, Clock; `api.md` Gates | The clock live gate timers run on (OWNER) |
 | Q-1560 | §6 Gates, Transitions; Q-1390 | Facts inside the seed's look-back that were never the live value: what the seed reads (decided by the lead, provisional) |
 | Q-1880 | §6 Gates; Q-1560 | What the gates core's history reads must return, and what they cost (decided by the lead, provisional) |
@@ -9167,6 +9168,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13916 | 1.0 | Provisional: a start goes by it as it reads it |
 | Q-13990 | Settled | Best effort: nothing is missed |
 | Q-13991 | 1.0 | Provisional: none after the reset point |
+| Q-13992 | 1.0 | Provisional: tried again, no checkpoint until it passes |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -21510,6 +21512,18 @@ found below that position are delivered before the reset point, as those of an a
 file is back, which needs the loss closed first.
 **Pinned by.** `a_consumer_taken_behind_a_range_recorded_in_this_run_gets_its_reset_point_once` and
 `a_consumer_behind_a_recorded_range_whose_file_is_back_gets_its_reset_point_once`.
+**Settle by.** 1.0.
+
+## Q-13992 — A gate whose seed a hole keeps from being read (lead)
+**Scenario.** A consumer with a window gate is taken while a sealed segment its window reaches is gone and its loss is not
+recorded yet. The replay and the reseed both fail (Q-1881), and the gates judged nothing from then on: an empty judgement
+at `0:0` took their place, which no later read replaced. Its instant moved on with the timers, and the stop wrote it as
+the checkpoint. The next start, with the file back, replayed the whole log from an instant above every batch in it.
+**Provisional default (recommended).** The reseed is tried again at the next batch or timer, a second of the commit clock
+after the last try at the earliest, and a resync gives the states once it passes. Until then no checkpoint is written: the
+one in the cursor file stays. Each try that fails counts in `gate_errors`.
+**Pinned by.** `a_gate_that_a_hole_kept_from_its_seed_stands_once_the_loss_is_recorded` and
+`a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start`.
 **Settle by.** 1.0.
 
 ## Q-13883 — The week fixture took the seal of a definition's segment for its fact's

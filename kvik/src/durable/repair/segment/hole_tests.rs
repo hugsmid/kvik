@@ -42,6 +42,8 @@ mod looks;
 mod scan_below_seed;
 #[path = "hole/store.rs"]
 mod store;
+#[path = "hole/unseeded_gates.rs"]
+mod unseeded_gates;
 
 pub(super) use harness::*;
 
