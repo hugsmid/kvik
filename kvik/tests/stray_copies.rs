@@ -440,8 +440,14 @@ fn kept_under_a_released_name(name: &str, change: fn(&mut Vec<u8>)) {
     r.close();
     r.copies_unchanged();
     r.config.log.release_after = Some(HOLD);
-    r.release_turn();
-    r.wait_named();
+    // Health and the directory agree before the file is moved too, and a busy machine may not reach it in one turn.
+    for _ in 0..TURNS {
+        r.release_turn();
+        r.wait_named();
+        if !r.aside.is_empty() {
+            break;
+        }
+    }
     let aside = aside_name(&under.to_string(), 0);
     assert_eq!(r.aside.keys().collect::<Vec<_>>(), [&aside]);
     assert_eq!(answers_everywhere(&mut r), before);
