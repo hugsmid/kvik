@@ -111,7 +111,24 @@ impl Rig {
         let fs = Arc::new(self.fs.clone());
         let mut config = self.config(fs, job, crate::config::Limits::default(), None);
         config.env.reboot();
-        Writer::open(&config).unwrap()
+        let before = self.mark_boot();
+        let w = Writer::open(&config).unwrap();
+        assert_ne!(self.mark_boot(), before, "the start is on another boot");
+        w
+    }
+
+    /// The boot the mark names.
+    fn mark_boot(&self) -> [u8; 16] {
+        let id = kvik_log::store::read_descriptor(&self.fs, &self.dir)
+            .unwrap()
+            .store_id;
+        let p = self.dir.join(kvik_log::store::LOG_DIR);
+        let b = self.fs.read(&p.join(kvik_log::store::MARK)).unwrap();
+        kvik_log::mark::read_mark(&b, &id)
+            .unwrap()
+            .unwrap()
+            .1
+            .boot_id
     }
 
     fn config(

@@ -29,6 +29,10 @@ fn a_crash_at_any_write_recovers_from_the_previous_generation() {
         r.settle();
         content(&r)
     };
+    assert_ne!(
+        after_reboot.1, reference.1.1,
+        "the start is on another boot"
+    );
     for n in 0..=reference.0 {
         for power in [false, true] {
             let mut r = waiting();

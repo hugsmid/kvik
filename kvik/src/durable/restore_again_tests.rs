@@ -20,6 +20,15 @@ fn restored(mode: RestoreMode) -> (Rig, SeriesId, Arc<MemSink>, RestoreReport) {
     (r, a, sink, report)
 }
 
+/// The boot the mark of `DST` names.
+fn mark_boot(r: &Rig) -> [u8; 16] {
+    let id = read_descriptor(&r.fs, Path::new(DST)).unwrap().store_id;
+    let log = Path::new(DST).join(kvik_log::store::LOG_DIR);
+    let b = r.fs.read(&log.join(kvik_log::store::MARK)).unwrap();
+    let (_, m) = kvik_log::mark::read_mark(&b, &id).unwrap().unwrap();
+    m.boot_id
+}
+
 #[test]
 fn a_second_full_restore_over_a_store_in_service_is_refused_and_changes_no_file_or_object() {
     for case in ["shut down", "no fact written", "power loss"] {
@@ -49,6 +58,7 @@ fn a_second_full_restore_over_a_store_in_service_is_refused_and_changes_no_file_
             "{case}: a file or an object changed"
         );
         let s = r.open(DST).unwrap();
+        assert_eq!(Some(mark_boot(&r)), r.boot.current(), "{case}");
         assert_eq!(history(&s, a), served, "{case}");
         shut(s);
     }
