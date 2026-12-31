@@ -137,21 +137,29 @@ they are sent. Bounded by configuration:
 up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings and `limits.ingest_queue_bytes` of data blocks, and the decisions of calls not
 yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each, up to twice that with gate transitions, Q-13309, and at most as many handed out and not confirmed), and per log reader at most one segment's
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
-latest time and lateness reference, one commit time per batch, and the slow path's caches (8 MiB per reader for
+latest time and lateness reference, and the slow path's caches (8 MiB per reader for
 sealed segments' indexes and the maps of their batches, also during one lookup; a batch read again, or appended
-since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). **Outside every bound:** the records kept for a consumer taken in this run from
-its cursor to the last position, which grow for as long as it is down or behind and are freed as it confirms; none
-are kept for one not taken in this run, whose take reads the log again (Q-1201). A start reads the whole log once, a part at a time (Q-752); the public
-`Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader, opened by the first
-`facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
+since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). Of a fixed
+size: the commit times of the newest 16,384 batches (up to 1,024 more between two trims), about 0.4 MiB, held
+once, by the deliverer (Q-13912). An older one, for the age of a
+consumer far behind or a start at a time, is read from the log (`docs/measurements/commit-times.md`). Within
+`limits.delivery_memory`, however long a consumer is down or behind: the records kept for the consumers taken in this
+run, from the lowest cursor to the last position, the oldest leaving first and read from the log again when needed
+(Q-12516); they are freed as the consumers confirm, and none are kept for one not taken in this run, whose take reads
+the log again (Q-1201). They are counted at 224 bytes each; with one reading a batch they take up to a quarter more
+than the limit. Kept for as long as the process runs and growing with a store's changes and files, not with its
+batches: every registry and routing entry, the reset points and losses, one or a few per start, and a name and
+positions per log segment and compacted file. A start reads the whole log once, a part at a time (Q-752). **Outside
+every bound:** the public `Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader,
+opened by the first `facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
 routing change and at a clean shutdown are answered from the deliverer's held state (registry and per-series
 summaries) once it has taken every batch acknowledged when the call began; otherwise, as when the log cannot be read,
 the store's own reader answers, with its error. `losses` and `health` move the loss watch, a log reader of the
 writer's process that keeps no facts: each call reads the bytes appended since the previous one and the newest batch
 it had read, holding one part of decoded batches and the open segment up to the mark during the call and no segment
-bytes between calls; after a shutdown it reads nothing. Kept per loss or per batch and outside `window_memory`: the
+bytes between calls; after a shutdown it reads nothing. Kept per loss or per start and outside `window_memory`: the
 losses this process found with their regions, the lost ranges the decisions hold, the loss watch's recovery entries
-(one per start) and one commit time per batch. A key whose versions outgrow a quarter of the decision budget is read whole from the log at each of its calls, that read held for the call.
+(one per start). A key whose versions outgrow a quarter of the decision budget is read whole from the log at each of its calls, that read held for the call.
 After a start whose read of the log was voided part-way (a recovery entry voiding batches taken in an earlier part),
 the summaries are rebuilt once, at the first such call, by two reads of the log in parts that keep no facts; they
 run under the deliverer's lock, so polls, confirmations and entry calls wait for them, and emits do not (Q-13316). Worst case of the slow path, under the decision lock that

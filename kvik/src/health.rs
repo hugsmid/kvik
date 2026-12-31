@@ -956,7 +956,7 @@ pub struct DeliveryStats {
     /// Invalid regions below the durable mark the delivery reader passed over (`spec.md` §3 Recovery rule 2).
     pub corruptions: u64,
     /// Reads of the local log for facts outside the deliverer's recent window: a key's earlier facts, a series'
-    /// facts before the window, or the records a consumer behind needs.
+    /// facts before the window, the records a consumer behind needs, or an old batch's commit time.
     pub slow_path: u64,
     /// Deliveries decided without every fact they rest on, flagged `unchecked` (Q-750).
     pub unchecked: u64,

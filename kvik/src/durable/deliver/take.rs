@@ -4,7 +4,7 @@
 use kvik_log::writer::Position as LogPos;
 
 use super::cursors::Due;
-use super::{Ctx, Deliverer, next};
+use super::{Ctx, Deliverer, StartRead, next};
 use crate::backend::Error;
 use crate::consume::{ResyncCause, Start};
 use crate::durable::index::log_pos;
@@ -16,10 +16,10 @@ impl Deliverer {
     /// last position committed before `T` for `start: time` (the position before the first fact at or after `T`),
     /// and for `start: position` the saved point judged against the resets since it was read: kept, its position;
     /// void above X, X. An unknown point refuses the registration.
-    pub(super) fn start_point(&self, start: Start, ctx: &Ctx<'_>) -> Result<LogPos, Error> {
+    fn start_point(&self, start: Start, read: Option<&StartRead>) -> Result<LogPos, Error> {
         match start {
             Start::Now => Ok(self.head),
-            Start::Time(t) => Ok(self.commit_at(t.0.saturating_sub(1), ctx)?.min(self.head)),
+            Start::Time(t) => Ok(self.position_before(t, read)?.min(self.head)),
             Start::Position(p) => self.judge(p),
         }
     }
@@ -70,27 +70,26 @@ impl Deliverer {
         name: &str,
         new: bool,
         start: Start,
-        ctx: &Ctx<'_>,
+        read: Option<&StartRead>,
     ) -> Result<Option<LogPos>, Error> {
         if new || self.consumers[name].dormant {
-            self.start_point(start, ctx).map(Some)
+            self.start_point(start, read).map(Some)
         } else {
             Ok(None)
         }
     }
 
-    /// Checks all that [`Deliverer::take`] refuses, and holds the slot and the name until
+    /// Checks all that [`Deliverer::take`] refuses, with `read` as [`Deliverer::start_job`] asked for it, and holds
+    /// the slot and the name until
     /// [`Deliverer::end_taking`], while the take commits its routing change.
     pub(crate) fn begin_taking(
         &mut self,
         name: &str,
         start: Start,
-        ctx: &Ctx<'_>,
+        read: Option<&StartRead>,
     ) -> Result<(), Error> {
         let new = self.slot(name)?;
-        self.first_point(name, new, start, ctx)?;
-        #[cfg(test)]
-        crate::durable::pause::at(ctx.dir, crate::durable::pause::Point::StartRead);
+        self.first_point(name, new, start, read)?;
         self.taking.insert(name.to_string());
         Ok(())
     }
@@ -111,17 +110,19 @@ impl Deliverer {
     /// - in a restored store, the resync of one with no cursor to resume is of cause `GenerationChanged`, not
     ///   `NoCursor`, and follows a `GenerationChanged` delivery each time (Q-8960, Q-9182).
     ///
-    /// Returns when the cursor file is due to be written.
+    /// `read` is the read [`Deliverer::start_job`] asked for in this turn or before it. Returns when the cursor file is
+    /// due to be written.
     pub(super) fn take(
         &mut self,
         name: &str,
         start: Start,
+        read: Option<&StartRead>,
         ctx: &Ctx<'_>,
     ) -> Result<Option<Due>, Error> {
         let new = self.slot(name)?;
         let head = self.head;
         let lost = !new && self.consumers[name].dormant;
-        let point = self.first_point(name, new, start, ctx)?;
+        let point = self.first_point(name, new, start, read)?;
         let rt = self.consumers.entry(name.to_string()).or_default();
         let retake = rt.attached;
         let again = rt.attached.then_some(rt.forget).flatten();

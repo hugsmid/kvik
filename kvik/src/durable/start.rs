@@ -1,4 +1,4 @@
-//! The writer's read of the kept log at a start (roadmap 11.0): the registry, the commit times and the recovery
+//! The writer's read of the kept log at a start (roadmap 11.0): the registry, the newest commit times and the recovery
 //! entries in an [`Index`] that keeps no facts, the decision state of [`Decider`], and the counters rebuilt from the
 //! log, taken in parts so that memory holds one part of the log at a time and, once read, what the recent window
 //! and the revised-key index need.
@@ -342,7 +342,7 @@ pub(crate) fn pass_recorded(events: &mut Vec<ReadEvent>, recorded: &[LostRange])
 impl Tail {
     /// The state at `seed`, with decision windows of at most `budget` bytes.
     pub(crate) fn new(seed: &Seed, budget: usize) -> Tail {
-        let index = Index::seeded(seed.entries(), &seed.series);
+        let index = Index::seeded(seed.through, seed.entries(), &seed.series);
         let mut decider = Decider::with_budget(budget);
         let mut counters = ById::default();
         for e in &seed.series {

@@ -25,7 +25,7 @@ use super::super::{Emitted, Writer};
 use super::*;
 
 mod corrupt_start;
-mod released_start;
+pub(in crate::durable) mod released_start;
 use crate::config::{LogConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::health::Health;

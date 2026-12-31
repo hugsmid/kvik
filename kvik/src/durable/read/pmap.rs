@@ -603,6 +603,23 @@ impl<K: Ord + Clone, V: Clone> PMap<K, V> {
         }
     }
 
+    /// The heap its nodes take, those it shares included.
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> usize {
+        fn of<K, V>(n: &Arc<Node<K, V>>) -> usize {
+            // Its two counts are beside the node.
+            let node = 2 * size_of::<usize>() + size_of::<Node<K, V>>();
+            node + match &**n {
+                Node::Leaf(es) => es.capacity() * size_of::<(K, V)>(),
+                Node::Branch(cs) => {
+                    let below: usize = cs.iter().map(|(_, c)| of(c)).sum();
+                    cs.capacity() * size_of::<Child<K, V>>() + below
+                }
+            }
+        }
+        self.root.as_ref().map_or(0, of)
+    }
+
     /// Keeps the entries `keep` admits; a map it changes is built again (a void, `spec.md` §7 Readers).
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
         if self.iter().all(|(k, v)| keep(k, v)) {

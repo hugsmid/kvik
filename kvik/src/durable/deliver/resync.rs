@@ -199,7 +199,10 @@ impl Deliverer {
             let mut paused = false;
             while at <= reach {
                 let held = side.as_ref().map_or(&self.items, |(m, _)| m);
-                let a = held.range(at..=reach).next().map(|(p, _)| *p);
+                let a = held
+                    .range(at..=reach)
+                    .find(|(_, r)| !matches!(r, Rec::End(_)))
+                    .map(|(p, _)| *p);
                 let b = self.resets.range(at..=reach).next().map(|(p, _)| *p);
                 let Some(p) = a.into_iter().chain(b).min() else {
                     break;

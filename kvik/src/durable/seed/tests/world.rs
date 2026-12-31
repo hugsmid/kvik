@@ -31,11 +31,11 @@ use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 use crate::{LogConfig, Store, StoreConfig};
 
 pub(super) const T0: i64 = 1_767_225_600_000_000_000;
-pub(super) const S: i64 = 1_000_000_000;
+pub(in crate::durable) const S: i64 = 1_000_000_000;
 pub(super) const SERIES: u32 = 3;
-pub(super) const CONSUMERS: [&str; 2] = ["c0", "c1"];
+pub(in crate::durable) const CONSUMERS: [&str; 2] = ["c0", "c1"];
 
-pub(super) fn block_on<F: Future>(f: F) -> F::Output {
+pub(in crate::durable) fn block_on<F: Future>(f: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -53,7 +53,7 @@ pub(super) fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-pub(super) fn next_dir() -> PathBuf {
+pub(in crate::durable) fn next_dir() -> PathBuf {
     static N: AtomicU64 = AtomicU64::new(0);
     PathBuf::from(format!("seeded/{}", N.fetch_add(1, Ordering::SeqCst)))
 }
@@ -61,7 +61,7 @@ pub(super) fn next_dir() -> PathBuf {
 /// Never reached on the wall clock while a history runs: segments seal only at [`Step::Seal`].
 pub(super) const SEAL_INTERVAL: Duration = Duration::from_secs(3_600);
 
-pub(super) fn log_config() -> LogConfig {
+pub(in crate::durable) fn log_config() -> LogConfig {
     LogConfig {
         segment_size: 16 << 20,
         seal_interval: SEAL_INTERVAL,
@@ -89,7 +89,7 @@ pub(super) fn specs() -> Vec<SeriesSpec> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Step {
+pub(in crate::durable) enum Step {
     /// Readings: series, seconds from now (negative late, positive ahead), value, `changed_at`, bad.
     Emit(Vec<(u32, i64, u8, u8, bool)>, bool),
     Advance(u64),
@@ -123,7 +123,7 @@ pub(super) fn readings() -> impl Strategy<Value = Vec<(u32, i64, u8, u8, bool)>>
     prop::collection::vec(one, 1..5)
 }
 
-pub(super) fn step() -> impl Strategy<Value = Step> {
+pub(in crate::durable) fn step() -> impl Strategy<Value = Step> {
     prop_oneof![
         12 => (readings(), prop::bool::weighted(0.1)).prop_map(|(r, v)| Step::Emit(r, v)),
         3 => prop_oneof![1u64..5, 290u64..400, 900u64..1_200].prop_map(Step::Advance),
@@ -140,21 +140,21 @@ pub(super) fn step() -> impl Strategy<Value = Step> {
 }
 
 /// A history's store, run on its own file system.
-pub(super) struct World {
-    pub(super) fs: MemFs,
-    pub(super) clock: ManualClock,
-    pub(super) env: Env,
-    pub(super) dir: PathBuf,
-    pub(super) store: Option<Store>,
-    pub(super) boot: u8,
+pub(in crate::durable) struct World {
+    pub(in crate::durable) fs: MemFs,
+    pub(in crate::durable) clock: ManualClock,
+    pub(in crate::durable) env: Env,
+    pub(in crate::durable) dir: PathBuf,
+    pub(in crate::durable) store: Option<Store>,
+    pub(in crate::durable) boot: u8,
     /// Added to the log's monotonic clock: a [`Step::Seal`] moves it on by the seal interval.
-    pub(super) skew: Arc<AtomicU64>,
+    pub(in crate::durable) skew: Arc<AtomicU64>,
     /// The series with facts in a batch [`Step::Damage`] damaged.
-    pub(super) damaged: BTreeSet<u32>,
+    pub(in crate::durable) damaged: BTreeSet<u32>,
     /// The log's stats as a [`Step::Seal`] moved its clock on, until the next emit.
-    pub(super) sealing: Option<kvik_log::writer::LogStats>,
+    pub(in crate::durable) sealing: Option<kvik_log::writer::LogStats>,
     /// Whether the store's compaction job runs; off unless a test serves damage from a compacted copy.
-    pub(super) compacting: bool,
+    pub(in crate::durable) compacting: bool,
 }
 
 pub(super) fn env_on(fs: &MemFs, clock: &ManualClock, boot: u8) -> Env {
@@ -168,6 +168,11 @@ pub(super) fn open(dir: &Path, env: &Env, create: bool) -> Store {
     open_with(dir, env, create, false)
 }
 
+thread_local! {
+    /// Whether a store opened on this thread keeps a manifest of its sealed segments, as a backup needs.
+    pub(in crate::durable) static MANIFEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Opens the store at `dir`, with the compaction job on if `compacting`.
 pub(super) fn open_with(dir: &Path, env: &Env, create: bool, compacting: bool) -> Store {
     let mut config = StoreConfig::new(dir, "Etc/UTC")
@@ -176,6 +181,7 @@ pub(super) fn open_with(dir: &Path, env: &Env, create: bool, compacting: bool) -
         .env(env.clone());
     // The oracle and the damage read the log alone: a compacted copy would serve a damaged batch (Q-10445).
     config.compaction.enabled = compacting;
+    config.chunk_job |= MANIFEST.get();
     block_on(Store::open(config)).unwrap()
 }
 
@@ -215,7 +221,7 @@ pub(super) fn seal_due(store: &Store, skew: &AtomicU64) -> Option<kvik_log::writ
 
 /// Waits for the seal due since `before` to finish: an emit leaves the segment in use holding a batch, so the writer
 /// seals it once the segment created ahead exists.
-pub(super) fn sealed_since(store: &Store, before: &kvik_log::writer::LogStats) {
+pub(in crate::durable) fn sealed_since(store: &Store, before: &kvik_log::writer::LogStats) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while let Some(now) = log_stats(store) {
         if now.sealed_segments > before.sealed_segments
@@ -237,12 +243,12 @@ pub(super) fn sealed(fs: &MemFs, dir: &Path) -> usize {
 }
 
 impl World {
-    pub(super) fn new() -> World {
+    pub(in crate::durable) fn new() -> World {
         World::with_compaction(false)
     }
 
     /// A world whose store runs the compaction job if `compacting`.
-    pub(super) fn with_compaction(compacting: bool) -> World {
+    pub(in crate::durable) fn with_compaction(compacting: bool) -> World {
         let fs = MemFs::new();
         let clock = ManualClock::new(Timestamp(T0));
         let env = env_on(&fs, &clock, 1);
@@ -266,17 +272,17 @@ impl World {
         }
     }
 
-    pub(super) fn store(&self) -> &Store {
+    pub(in crate::durable) fn store(&self) -> &Store {
         self.store.as_ref().expect("open")
     }
 
-    pub(super) fn shut(&mut self) {
+    pub(in crate::durable) fn shut(&mut self) {
         if let Some(s) = self.store.take() {
             let _ = block_on(s.shutdown());
         }
     }
 
-    pub(super) fn reopen(&mut self) {
+    pub(in crate::durable) fn reopen(&mut self) {
         self.sealing = None;
         self.env = env_on(&self.fs, &self.clock, self.boot);
         self.store = Some(open_skewed(
@@ -288,13 +294,13 @@ impl World {
         ));
     }
 
-    pub(super) fn kill(&mut self) {
+    pub(in crate::durable) fn kill(&mut self) {
         self.fs.crash_after(0);
         drop(self.store.take());
         self.fs.restart();
     }
 
-    pub(super) fn power_loss(&mut self) {
+    pub(in crate::durable) fn power_loss(&mut self) {
         self.fs.crash_after(0);
         drop(self.store.take());
         self.fs.power_loss();
@@ -302,7 +308,7 @@ impl World {
         self.boot = self.boot.wrapping_add(1).max(1);
     }
 
-    pub(super) fn step(&mut self, s: &Step) {
+    pub(in crate::durable) fn step(&mut self, s: &Step) {
         match s {
             Step::Emit(rs, revise) => {
                 let now = self.clock.wall().0;
@@ -524,7 +530,7 @@ pub(in crate::durable) fn write_directory(env: &Env, dir: &Path, k: usize) {
 }
 
 /// Damages the batch holding a fact that `k` picks; returns the series of its facts.
-pub(super) fn damage(fs: &MemFs, env: &Env, dir: &Path, k: usize) -> Vec<u32> {
+pub(in crate::durable) fn damage(fs: &MemFs, env: &Env, dir: &Path, k: usize) -> Vec<u32> {
     let mut log = reader(env, dir);
     let Ok(u) = log.refresh() else {
         return Vec::new();

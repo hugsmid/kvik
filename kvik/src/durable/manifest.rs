@@ -653,4 +653,4 @@ pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
 pub(crate) use segment_loss::{DamagedSegments, findings};
 
 #[cfg(test)]
-mod tests;
+pub(in crate::durable) mod tests;

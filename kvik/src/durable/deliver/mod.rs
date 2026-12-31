@@ -14,12 +14,11 @@
 //! The work is done on the calling thread of the call that needs it (a poll, a confirmation, [`crate::Store::tick`]) and
 //! by the `kvik-deliver` thread ([`Hub`]), never on the writer thread. An emit only notes when its batch was
 //! acknowledged and that the timers are due ([`owed`]). Cursor files are written ([`cursors`]) and a catch-up's reads
-//! of the log made ([`catch_read`]) with the deliverer free. After a fault each consumer gets what is ready and owed,
+//! of the log ([`catch_read`]) and those of a start at a time ([`start_time`]) made with the deliverer free. After a fault each consumer gets what is ready and owed,
 //! then its end ([`ending`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
-//! Not here yet: starting at a time, timer sequences in the cursor file and the
-//! catch-up statistics (roadmap 5.3).
+//! Not here yet: timer sequences in the cursor file and the catch-up statistics (roadmap 5.3).
 
 mod age;
 mod catch_read;
@@ -47,6 +46,7 @@ mod resync;
 mod seeded;
 mod signal;
 mod skipped;
+mod start_time;
 mod take;
 
 pub(crate) use catch_read::ReadBack;
@@ -60,6 +60,7 @@ pub(crate) use opening::Below;
 #[cfg(test)]
 pub(crate) use opening::LOAD_PARTS;
 pub(crate) use resync::Polled;
+pub(crate) use start_time::StartRead;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -197,6 +198,8 @@ struct FactRec {
 enum Rec {
     Fact(Arc<FactRec>),
     Entry(Entry),
+    /// The commit time of a batch whose last position holds neither.
+    End(i64),
 }
 
 /// A funnel's part of a resync.
@@ -340,7 +343,7 @@ pub(crate) struct Deliverer {
     store_id: [u8; 16],
     /// The sealed segment the reader was started past, with every one before it (Q-7645).
     past: Option<(u32, u64)>,
-    /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
+    /// The registry and entries of the kept log and the commit times of its newest batches; no facts (roadmap 11.0).
     index: Index,
     /// The greatest `t` of each series in the compacted files a start read below the kept log (Q-13610).
     released: BTreeMap<u32, i64>,
@@ -402,7 +405,7 @@ pub(crate) struct Deliverer {
     /// Series whose last fact at a seeded start's seed may have been outranked: their last arrival is read from the
     /// log when first needed, unless one was taken since (`None` until read).
     arrival_unknown: RefCell<BTreeMap<u32, Option<Option<i64>>>>,
-    /// The seed of a seeded start: commit times below it are read from the log when needed.
+    /// The seed of a seeded start.
     seeded: Option<LogPos>,
     view: View,
     /// Entries applied to `view` and times it was rebuilt.
@@ -646,6 +649,8 @@ impl Deliverer {
     }
 }
 
+#[cfg(test)]
+mod commit_times_tests;
 #[cfg(test)]
 mod held_bound;
 #[cfg(test)]

@@ -145,6 +145,42 @@ pub(super) fn unlink(r: &Rig, released: &[FileDescription]) {
     r.fs.sync_dir(&log).unwrap();
 }
 
+/// Releases, to compacted files with no copy, every sealed segment of the closed store `config` opens but those that
+/// hold a batch above `below`; returns the last position released.
+pub(in crate::durable) fn release_below(
+    (fs, clock): (&MemFs, &ManualClock),
+    config: &StoreConfig,
+    below: kvik_log::writer::Position,
+) -> Option<kvik_log::writer::Position> {
+    let r = Rig {
+        fs: fs.clone(),
+        clock: clock.clone(),
+        dir: config.dir.clone(),
+        config: config.clone(),
+    };
+    super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = Writer::open(&r.config).unwrap();
+    super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let ends: Vec<_> = sealed_names(&r)
+        .iter()
+        .map(|n| describe(&r, w.store_id, n).range.unwrap().1)
+        .take_while(|end| *end <= (below.generation, below.sequence))
+        .collect();
+    let last = ends
+        .last()
+        .map(|&(generation, sequence)| kvik_log::writer::Position {
+            generation,
+            sequence,
+        });
+    let gone = match last {
+        Some(_) => compact_and_release(&r, &w, ends.len(), true),
+        None => Vec::new(),
+    };
+    w.shutdown().unwrap();
+    unlink(&r, &gone);
+    last
+}
+
 fn lost_count(r: &Rig, store_id: &[u8; 16]) -> usize {
     read_manifest(&manifest_bytes(&r.fs, &r.dir), store_id)
         .unwrap()
