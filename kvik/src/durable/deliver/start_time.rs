@@ -116,7 +116,7 @@ impl StartJob {
         if let Some(through) = self.below {
             let found = match self.position_at(dir, env, chunks.as_ref().ok()) {
                 Some(found) => found,
-                None => read_back(dir, env, through, self.at),
+                None => read_back(dir, env, through, self.at)?,
             };
             if let Some(p) = found {
                 return Ok(p);
@@ -176,8 +176,9 @@ impl Hub {
 }
 
 /// The last position up to `through` whose batch was committed at or before `at`, in log order after its voids; read
-/// back from `through` a window at a time.
-fn read_back(dir: &Path, env: &Env, through: LogPos, at: i64) -> Option<LogPos> {
+/// back from `through` a window at a time. A log that cannot be read answers nothing, as facts from too early a position would
+/// be sent again.
+fn read_back(dir: &Path, env: &Env, through: LogPos, at: i64) -> Result<Option<LogPos>, Error> {
     let mut span = BACK_WINDOW;
     loop {
         let mut commits: Vec<LogPos> = Vec::new();
@@ -185,12 +186,13 @@ fn read_back(dir: &Path, env: &Env, through: LogPos, at: i64) -> Option<LogPos> 
             events
                 .iter()
                 .for_each(|e| committed_by(&mut commits, e, through, at));
-        })?;
+        })
+        .ok_or_else(|| Error::NotAvailable("the log cannot be read for the time's batch".into()))?;
         if let Some(p) = commits.last() {
-            return Some(*p);
+            return Ok(Some(*p));
         }
         if whole {
-            return None;
+            return Ok(None);
         }
         span = span.saturating_mul(2);
     }
@@ -211,6 +213,17 @@ mod tests {
     use kvik_log::reader::{ReadBatch, VoidCause};
 
     use super::*;
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_not_one_without_the_batch() {
+        let env = Env::test(crate::env::ManualClock::new(crate::Timestamp(0)));
+        let through = LogPos {
+            generation: 0,
+            sequence: 9,
+        };
+        let read = read_back(Path::new("/no-log"), &env, through, 5);
+        assert!(matches!(read, Err(Error::NotAvailable(_))), "{read:?}");
+    }
 
     #[test]
     fn a_batch_a_void_took_back_answers_for_no_start() {

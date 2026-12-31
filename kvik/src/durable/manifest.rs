@@ -205,6 +205,7 @@ impl StoreManifest {
         let Some(e) = c
             .file(f)
             .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash == hash)
+            .filter(|_| !c.released().contains_key(&f))
         else {
             return Ok(None);
         };

@@ -129,6 +129,25 @@ impl Base {
         }
     }
 
+    /// Releases the lowest `n` segments without a copy, their files still there.
+    pub(in super::super) fn release(&self, n: usize) {
+        let slot = self.slot();
+        let mut d = slot.wait().unwrap();
+        let live = d.appender().catalogue().live().map(|e| &e.description);
+        let of = |s: &&FileDescription| self.segments[..n].iter().any(|(f, _)| *f == s.file_id);
+        let segments: Vec<_> = live
+            .filter(|d| d.kind == kind::LOG_SEGMENT)
+            .filter(of)
+            .cloned()
+            .collect();
+        assert_eq!(segments.len(), n);
+        let record = kvik_files::residence::Residence {
+            segments,
+            residence: kvik_files::residence::RELEASED_NO_COPY,
+        };
+        d.append(record.to_body(), 10).unwrap();
+    }
+
     /// Records positions of segment `file_id` lost.
     pub(in super::super) fn lose(&self, file_id: u64, (first, last): (u64, u64)) {
         let lost = LostRange {

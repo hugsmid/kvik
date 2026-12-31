@@ -27,6 +27,7 @@ pub(crate) fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
     };
     c.file(f)
         .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash != [0; 32])
+        .filter(|_| !c.released().contains_key(&f))
 }
 
 /// The listed, live segments on hot that a recorded log-scoped loss names by file and no compacted file counts: what a

@@ -20,13 +20,14 @@ impl SlotSource {
     }
 }
 
-/// 2.2 What is read: a local segment or compacted file with a hash and no uncleared finding that says it is damaged.
+/// 2.2 What is read: a local segment not released (Q-4341) or compacted file with a hash and no uncleared finding that says it is damaged.
 fn readable(c: &Catalogue, f: FileRef) -> Option<Item> {
     let e = c.file(f)?;
     let d = &e.description;
     (e.is_live()
         && e.tier == Tier::Hot
         && matches!(d.kind, kind::LOG_SEGMENT | kind::COMPACTED)
+        && !c.released().contains_key(&f)
         && d.hash != [0; 32])
         .then_some(Item {
             key: Key {

@@ -133,11 +133,12 @@ impl Behind {
         self.unsound.keys().copied()
     }
 
-    /// Forgets the segments retired or restated since.
+    /// Forgets the segments retired, released or restated since.
     pub(super) fn follow(&mut self, snap: &Catalogue) {
         self.unsound.retain(|f, (r, _)| {
             let e = snap.file(*f);
             e.is_some_and(|e| e.is_live() && e.restatement == *r)
+                && !snap.released().contains_key(f)
         });
     }
 

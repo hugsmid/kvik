@@ -146,27 +146,18 @@ fn positions_missing_in_an_unsealed_file_are_no_loss() {
 fn positions_released_without_a_copy_are_not_recorded_lost_when_a_compacted_file_is_damaged() {
     for seeded in [true, false] {
         let b = base("released", Kept::Compacted);
-        let compacted: Vec<_> = {
+        let compacted: Vec<u64> = {
             let slot = b.slot();
-            let mut d = slot.wait().unwrap();
-            let of = |k| {
-                let live = d.appender().catalogue().live().map(|e| &e.description);
-                live.filter(|d| d.kind == k).cloned().collect::<Vec<_>>()
-            };
-            let (mut segments, files) = (of(kind::LOG_SEGMENT), of(kind::COMPACTED));
-            segments.retain(|s| b.segments[..3].iter().any(|(f, _)| *f == s.file_id));
-            assert_eq!(segments.len(), 3);
-            let record = kvik_files::residence::Residence {
-                segments,
-                residence: kvik_files::residence::RELEASED_NO_COPY,
-            };
-            d.append(record.to_body(), 10).unwrap();
-            files.iter().map(FileDescription::file_ref).collect()
+            let d = slot.wait().unwrap();
+            let live = d.appender().catalogue().live().map(|e| &e.description);
+            let files = live.filter(|d| d.kind == kind::COMPACTED);
+            files.map(|d| d.file_id).collect()
         };
+        b.release(3);
         b.segments[..3].iter().for_each(|(f, _)| drop(b.remove(*f)));
         let mut d = b.start(false);
         for f in compacted {
-            assert!(d.latch.mark_known((0, f.file_id), "damaged".into()));
+            assert!(d.latch.mark_known((0, f), "damaged".into()));
         }
         d.latch.note_hole(hole(&b, 2));
         settle(&mut d, seeded);
@@ -174,4 +165,45 @@ fn positions_released_without_a_copy_are_not_recorded_lost_when_a_compacted_file
         assert_eq!(b.quarantines(), 0, "seeded {seeded}");
         assert!(d.latch.holes().is_empty());
     }
+}
+
+/// Found damaged before its release or between it and the removal of its file.
+#[test]
+fn a_released_segment_is_not_checked_named_or_quarantined() {
+    use crate::durable::scrub::Source;
+    let b = base("released-damaged", Kept::Compacted);
+    let (found, later) = (b.segments[0].0, b.segments[1].0);
+    let quarantine = |f: u64| {
+        let slot = b.slot();
+        let mut d = slot.wait().unwrap();
+        let of = kvik_files::desc::FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: f,
+        };
+        let hash = d.appender().catalogue().file(of).unwrap().description.hash;
+        d.quarantine_segment(f, hash, 20).unwrap().is_some()
+    };
+    let named = || {
+        let slot = b.slot();
+        let d = slot.wait().unwrap();
+        let c = d.appender().catalogue();
+        let found = crate::durable::manifest::segment_loss::findings(c);
+        found.map(|e| e.description.file_id).collect::<Vec<_>>()
+    };
+    let checked = || {
+        let mut source = SlotSource::default();
+        assert!(source.0.set(b.slot()).is_ok());
+        let live = source.live().unwrap();
+        let segments = live.iter().filter(|i| i.key.kind == kind::LOG_SEGMENT);
+        segments.map(|i| i.key.file_id).collect::<Vec<_>>()
+    };
+    assert!(quarantine(found));
+    assert_eq!(named(), [found]);
+    assert!(checked().contains(&later));
+    b.release(3);
+    assert_eq!(named(), []);
+    assert!(!quarantine(later));
+    let released: Vec<u64> = b.segments[..3].iter().map(|s| s.0).collect();
+    assert!(checked().iter().all(|f| !released.contains(f)));
+    assert!(!checked().is_empty());
 }
