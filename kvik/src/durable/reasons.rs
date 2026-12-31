@@ -191,7 +191,8 @@ impl Sources {
         let recorded = self.damaged.as_ref();
         let recorded = recorded.map(|d| lock(d).reasons(attached, &r.latch));
         let checked = self.scrub.as_ref().map(|s| s.reasons());
-        for r in recorded.into_iter().chain(checked).flatten() {
+        let absent = Some(self.backup.absent());
+        for r in recorded.into_iter().chain(checked).chain(absent).flatten() {
             if !out.contains(&r) {
                 out.push(r);
             }

@@ -1,11 +1,12 @@
 //! Generated histories of seals, compacted-file publishes, merges, steps, sink faults, kills and manifest crashes
 //! against a simple model: every object ever in the bucket is the sealed bytes its key names, and once the bucket
 //! heals every live file is uploaded and verified once and every record but the last is uploaded, in order. A segment
-//! whose local file is damaged or removed before its upload is owed until a compacted file holds it, then given up.
+//! whose local file is damaged or removed before its upload is owed until a compacted file holds it, and a damaged one
+//! until a record names it, then given up.
 
 mod upload_support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_backup::envelope::Envelope;
@@ -14,6 +15,7 @@ use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::upload::{BackupDriver, Step, UploadError};
 use kvik_files::catalogue::Tier;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::Body;
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_sink_api::SinkError;
@@ -39,7 +41,12 @@ enum Op {
     CrashManifest(usize, Kill),
     /// Damages, or removes, the local file of a segment no copy record names, chosen by this number.
     Spoil(usize, bool),
+    /// Records the finding of a damaged segment, chosen by this number.
+    Find(usize),
 }
+
+/// The segments spoilt, each with whether its file is gone.
+type Spoilt = BTreeMap<FileRef, bool>;
 
 fn kill() -> impl Strategy<Value = Kill> {
     prop_oneof![Just(Kill::Restart), Just(Kill::PowerLoss), Just(Kill::Drop)]
@@ -60,6 +67,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => kill().prop_map(Op::Kill),
         1 => (0usize..6, kill()).prop_map(|(n, k)| Op::CrashManifest(n, k)),
         1 => (any::<usize>(), any::<bool>()).prop_map(|(i, absent)| Op::Spoil(i, absent)),
+        1 => any::<usize>().prop_map(Op::Find),
     ]
 }
 
@@ -181,10 +189,38 @@ fn unverified(h: &Harness) -> BTreeSet<FileRef> {
     live.map(|e| e.description.file_ref()).collect()
 }
 
-/// The segments of `spoilt` with no copy that a live compacted file holds, and those none holds.
-fn owed(h: &Harness, spoilt: &BTreeSet<FileRef>) -> (BTreeSet<FileRef>, BTreeSet<FileRef>) {
+/// The segments of `spoilt` damaged and named by no finding.
+fn unfound(h: &Harness, spoilt: &Spoilt) -> Vec<FileRef> {
+    let app = h.app();
+    let snap = lock(&app).catalogue().clone();
+    let damaged = spoilt.iter().filter(|x| !x.1).map(|x| *x.0);
+    damaged.filter(|f| snap.hot_finding(*f).is_none()).collect()
+}
+
+fn find(h: &Harness, f: FileRef) {
+    let file = lock(&h.app())
+        .catalogue()
+        .file(f)
+        .unwrap()
+        .description
+        .clone();
+    let q = Quarantine {
+        file,
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    lock(&h.app()).append(q.to_body(), T0).unwrap();
+}
+
+/// The segments of `spoilt` with no copy that may be given up, as a live compacted file holds them and those damaged
+/// are recorded so, and the others.
+fn owed(h: &Harness, spoilt: &Spoilt) -> (BTreeSet<FileRef>, BTreeSet<FileRef>) {
     let snap = lock(&h.app()).catalogue().clone();
+    let unfound = unfound(h, spoilt);
     let held = |f: &FileRef| {
+        if unfound.contains(f) {
+            return false;
+        }
         let (a, b) = snap.file(*f).unwrap().description.range.unwrap();
         snap.live().any(|e| {
             let (x, y) = e.description.range.unwrap();
@@ -192,7 +228,8 @@ fn owed(h: &Harness, spoilt: &BTreeSet<FileRef>) -> (BTreeSet<FileRef>, BTreeSet
         })
     };
     let owed = unverified(h);
-    spoilt.intersection(&owed).partition(|f| held(f))
+    let spoilt = spoilt.keys().copied().filter(|f| owed.contains(f));
+    spoilt.partition(held)
 }
 
 /// The file a failure of a local file names.
@@ -205,7 +242,7 @@ fn named(s: &Step) -> Option<FileRef> {
     }
 }
 
-fn step(h: &Harness, d: &mut Driver, now: &mut Duration, spoilt: &BTreeSet<FileRef>) {
+fn step(h: &Harness, d: &mut Driver, now: &mut Duration, spoilt: &Spoilt) {
     let (held, uncovered) = owed(h, spoilt);
     match block_on(d.step(*now)) {
         Step::Retry { after, .. } => *now += after,
@@ -248,7 +285,7 @@ fn play(ops: &[Op]) {
     let mut h = Harness::new();
     let mut d = h.driver();
     let mut now = Duration::ZERO;
-    let mut spoilt = BTreeSet::new();
+    let mut spoilt = Spoilt::new();
     for op in ops {
         match op {
             Op::Seal(len) => {
@@ -293,8 +330,16 @@ fn play(ops: &[Op]) {
                 segments.retain(|d| h.puts_of(&Keys::new(ID).file(d, 0)) == 0);
                 if !segments.is_empty() {
                     let d = &segments[i % segments.len()];
+                    // A step may yet report the damage of one read before it went.
+                    let absent = *absent && spoilt.get(&d.file_ref()) != Some(&false);
                     h.put_local(d, (!absent).then_some(b"damaged"));
-                    spoilt.insert(d.file_ref());
+                    spoilt.insert(d.file_ref(), absent);
+                }
+            }
+            Op::Find(i) => {
+                let of = unfound(&h, &spoilt);
+                if !of.is_empty() {
+                    find(&h, of[i % of.len()]);
                 }
             }
             Op::Fail(at, e) => h.fault_at(h.ops() + at, Fault::Fail(e.clone())),
@@ -330,8 +375,9 @@ fn play(ops: &[Op]) {
             "{end:?}"
         );
         assert_eq!(d.progress().queued_files, uncovered.len() as u64);
-        assert!(unverified(&h).is_subset(&spoilt));
+        assert!(unverified(&h).iter().all(|f| spoilt.contains_key(f)));
         check_objects(&h);
+        unfound(&h, &spoilt).into_iter().for_each(|f| find(&h, f));
         while !owed(&h, &spoilt).1.is_empty() {
             assert!(publish_next(&mut h, 40));
         }

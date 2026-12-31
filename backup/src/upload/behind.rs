@@ -31,10 +31,7 @@ struct Failed {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Found {
     Absent,
-    /// Its hash is wrong; `recorded` once the manifest has said so too.
-    Damaged {
-        recorded: bool,
-    },
+    Damaged,
 }
 
 /// See the module documentation. Kept for the process: after a restart each file is tried once more.
@@ -55,13 +52,13 @@ impl Behind {
             return Err(error);
         }
         let found = match &error {
-            UploadError::LocalHash { .. } => Some(Found::Damaged { recorded: false }),
+            UploadError::LocalHash { .. } => Some(Found::Damaged),
             UploadError::LocalFile { source, .. } if source.kind() == io::ErrorKind::NotFound => {
                 Some(Found::Absent)
             }
             _ => None,
         };
-        if matches!(found, Some(Found::Damaged { .. })) {
+        if found == Some(Found::Damaged) {
             self.damaged.push(f);
         }
         match found.filter(|_| f.kind == kind::LOG_SEGMENT) {
@@ -108,35 +105,34 @@ impl Behind {
         self.failed.values().next().map(|x| x.text.as_str())
     }
 
-    /// Whether the segment `e` is known not to read as listed from the local disk.
-    pub(super) fn unsound(&self, e: &FileEntry, on_disk: impl Fn() -> bool) -> bool {
-        match self.unsound.get(&e.description.file_ref()) {
+    /// Whether the segment `e` is known not to read as listed from the local disk. A read that did not match is no
+    /// finding until the manifest records one, the check's second read behind it (Q-10256).
+    pub(super) fn unsound(
+        &self,
+        e: &FileEntry,
+        snap: &Catalogue,
+        on_disk: impl Fn() -> bool,
+    ) -> bool {
+        let f = e.description.file_ref();
+        match self.unsound.get(&f) {
             Some((r, _)) if *r != e.restatement => false,
             Some((_, Found::Absent)) => !on_disk(),
-            Some((_, Found::Damaged { .. })) => true,
+            Some((_, Found::Damaged)) => snap.hot_finding(f).is_some(),
             None => false,
         }
     }
 
-    /// Forgets what a record settled since: a file retired or restated, or one whose recorded damage was cleared, as
-    /// it was mended in place.
+    /// The segments whose local file an upload did not find.
+    pub(super) fn absent(&self) -> impl Iterator<Item = FileRef> + '_ {
+        let absent = self.unsound.iter().filter(|x| x.1.1 == Found::Absent);
+        absent.map(|(f, _)| *f)
+    }
+
+    /// Forgets the segments retired or restated since.
     pub(super) fn follow(&mut self, snap: &Catalogue) {
-        self.unsound.retain(|f, (r, found)| {
-            if !snap
-                .file(*f)
-                .is_some_and(|e| e.is_live() && e.restatement == *r)
-            {
-                return false;
-            }
-            let now = snap.hot_finding(*f).is_some();
-            match found {
-                Found::Damaged { recorded } if *recorded && !now => false,
-                Found::Damaged { recorded } => {
-                    *recorded = now;
-                    true
-                }
-                Found::Absent => true,
-            }
+        self.unsound.retain(|f, (r, _)| {
+            let e = snap.file(*f);
+            e.is_some_and(|e| e.is_live() && e.restatement == *r)
         });
     }
 

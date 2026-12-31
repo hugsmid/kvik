@@ -58,7 +58,7 @@ fn uncopyable(
         || given_up(e, snap, behind, on_disk)
 }
 
-/// Whether the file is a log segment damaged or absent here whose facts are safe without it.
+/// Whether the file is a log segment recorded damaged, or absent, here whose facts are safe without it.
 pub(super) fn given_up(
     e: &FileEntry,
     snap: &Catalogue,
@@ -68,7 +68,7 @@ pub(super) fn given_up(
     let d = &e.description;
     d.kind == kind::LOG_SEGMENT
         && !copied(e)
-        && behind.unsound(e, || on_disk(d))
+        && behind.unsound(e, snap, || on_disk(d))
         && held_elsewhere(snap, d.file_ref())
 }
 

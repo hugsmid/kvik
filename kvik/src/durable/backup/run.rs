@@ -104,6 +104,7 @@ impl Run {
         s.progress.queued_files = p.queued_files;
         s.progress.queued_bytes = p.queued_bytes;
         s.progress.queued_records = p.queued_records;
+        s.progress.given_up_absent = p.given_up_absent;
     }
 
     fn steps(&self, driver: &mut dyn BackupDriver, mut checker: Option<&mut Checker>) {

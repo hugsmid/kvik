@@ -18270,8 +18270,12 @@ the segment would set aside every later one too, for ever, although they are in 
 **Provisional default (recommended).** The restored log goes on above the segment where a copied one stands above it in its
 generation, and the restore record names its positions lost in the bucket, but for those a source loss holds already. With
 nothing copied above it, the log ends below it as before, and nothing is named: those positions are the lag of the backup.
+As the facts are then in no object a restore reads, a damaged segment is given up only once a quarantine record names it, not
+at the upload's one mismatching read (Q-10256), and health names one given up until it is replaced, released or back:
+`SegmentDamaged`, or `SegmentUnreadable` where the file is gone.
 Alternative: install the compacted files that hold the facts, which waits for a restore that installs such files.
-Tests: `backup/tests/restore_plan/given_up.rs`, `kvik/src/durable/backup/tests/damaged.rs`.
+Tests: `backup/tests/restore_plan/given_up.rs`, `kvik/src/durable/backup/tests/damaged.rs`,
+`backup/tests/upload_damaged.rs`.
 **Settle by.** The restore of compacted files, or the format freeze.
 
 ## Q-13890 — The release beside a segment that was given up (lead)

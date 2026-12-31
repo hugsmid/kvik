@@ -644,6 +644,15 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .fold(0u64, |acc, d| acc.saturating_add(self.local_size(d)));
         self.progress.queued_files = q.len() as u64;
         self.progress.queued_bytes = bytes;
+        let of = self.behind.absent().filter_map(|f| snap.file(f));
+        self.progress.given_up_absent = of
+            .filter(|e| {
+                given_up(e, snap, &self.behind, &|d: &FileDescription| {
+                    self.on_disk(d)
+                })
+            })
+            .map(|e| e.description.file_ref())
+            .collect();
         if let Some(c) = self.cursor.as_ref() {
             self.progress.queued_records = c.pending.len() as u64;
         }

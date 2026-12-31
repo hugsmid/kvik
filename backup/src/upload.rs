@@ -204,6 +204,8 @@ pub struct Progress {
     pub queued_bytes: u64,
     /// Records queued.
     pub queued_records: u64,
+    /// The log segments the uploads go on without whose local file is gone, until it is back or released (Q-13889).
+    pub given_up_absent: Vec<FileRef>,
     /// Files uploaded.
     pub uploaded_files: u64,
     /// Bytes uploaded.

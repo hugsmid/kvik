@@ -53,6 +53,17 @@ fn record_loss(s: &Store, d: &FileDescription) {
         .unwrap();
 }
 
+/// Whether health names the segment by its own reason.
+fn named(s: &Store, d: &FileDescription, removed: bool) -> bool {
+    let file_id = d.file_id;
+    let reason = if removed {
+        Reason::SegmentUnreadable { file_id }
+    } else {
+        Reason::SegmentDamaged { file_id }
+    };
+    matches!(s.health(), crate::Health::Degraded { reasons } if reasons.contains(&reason))
+}
+
 fn facts(s: &Store) -> Vec<Fact> {
     let id = s.series("site/a/power").unwrap().id;
     let all = Timestamp(0)..Timestamp(i64::MAX);
@@ -114,14 +125,20 @@ fn uploads_above(removed: bool, compacted: bool) {
         assert!(!idle());
         record_loss(&s, &d);
     }
-    until("the uploads never came to rest", idle);
+    until("the uploads never came to rest", || {
+        r.clock.advance(Duration::from_secs(1));
+        s.tick().unwrap();
+        idle()
+    });
     assert_eq!(backup_reason(&s), None);
+    assert!(named(&s, &d, removed), "{:?}", s.health());
     assert!(!sink.objects().contains_key(&keys.file(&d, 0)));
     // The last record goes up once a later one is written.
     let through = above.last().unwrap().range.unwrap().1;
     until("the figure never passed the segment", || {
         s.stats().backup.backed_up_through >= Some(position(through))
     });
+    assert!(named(&s, &d, removed), "{:?}", s.health());
     shut(s);
 
     let got = r

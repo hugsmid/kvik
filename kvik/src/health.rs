@@ -105,7 +105,8 @@ pub enum Reason {
     },
     /// A sealed segment that no manifest record lists has failed to open or read for as long as the retry wait
     /// takes to reach its cap, so it is not listed or backed up; held until a read succeeds (Q-640). Also a listed
-    /// segment the scheduled check could not read, by the same rule.
+    /// segment the scheduled check could not read, by the same rule, and at once one whose file is gone before its
+    /// upload and that the backup goes on without (Q-13889).
     SegmentUnreadable {
         /// The segment.
         file_id: u64,

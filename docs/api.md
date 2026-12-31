@@ -1297,7 +1297,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
   whose trailer does not read run to the end of the file, an upper bound (Q-12739). The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
-  so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
+  so a restart forgets it until the pass reaches the segment again (Q-10493), and at once for one that is gone and that
+  the uploads go on without (Q-13889). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
@@ -1551,8 +1552,12 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   fails to read, is left behind and tried again while the files after it go up. Uploads then stall, with
   `UploadError::LocalFile { file, source }` or `LocalHash` as the error, which names the first such file, and no
   record that publishes or lists it goes up, so the restore point waits too. That ends when the file reads whole
-  again, or, for a log segment, once recorded losses and sound compacted files together hold every position of it: it
-  is then given up, the records go on without it, `backed_up_through` passes it, and `SegmentDamaged` stays. A restore
+  again, or, for a log segment that is missing or that a quarantine record names damaged, once recorded losses and sound
+  compacted files together hold every position of it: it is then given up, the records go on without it,
+  `backed_up_through` passes it, and health keeps naming it, a damaged one by `SegmentDamaged` and a missing one by
+  `SegmentUnreadable`, until it is replaced, released or, a missing one, back. One upload's read that does not match is
+  no finding (Q-10256): until the check's own read confirms it the segment stays queued, and with `scrub.period` off,
+  where a read of its facts alone may confirm it, the stall lasts until then. A restore
   from the bucket goes on above such a segment, while a later one was copied, and names its positions in `lost` and as
   `data_lost` of the restored store (Q-13889). The release leaves the segment, and every later one while its file is
   still on disk, as they are: their local copies stay until a repair brings the segment back (Q-13890).

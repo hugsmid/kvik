@@ -10,9 +10,10 @@ use std::time::Duration;
 use kvik_backup::fake::{SinkFault, block_on};
 use kvik_backup::keys::Keys;
 use kvik_backup::upload::{BackupDriver, Step, UploadError};
+use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
-use kvik_files::record::Body;
+use kvik_files::record::{Acknowledgement, Body, OUTCOME_FROM_COPY};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use upload_support::*;
 
@@ -87,6 +88,28 @@ fn quarantine(h: &Harness, d: &FileDescription) {
     lock(&h.app()).append(q.to_body(), T0).unwrap();
 }
 
+/// The finding of `d` is cleared, its file whole again.
+fn mended(h: &Harness, d: &FileDescription) {
+    let epoch = lock(&h.app()).catalogue().hot_finding(d.file_ref());
+    let a = Acknowledgement {
+        losses: Vec::new(),
+        outcome: Some(OUTCOME_FROM_COPY),
+        restored: None,
+        seen: vec![Corruption::File {
+            file: d.file_ref(),
+            epoch: epoch.unwrap(),
+        }],
+        rebuild: None,
+        restated: None,
+    };
+    lock(&h.app()).append(Body::Acknowledgement(a), T0).unwrap();
+}
+
+/// Whether a record with a body `of` is in the bucket.
+fn sent(h: &Harness, of: impl Fn(&Body) -> bool) -> bool {
+    in_bucket(&h.sink.mem).iter().any(|u| of(&u.record.body))
+}
+
 #[test]
 fn segments_above_a_damaged_one_go_up_and_it_stays_queued_and_named() {
     let mut h = Harness::new();
@@ -154,7 +177,19 @@ fn a_damaged_segment_leaves_the_queue_once_live_compacted_files_hold_it() {
         h.publish(30, &s1);
         failure(&mut d);
         let c = h.publish(30, &s2);
+        if bytes.is_some() {
+            assert_eq!(hash_of(&failure(&mut d)), Some(s2.file_ref()));
+            quarantine(&h, &s2);
+        }
         idle(&mut d);
+        assert_eq!(
+            d.progress().given_up_absent,
+            if bytes.is_none() {
+                vec![s2.file_ref()]
+            } else {
+                vec![]
+            }
+        );
         let given_up = BTreeSet::from([s2.file_ref()]);
         h.check_done_but(&given_up);
         assert_eq!(d.progress().backed_up_through, last(&s3));
@@ -177,17 +212,18 @@ fn a_given_up_segment_counts_as_backed_up_only_once_its_holder_is_sent() {
     h.put_local(&s2, Some(b"damaged"));
     h.publish(30, &s1);
     let c = h.publish(30, &s2);
+    quarantine(&h, &s2);
     let mut d = h.driver();
-    let mut sent = false;
+    let mut up = false;
     loop {
         let step = block_on(d.step(NOW));
         let copy = |b: &Body| {
             kvik_files::tier::CopyVerified::from_body(b)
                 .is_some_and(|x| x.unwrap().file.file_ref() == c.file_ref())
         };
-        sent |= in_bucket(&h.sink.mem).iter().any(|u| copy(&u.record.body));
+        up |= sent(&h, copy);
         let past = d.progress().backed_up_through > last(&s1);
-        assert!(sent || !past, "{:?}", d.progress());
+        assert!(up || !past, "{:?}", d.progress());
         match step {
             Step::Progress => {}
             Step::Idle => break,
@@ -208,9 +244,98 @@ fn a_damaged_segment_leaves_the_queue_once_a_recorded_loss_covers_it() {
     lose(&h, first, (0, first.1 + 4));
     failure(&mut d);
     lose(&h, (0, first.1 + 5), end);
+    quarantine(&h, &s2);
     idle(&mut d);
     h.check_done_but(&BTreeSet::from([s2.file_ref()]));
     assert_eq!(d.progress().backed_up_through, last(&s3));
+}
+
+/// The figure waits for the record of the loss.
+#[test]
+fn a_given_up_segment_counts_as_backed_up_only_once_its_loss_is_sent() {
+    let mut h = Harness::new();
+    let s1 = h.seal(10);
+    let mut d = h.driver();
+    idle(&mut d);
+    let [s2, s3] = seals(&mut h);
+    h.put_local(&s2, Some(b"damaged"));
+    quarantine(&h, &s2);
+    failure(&mut d);
+    assert_eq!(d.progress().backed_up_through, last(&s1));
+    let (first, end) = s2.range.unwrap();
+    lose(&h, first, end);
+    loop {
+        let step = block_on(d.step(NOW));
+        let up = sent(&h, |b| matches!(b, Body::LostRange(_)));
+        let past = d.progress().backed_up_through > last(&s1);
+        assert!(up || !past, "{:?}", d.progress());
+        match step {
+            Step::Progress => {}
+            Step::Idle => break,
+            s => panic!("{s:?}"),
+        }
+    }
+    assert_eq!(d.progress().backed_up_through, last(&s3));
+}
+
+/// One read that does not match is no finding (Q-10256): the segment stays owed, though compacted files hold it.
+#[test]
+fn a_held_segment_read_wrong_once_goes_up() {
+    let mut h = Harness::new();
+    let [s1, s2, s3] = seals(&mut h);
+    h.publish(30, &s1);
+    h.publish(30, &s2);
+    let good = h.segments[1].1.clone();
+    h.put_local(&s2, Some(b"damaged"));
+    let mut d = h.driver();
+    while d.take_damaged().is_empty() {
+        let s = block_on(d.step(NOW));
+        assert!(matches!(s, Step::Progress | Step::Failed(_)), "{s:?}");
+        assert!(d.progress().backed_up_through <= last(&s1));
+    }
+    assert_eq!(hash_of(&failure(&mut d)), Some(s2.file_ref()));
+    assert_eq!(d.progress().failing_since, Some(NOW));
+    assert!(d.progress().backed_up_through <= last(&s1));
+    h.put_local(&s2, Some(&good));
+    idle(&mut d);
+    assert_eq!(h.puts_of(&key(&s2)), 1);
+    assert_eq!(d.progress().backed_up_through, last(&s3));
+    h.check_done();
+}
+
+#[test]
+fn a_given_up_segment_whose_finding_is_cleared_goes_up() {
+    let mut h = Harness::new();
+    let [s1, s2, _] = seals(&mut h);
+    h.publish(30, &s1);
+    h.publish(30, &s2);
+    let good = h.segments[1].1.clone();
+    h.put_local(&s2, Some(b"damaged"));
+    quarantine(&h, &s2);
+    let mut d = h.driver();
+    idle(&mut d);
+    assert_eq!(h.puts_of(&key(&s2)), 0);
+    h.put_local(&s2, Some(&good));
+    mended(&h, &s2);
+    idle(&mut d);
+    assert_eq!(h.puts_of(&key(&s2)), 1);
+}
+
+#[test]
+fn a_given_up_segment_that_comes_back_goes_up() {
+    let mut h = Harness::new();
+    let [s1, s2, _] = seals(&mut h);
+    h.publish(30, &s1);
+    h.publish(30, &s2);
+    let good = h.segments[1].1.clone();
+    h.put_local(&s2, None);
+    let mut d = h.driver();
+    idle(&mut d);
+    assert_eq!(d.progress().given_up_absent, [s2.file_ref()]);
+    h.put_local(&s2, Some(&good));
+    idle(&mut d);
+    assert_eq!(d.progress().given_up_absent, []);
+    assert_eq!(h.puts_of(&key(&s2)), 1);
 }
 
 #[test]
