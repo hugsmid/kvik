@@ -2,7 +2,7 @@
 //! failures and stops; the ring's bound and a slow stream's lag.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 use kvik_model::provisional as km;
 use kvik_model::types::{Position as ModelPos, SeriesId as ModelSeries};
@@ -549,11 +549,13 @@ fn closed_waits_for_the_writer_to_stop_after_a_shutdown() {
     assert!(drain(&mut s).is_empty());
     assert!(s.next(Duration::from_millis(20)).is_none());
     assert_eq!(s.wait_of(NO_END), RECHECK, "a closing stream rechecks");
+    let left = RECHECK / 2;
+    assert_eq!(s.wait_of(left), left, "but not past its timeout");
     let stopper = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(50));
         lock(&script.0).stopped = true;
     });
-    assert!(matches!(s.next(NO_END), Some(ProvisionalEvent::Closed)));
+    assert_eq!(woken(&next_of(s)), Some(Said::Closed));
     stopper.join().unwrap();
 }
 
@@ -652,6 +654,19 @@ fn a_call_rings_only_the_streams_that_select_its_series() {
 /// A timeout no test outlives: only what the test names can end the wait, however slow the machine.
 const NO_END: Duration = Duration::from_secs(24 * 3_600);
 
+/// Calls `next` with [`NO_END`] on a thread, for [`woken`].
+fn next_of(mut s: Stream) -> mpsc::Receiver<Option<Said>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || _ = tx.send(s.next(NO_END).map(|e| said(&e))));
+    rx
+}
+
+/// What a [`next_of`] gave. The limit only turns a wait nothing ends into a failure.
+fn woken(rx: &mpsc::Receiver<Option<Said>>) -> Option<Said> {
+    rx.recv_timeout(Duration::from_secs(60))
+        .expect("nothing ended the wait")
+}
+
 #[test]
 #[ignore = "a timing probe: run in release with --ignored --nocapture"]
 fn take_fresh_hold_of_the_ring_with_a_full_backlog() {
@@ -702,7 +717,7 @@ fn a_call_acknowledged_ahead_of_its_sync_is_rechecked_without_a_bell() {
         lock(&synced.0).mark = 3;
     });
     assert_eq!(s.wait_of(NO_END), RECHECK);
-    let ev = s.next(NO_END).map(|e| said(&e));
+    let ev = woken(&next_of(s));
     syncer.join().unwrap();
     assert_eq!(ev, Some(Said::Durable(1, 3)));
 }
@@ -734,14 +749,14 @@ fn a_waiting_stream_is_closed_at_once_by_a_shutdown() {
         let fast = Arc::new(Fast::default());
         let script = Script::default();
         lock(&script.0).stopped = true;
-        let mut s = fast.open(&o, Box::new(script));
+        let s = fast.open(&o, Box::new(script));
         assert_eq!(s.wait_of(NO_END), NO_END, "only the bell ends its wait");
         let (bell, unrung) = (s.bell.clone(), *lock(&s.bell.rung));
-        let waiter = std::thread::spawn(move || s.next(NO_END).map(|e| said(&e)));
+        let waiter = next_of(s);
         std::thread::sleep(Duration::from_millis(50));
         fast.close();
         assert_ne!(*lock(&bell.rung), unrung, "the shutdown rings");
-        assert_eq!(waiter.join().unwrap(), Some(Said::Closed));
+        assert_eq!(woken(&waiter), Some(Said::Closed));
     }
 }
 
