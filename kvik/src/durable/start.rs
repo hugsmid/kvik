@@ -93,7 +93,7 @@ pub(crate) fn log_reader_past(
         && reader.start_past(generation, file_id)?.is_none()
     {
         return Err(ReaderError::SegmentMissing {
-            file_id: file_id + 1,
+            file_id: file_id.saturating_add(1),
         });
     }
     Ok(reader)
@@ -122,7 +122,7 @@ pub(crate) fn read_origin(
             let chunks = chunks_now(dir, env, &reader);
             let Some(p) = pass_missing(&mut reader, file_id, &chunks, latch, None)? else {
                 return Err(ReaderError::SegmentMissing {
-                    file_id: file_id + 1,
+                    file_id: file_id.saturating_add(1),
                 });
             };
             past.extend((file_id + 1..=p.run.file_id).map(|f| (generation, f)));

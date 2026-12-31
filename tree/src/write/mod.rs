@@ -232,10 +232,10 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
 
 impl TreeFiles {
     /// Starts on the files under `store_dir` (section 5 Start): removes temporary files, continues from the newest
-    /// root that decodes, is named by its own `seq`, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
-    /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
-    /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
-    /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose nodes do not leave out
+    /// root that decodes, is named by its own `seq`, is of `id` (or of the stamp before `reset_after` with K at or
+    /// below it, then republished under `id`'s, Q-12457), names its parts at their lengths and has K at or below
+    /// `mark`; removes parts neither that root nor the one before it lists, and older roots. With no root, the tree
+    /// starts empty, covering everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose nodes do not leave out
     /// what `at.lost` says (Q-13286), with another loss below its K (`lost_below`), or not checked over a log that
     /// has released (`at.released`), is replaced at once by a root that raises the global floor and covers nothing
     /// (Q-1429).

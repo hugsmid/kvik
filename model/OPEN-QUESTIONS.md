@@ -20581,25 +20581,57 @@ Test: `a_copy_with_the_recorded_hash_of_an_original_since_damaged_is_a_copy`.
 ## Q-13690 — A released segment put back under its own name (lead)
 Durability. Its header agrees with its name, so it is no copy of another. The writer checks and releases it again
 (Q-7102): it is no stray, health does not name it, and the writer **unlinks the file** at its next release turn, so a
-file put back this way is deleted, though its bytes are those of a segment. Until then a reader that starts at the log's
+file put back this way is deleted, though its bytes are those of a segment. That is so only while `log.release_after` is
+set, and with compaction on: otherwise there is no release and the file stays, whatever released it before. Until then a reader that starts at the log's
 beginning takes it for the lowest segment, with a gap above it where the other released segments were.
-**Provisional default (recommended).** Unchanged, the unlink included: it passes the same release check of the files that
-hold the segment's facts as the first one did. The refresh answers `Released`, never a silent gap or a hole. Taking the
+**Ruling.** Unchanged, the unlink included, while `log.release_after` is set: it passes the same release check of the
+files that hold the segment's facts as the first one did. The refresh answers `Released`, never a silent gap or a hole. Taking the
 gap for a released prefix would hide a release that overtakes a reader between two segments.
+That holds for the segment itself: the file whose header agrees with the name and the store and whose SHA-256 is one a
+manifest record gives for the segment. Another store's segment of the same name, the segment with a byte changed or a
+file with no valid header is a stray: it is no local segment, health names it, it is never unlinked and holds no
+release. A reader would take it for the lowest segment, and a later release would leave a gap above it at which a
+start fails. So the next release first moves it aside, as a seal does (Q-13691); until it can, `awaiting_release` is
+`Stray` and nothing is released. A file whose header names another segment of its store is passed over by readers and
+stays where it is. With no release (`log.release_after` unset, or compaction off) every such file stays where it is,
+and is read as before. A segment damaged in place matches no record either. The release takes the file it records for
+the segment, so it reads it at the record too, and the unlink accepts the same bytes; after a restart between the two
+a damaged one goes aside. Each release so reads the segment twice, whole, on `kvik-maint`, each time as much as its
+seal read. The listings read a file under a released name once for its length and remember what they found.
 Test: `log/src/reader/tests/copies.rs`
-`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`; `kvik/tests/stray_copies.rs`
-`a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again`.
+`a_released_segment_back_under_its_own_name_is_followed_by_released_not_a_silent_gap`; `log/src/sealed_check/tests.rs`
+`only_the_bytes_a_record_gives_are_the_released_segment`; `kvik/src/durable/manifest/tests/released_start/strays.rs`;
+`kvik/tests/stray_copies.rs` `a_changed_released_segment_under_its_own_name_is_kept_aside_and_holds_no_release`,
+`another_stores_segment_under_a_released_name_is_kept_aside_and_holds_no_release`,
+`a_file_with_no_valid_header_under_a_released_name_is_kept_aside_and_holds_no_release`,
+`a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again`,
+`a_released_segment_put_back_stays_while_release_after_is_unset`.
 **Settle by.** The next change to release holds.
 
-## Q-13691 — A copy put at a file id the running writer has yet to issue (lead)
-Durability. A start issues ids above every name in the directory, copies included. A copy that arrives while the writer
-runs may take the next id's sealed name; the seal of the segment of that id renames over it.
-The listing remembers what it judged by name and length, so a segment as long as the copy it replaced counts as the
-stray until another segment is sealed or the store starts again: it is listed and compacted later, and readers serve it.
-**Provisional default (recommended).** Accepted: the writer cannot foresee the file, and what is replaced is a copy. A
-start that finishes such a seal does the same.
-`kvik/tests/stray_copies_property.rs` puts no copy there.
-**Settle by.** The format freeze.
+## Q-13691 — A file at a file id the running writer has yet to issue (lead)
+Durability. A file that arrives while the writer runs may take the next id's sealed name, and a start may find one under
+the name of a segment it has still to seal. Nobody has looked at what it holds.
+**Ruling.** kvik never deletes data by itself, so a seal replaces no file, whatever it is: a file under the sealed name is
+moved to `<segment>.kvl.aside-<n>`, the first `n` that is free, the directory is synced, and the segment then takes its
+name. Everything that lists a store's files skips the kept name, and nothing removes it. A file that cannot be moved
+blocks the seal (`SealBlocked`), which is tried again; commits go on until 8 seals are blocked, as for any blocked seal.
+A start names the kept files in its report (`StartReport::aside`), and health and `kvik verify` name them (Q-13836).
+Until the seal, a file beside the `.open` of its name is certainly not that segment: a start, a reader's open, a refresh
+and the listing pass it over as a stray, also when it is a changed copy, another store's segment or has no valid header.
+A restore drill refuses it. With no such `.open` it is judged as before (Q-13688).
+A start or a creation that removes an unused `.open` first keeps the file under its sealed name aside in the same way:
+with the `.open` gone nothing would tell it from a misnamed segment, and every later start would refuse. Where it cannot
+be moved, both files stay for the next start; only a start that has to remove a segment holding bytes then fails.
+The listing remembers what it judged by name, length and whether the `.open` is there, and asks each remembered stray's
+header again, as a segment may be as long as the file it displaced.
+Tests: `log/src/writer/aside_tests.rs`, `log/tests/seal_aside_crash.rs`; `log/tests/stray_copies.rs`
+`a_start_that_finishes_a_seal_keeps_the_file_under_the_sealed_name`,
+`a_running_writer_keeps_every_file_put_at_its_next_names`,
+`a_start_that_removes_an_unused_segment_keeps_the_file_beside_it_aside`; `log/src/sealed_check/tests.rs`
+`any_other_file_beside_the_unsealed_segment_of_its_name_is_a_stray_and_misnamed_without_it`;
+`kvik/tests/stray_copies.rs` `a_seal_keeps_a_copy_at_the_writers_next_ids_and_health_names_it`,
+`a_segment_as_long_as_the_copy_it_displaced_is_listed_and_compacted`; `kvik/tests/stray_copies_property.rs`.
+**Settle by.** Settled.
 
 ## Q-13692 — A sealed segment's bytes under an unsealed name (lead)
 Durability. A copy named `<generation>-<file_id>.open` is not covered by the rule for sealed names.
@@ -20610,9 +20642,9 @@ Test: `log/tests/stray_copies.rs`
 **Settle by.** The format freeze.
 
 ## Q-13693 — File ids a copy makes the writer skip (lead)
-Durability. A start beside a copy at a high file id issues ids above it, so the ids between are never used. Once the
-segments below the skip are released, a reader from the log's start met a gap whose named segments do not run up to the
-next one (Q-7555, form a) and reported a hole the store without the copy does not have.
+Durability. A start beside a copy at a file id near the log's (Q-13837) issues ids above it, so the ids between are never
+used. Once the segments below the skip are released, a reader from the log's start met a gap whose named segments do not
+run up to the next one (Q-7555, form a) and reported a hole the store without the copy does not have.
 **Provisional default (recommended).** The gap is a released prefix also when the released segments' descriptions give
 ranges that hold every position of it. Positions none of them held stay a hole.
 Tests: `log/src/reader/tests/copies.rs`
@@ -20650,13 +20682,69 @@ disagrees with its name. The store writes no label parts yet, and rebuilds deriv
 **Settle by.** The item that writes label parts.
 
 ## Q-13697 — What a copy at a very high file id costs a reader (lead)
-Speed. A start issues ids above a copy's (Q-13693), and a reader's lookup looks once by name for each id between the lowest
-segment listed and the mark's (RC-19), and its search for the segment that holds a position tries absent ids too. A copy
-thousands of ids up costs a reader that many failed opens; one near the top of the id range would keep it busy for
-good. Copies made by hand or by a sync tool take a near id, or an id some segment had.
-**Provisional default (recommended).** Unchanged. A bound would take the ids to look for from the manifest's segments and
-the listing.
+Speed. A start issues ids above a near copy's (Q-13693), and a reader's lookup looks once by name for each id between the
+lowest segment listed and the mark's (RC-19), and its search for the segment that holds a position tries absent ids too.
+Each id skipped costs a reader one failed open until the segments below the skip are released.
+**Provisional default (recommended).** Bounded by the start: a copy more than 65,536 ids above everything else skips none
+(Q-13837), so one start costs a reader at most that many failed opens, and a copy near the top of the id range none. A
+closer bound would take the ids to look for from the manifest's segments and the listing.
+Test: `log/tests/stray_copies.rs` `a_copy_at_the_last_file_id_is_passed_over`.
 **Settle by.** The format freeze.
+
+## Q-13836 — How health names a file that is no copy (lead)
+API. `Reason::StrayFile` was made for identical copies. A file kept aside by a seal, and one beside the unsealed segment
+of its name, may hold anything.
+**Provisional default (recommended).** The same reason, with the path the file has now: what an operator does is the
+same, and the path says which it is (`.aside-<n>`). `kvik verify` tells them apart in its detail, and labels a kept file
+`aside`. A variant of its own would say no more, and can still be added, as `Reason` is non-exhaustive.
+Tests: `kvik/tests/stray_copies.rs` `a_kept_file_is_named_until_it_is_removed_by_hand`,
+`a_kept_file_is_named_at_the_next_start_with_compaction_off`; `cli/tests/verify_stray.rs`
+`a_file_a_seal_kept_aside_is_a_warning_whatever_it_holds`.
+**Settle by.** The next change to `api.md` Health.
+
+## Q-13837 — How far a stray's file id counts towards the next one (lead)
+Durability. A start took the next file id above every name in the directory. One copy named near `ffffffffffffffff` left
+no id for the segments to come: the start or the writer's thread panicked, and a release build went on from id 0.
+**Provisional default (recommended).** A stray's id counts up to 65,536 above the highest id of anything else (segments,
+the mark, a restore's first id); one further up is passed over. That is safe because a seal replaces no file (Q-13691):
+should the writer ever reach the stray's id, the file is kept aside. Where the highest id of anything else is above
+2^64 − 1 − 2^32, the start fails with `StoreError::FileIds`, which names it, before it writes anything: a file that may be
+a segment is never passed over. A writer that runs out of ids faults and is read-only.
+Tests: `log/tests/stray_copies.rs` `a_stray_far_above_the_log_does_not_raise_the_next_id`,
+`a_segment_name_that_leaves_no_file_id_is_a_named_error`; `log/src/writer/id_tests.rs`.
+**Settle by.** The format freeze.
+
+## Q-13838 — A changed file at an id the writer has not reached (lead)
+Durability. A file that is no identical copy, put under the sealed name of an id for which there is no `.open` yet, is
+judged as misnamed: a new reader and a start refuse, and the listing of sealed segments, a settle with it, waits. A file
+with no valid header there counts as a sealed segment that no record lists, and holds the listing too. The running store
+writes and seals on; once it creates that id's `.open` the file is passed over, and the seal keeps it aside.
+**Provisional default (recommended).** Unchanged: the refusal is loud and names the file, and nothing tells the file from
+a damaged segment of a store that lost its newer files. In a running store it ends when the writer reaches the id; a
+store stopped before that starts again once the file is moved away by hand. An id the writer never reaches, as a start
+beside a copy took the next one above it (Q-13693), lies between two segments for good: there refreshes refuse too once
+the log has passed it, and a file with no valid header is reported as a loss of the positions after it, all of which are
+still served. A start after the file is moved away ends both.
+Test: `kvik/tests/stray_copies_property.rs`
+`a_changed_copy_at_each_of_the_running_writers_next_ids_changes_no_answer`, which seals up to the id before it asks.
+**Settle by.** The format freeze.
+
+## Q-13839 — A rename that replaces nothing where the platform has none (lead)
+Durability. Linux and macOS rename a file only where the new name is free, in one step. Windows' standard library, other
+platforms and some file systems (`EINVAL`) offer none without unsafe code, and an `Fs` of an application may not either.
+**Provisional default (recommended).** There the name is looked for first and the file then renamed, so a file put under
+the name between the two calls, a few microseconds, is replaced. `Fs::rename_new` says so. A second name and an unlink
+would close it, but a crash between them leaves one segment under both its names.
+Test: `log/src/fs/rename_tests.rs` `rename_new_never_replaces_a_file`.
+**Settle by.** The first durability guarantee on a platform without the call.
+
+## Q-13840 — A file under the next id's unsealed name (lead)
+Durability. A file put at `<generation>-<file_id>.open` for an id the running writer has yet to create makes the creation
+fail, as it creates only new files. Nothing is replaced, but the failure is a fault: the store is read-only until the
+next start, which scans the file as an unsealed segment, and deletes it where it holds no batch.
+**Provisional default.** Unchanged. Taking the next id instead would keep the store writable; the start's rule for such a
+file (Q-13692) would have to change with it.
+**Settle by.** The format freeze, with Q-13692.
 
 ## Q-13698 — A reader's tree stretch kept across a reset (lead)
 An engine fault, wrong answers, found with Q-12961.

@@ -97,7 +97,8 @@ fn unlisted_segment(name: &str, header: impl Fn(&mut FileHeader)) -> (World, std
         .unwrap()
         .store_id;
     let mark = w.mark();
-    let (generation, file_id) = (mark.generation, mark.file_id + 1);
+    // Above the segment created ahead: beside its `.open` the file would be a stray (A.12).
+    let (generation, file_id) = (mark.generation, mark.file_id + 2);
     let path = Path::new(&w.dir)
         .join(kvik_log::store::LOG_DIR)
         .join(format!("{generation:08x}-{file_id:016x}.kvl"));

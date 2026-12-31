@@ -129,7 +129,8 @@ segment, ended by its closing record (under `repair.acknowledge = Automatic` wri
 after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its
 corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592,
 Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep
-retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
+retired compacted files; `Stray`: a file under a released segment's name that is not that segment cannot be moved aside
+(Q-13690); `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -221,7 +222,7 @@ pub enum EmitError {               // per call
 pub enum OpenError { Locked, NotAStore, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file },
     CorruptBesideDamaged { file, segment, lost_whole },   // a corrupt manifest record and a damaged segment (Self-repair): put the segment's bytes back, or, with lost_whole, move its file out of log/
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); also a start with no series directory past a segment that is gone or cannot be opened and that no compacted file stands in for, `file` naming it (Q-13021); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // Io: also a segment name or mark that leaves no file id for the segments to come, which its text names (format.md A.12, Q-13837); RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); also a start with no series directory past a segment that is gone or cannot be opened and that no compacted file stands in for, `file` naming it (Q-13021); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
@@ -1085,7 +1086,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // a damaged or unreadable sealed segment that no manifest record lists, with `waiting` ≥ 1 sealed segments of
         // its generation behind it: none of them is listed, so none is backed up, compacted or released (Q-13026).
         // One per generation; a segment still being described raises nothing (Q-13229)
-    StrayFile { file: String /* its path in the store directory, as "log/<name>.kvl" */ },
+    StrayFile { file: String /* its path in the store directory, as "log/<name>.kvl" or "log/<name>.kvl.aside-<n>" */ },
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
     ManifestHeld { cause: ManifestHold /* Corrupt, Contradicts { detail: String }, CleanUp { error: String } */ },
@@ -1424,7 +1425,11 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640).
-  `StrayFile` names an identical copy of a log segment under a further name (`format.md` A.12), one reason a file. The
+  `StrayFile` names a file under `log/` that is no part of the log (`format.md` A.12), one reason a file: an identical
+  copy of a segment under a further name, a file under the name of a segment not sealed yet, or, as
+  `log/<name>.kvl.aside-<n>`, a file a seal found under its segment's name, or a release under a released segment's,
+  and moved out of the way (Q-13836, Q-13690). A file under a released segment's name that is not that segment is one
+  too. The
   store passes over it and never deletes it: remove the file by hand. A start and each later look at the whole log
   directory (a seal's listing, a settle, the scheduled check's hourly count) set the reasons, so a copy put or removed
   while the store runs shows at the next of them; a `Reader`'s health does not name strays (Q-13694). It also names a segment that has stopped the delivery
@@ -1734,6 +1739,7 @@ pub trait Fs: Send + Sync {
     fn read_names(&self, path: &Path) -> io::Result<Vec<String>>;              // provided: the names read_dir gives
     fn file_len(&self, path: &Path) -> io::Result<u64>;                         // provided: opens the file and asks its length
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;             // AlreadyExists where `to` is there, and nothing moves; by default a look for `to`, then rename (Q-13839)
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     fn space(&self, path: &Path) -> io::Result<Space>;                         // Space { free, total }; Err = free space unknown, no mark applies; total 0 = unknown, low mark is disk_low_bytes

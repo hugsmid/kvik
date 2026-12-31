@@ -139,7 +139,13 @@ fn named_field_ids(list: &[u8]) -> Vec<u16> {
 /// Whether a log segment the manifest lists is not in the log directory: released, by a residence record that survived
 /// or not. A directory that cannot be listed may lack one, so it answers `true` (Q-4532); one released
 /// is gone also where a stray lies under its name (A.12).
-pub fn segment_gone(fs: &dyn Fs, dir: &Path, bytes: &[u8], read: &ManifestRead) -> bool {
+pub fn segment_gone(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: &[u8; 16],
+    bytes: &[u8],
+    read: &ManifestRead,
+) -> bool {
     let Ok(entries) = fs.read_dir(&dir.join(LOG_DIR)) else {
         return true;
     };
@@ -155,7 +161,8 @@ pub fn segment_gone(fs: &dyn Fs, dir: &Path, bytes: &[u8], read: &ManifestRead) 
             file_id,
             sealed: true,
         };
-        crate::sealed_check::names_another(fs, &dir.join(LOG_DIR).join(n.to_string()), &n)
+        let path = dir.join(LOG_DIR).join(n.to_string());
+        !crate::sealed_check::is_released_segment(fs, store_id, &n, &path, None).unwrap_or(false)
     };
     listed_segments(bytes, read)
         .iter()

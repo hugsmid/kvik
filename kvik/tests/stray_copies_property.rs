@@ -1,5 +1,6 @@
-//! A store beside identical copies of its sealed segments answers as the same store without them, on generated
-//! histories (`docs/format.md` A.12; Q-4162).
+//! A store beside identical copies of its sealed segments, and changed ones at the names its writer seals next, answers
+//! as the same store without them, on generated histories, and loses none of them (`docs/format.md` A.12; Q-4162,
+//! Q-13691).
 
 mod common;
 
@@ -7,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::durable::num;
-use common::strays::{Rig, strays_in};
+use common::strays::Rig;
 use common::{at, block_on};
 use kvik::env::Fs;
 use kvik::{Health, Intent, OpenError, Reader, Reading, Reason, Value, View};
@@ -18,8 +19,8 @@ use proptest::test_runner::{TestCaseError, TestRunner};
 /// Where a copy goes.
 #[derive(Clone, Copy, Debug)]
 enum Place {
-    /// Under a free id below the log's own highest, a released segment's among them; just above every id when none is
-    /// free. An id the running writer has yet to issue is Q-13691's.
+    /// Under a free id below the highest, a released segment's and one the running writer has yet to issue among them;
+    /// just above every id when none is free.
     Below,
     /// Just above the highest id, the store closed for it.
     Above,
@@ -27,6 +28,8 @@ enum Place {
     Far(u64),
     /// Under its original's id in the next generation, the store running.
     Generation,
+    /// Under the `k`th id the running writer seals next: the one in use, the one created ahead, then those to come.
+    Next(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +44,9 @@ enum Step {
     Reopen,
     /// A copy of one of the segments sealed so far, live or released.
     Copy(usize, Place, usize),
+    /// A copy with one bit changed, counted from the last byte, at [`Place::Next`]. At an id with no unsealed file yet it refuses a start and a new
+    /// reader, and holds the listing (Q-13838), so the segments up to it are sealed at once.
+    Changed(usize, u64, usize),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -49,6 +55,7 @@ fn step() -> impl Strategy<Value = Step> {
         2 => Just(Place::Above),
         1 => (1u64..5_000).prop_map(Place::Far),
         1 => Just(Place::Generation),
+        3 => (0u64..4).prop_map(Place::Next),
     ];
     prop_oneof![
         3 => (prop::collection::vec((0usize..3, -60i64..60, any::<u8>()), 1..5), any::<bool>())
@@ -59,11 +66,15 @@ fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Reopen),
         3 => (0usize..64, place, 0usize..64)
             .prop_map(|(o, p, f)| Step::Copy(o, p, f)),
+        2 => (0usize..64, 0u64..4, any::<usize>())
+            .prop_map(|(o, k, i)| Step::Changed(o, k, i)),
     ]
 }
 
 /// Copies that outlived their original.
 static OUTLIVED: AtomicU64 = AtomicU64::new(0);
+/// Files a seal moved aside.
+static DISPLACED: AtomicU64 = AtomicU64::new(0);
 
 /// The store under test, with a reader held through the history.
 struct Side {
@@ -111,15 +122,18 @@ impl Side {
             Step::Release => self.rig.release_all(),
             Step::Reopen | Step::Copy(_, Place::Above, _) => self.rig.try_open()?,
             Step::Copy(..) if self.rig.store.is_none() => self.rig.try_open()?,
-            Step::Copy(..) => {}
+            Step::Copy(..) | Step::Changed(..) => {}
         }
         Ok(String::new())
     }
 
-    /// Puts the copy `step` names, if it is one; the store is closed for one just above the highest id.
-    fn copy(&mut self, step: &Step) {
-        let Step::Copy(original, place, free) = step else {
-            return;
+    /// Puts the file `step` names, if it is one; the store is closed for one just above the highest id. The segments
+    /// to seal before the store is asked anything.
+    fn put(&mut self, step: &Step) -> u64 {
+        let (original, place, free) = match step {
+            Step::Copy(original, place, free) => (original, *place, *free),
+            Step::Changed(original, k, _) => (original, Place::Next(*k), 0),
+            _ => return 0,
         };
         let live = self.rig.segments();
         let all: Vec<_> = self.rig.sealed.keys().copied().collect();
@@ -147,15 +161,24 @@ impl Side {
                 generation: original.generation + 1,
                 ..original
             },
+            Place::Next(k) => at(self.rig.next_id(k)),
         };
         if self.rig.copies.contains_key(&name) {
-            return;
+            return 0;
         }
-        let bytes = self.rig.sealed[&original].clone();
+        let mut bytes = self.rig.sealed[&original].clone();
+        let mut seals = 0;
+        if let Step::Changed(_, k, i) = step {
+            let i = i % (bytes.len() * 8);
+            let at = bytes.len() - 1 - i / 8;
+            bytes[at] ^= 1 << (i % 8);
+            seals = if *k > 1 { k + 1 } else { 0 };
+        }
         self.rig.put(name, &bytes);
         if !live.contains(&original) {
             OUTLIVED.fetch_add(1, Ordering::Relaxed);
         }
+        seals
     }
 
     /// `said` without the directory, and without a file id, which a copy makes higher.
@@ -230,13 +253,18 @@ fn same(history: &[Step]) -> Result<(), TestCaseError> {
     let mut plain = Side::new(&format!("strays-without-{n}"));
     let mut beside = Side::new(&format!("strays-with-{n}"));
     for (k, step) in history.iter().enumerate() {
-        beside.copy(step);
+        let seals = beside.put(step);
         if beside.rig.store.is_none() {
             plain.rig.close();
         }
+        let apply = |side: &mut Side| {
+            let said = side.apply(step);
+            (0..seals).for_each(|_| side.rig.seal());
+            said
+        };
         let (a, b) = std::thread::scope(|s| {
-            let a = s.spawn(|| plain.apply(step));
-            let b = beside.apply(step);
+            let a = s.spawn(|| apply(&mut plain));
+            let b = apply(&mut beside);
             (a.join().unwrap(), b)
         });
         // The releases may have taken one a start more than the other.
@@ -253,19 +281,21 @@ fn same(history: &[Step]) -> Result<(), TestCaseError> {
         let (a, b) = (plain.answers(), beside.answers());
         prop_assert_eq!(a, b, "step {} {:?}", k, step);
         prop_assert_eq!(plain.health(), beside.health(), "step {} {:?}", k, step);
-        let named = strays_in(&beside.rig.store().health());
-        let put = beside.rig.copy_names();
-        // A look at the whole directory names every copy; one put since shows at the next (Q-13694).
-        if matches!(
-            step,
-            Step::Reopen | Step::Release | Step::Settle | Step::Copy(_, Place::Above, _)
-        ) {
-            prop_assert_eq!(named, put, "step {} {:?}", k, step);
+        // A look at the whole directory names every file; one put since shows at the next (Q-13694). A seal may move a
+        // file at any step, under load one the step before began, and the listing after it names it anew.
+        let looked = match step {
+            Step::Copy(_, Place::Above, _) => true,
+            Step::Copy(..) => false,
+            Step::Changed(..) => seals > 0,
+            _ => true,
+        };
+        if looked {
+            beside.rig.wait_named();
         } else {
-            prop_assert!(named.iter().all(|n| put.contains(n)), "step {k} {named:?}");
+            beside.rig.wait_none_other_named();
         }
     }
-    beside.rig.copies_unchanged();
+    DISPLACED.fetch_add(beside.rig.aside.len() as u64, Ordering::Relaxed);
     Ok(())
 }
 
@@ -287,6 +317,52 @@ fn every_answer_equals_that_of_the_store_without_copies() {
         OUTLIVED.load(Ordering::Relaxed) > 0,
         "no copy outlived its original"
     );
+    assert!(
+        DISPLACED.load(Ordering::Relaxed) > 0,
+        "no seal met a file at its name"
+    );
+}
+
+/// Seals past every id a file was put at, a release and a start.
+fn past(first: Step) {
+    let mut h = vec![first];
+    h.extend((0..4).map(|_| Step::Seal));
+    h.extend([Step::Release, Step::Reopen]);
+    same(&h).unwrap();
+}
+
+#[test]
+fn a_copy_at_each_of_the_running_writers_next_ids_changes_no_answer() {
+    for k in 0..4 {
+        past(Step::Copy(0, Place::Next(k), 0));
+    }
+}
+
+#[test]
+fn a_changed_copy_at_each_of_the_running_writers_next_ids_changes_no_answer() {
+    for k in 0..4 {
+        past(Step::Changed(0, k, 0));
+    }
+}
+
+/// The segment created ahead outlives the second start, which takes its next ids from above the copy.
+#[test]
+fn a_changed_copy_at_the_next_id_past_those_a_start_skipped_changes_no_answer() {
+    same(&[
+        Step::Reopen,
+        Step::Copy(0, Place::Next(3), 0),
+        Step::Reopen,
+        Step::Changed(0, 2, 0),
+        Step::Changed(0, 3, 1 << 20),
+    ])
+    .unwrap();
+}
+
+/// The first start removes the unsealed segment the file lay beside, as it is not of the configured size.
+#[test]
+fn a_changed_copy_beside_an_unused_segment_a_start_removes_changes_no_answer() {
+    let copy = || Step::Copy(0, Place::Above, 0);
+    same(&[Step::Changed(0, 1, 0), copy(), copy(), Step::Seal]).unwrap();
 }
 
 /// A call whose generated readings all repeat facts the store holds, alone and around a copy and a release.
@@ -303,12 +379,13 @@ fn a_call_of_facts_the_store_holds_is_sealed_like_any_other() {
     .unwrap();
 }
 
-/// A running store's writer has yet to issue the ids between its own segments and a copy far above them.
+/// A running store's writer has yet to issue the ids between its own segments and a copy far above them; its seals
+/// move a copy put there aside.
 #[test]
-fn a_copy_below_one_far_above_leaves_the_writer_its_next_ids() {
+fn a_copy_below_one_far_above_is_moved_aside_by_the_seal_that_reaches_it() {
     same(&[
         Step::Copy(0, Place::Far(1), 0),
-        Step::Copy(0, Place::Below, 2),
+        Step::Copy(0, Place::Below, 1),
         Step::Seal,
         Step::Seal,
         Step::Seal,

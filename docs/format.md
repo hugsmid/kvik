@@ -309,7 +309,9 @@ of the segment it resumes in again, in place, before its first sync (`spec.md` �
 **Sealing** (off the writer thread) of segment S starts only after the next segment is in use and synced, so a
 segment being sealed is never the last in use: (1) at the offset just past S's last complete batch, write the
 segment index block, the series batches block where A.8a writes one, the trailer block and the 16-byte end marker; (2) set the file length to the end of the end
-marker (the file may grow or shrink); (3) `sync_all`; (4) rename `.open` to `.kvl`; (5) sync the directory. The mark
+marker (the file may grow or shrink); (3) `sync_all`; (4) rename `.open` to `.kvl`; (5) sync the directory. Step 4
+replaces no file: one found under the `.kvl` name is first renamed to a free `.aside-<n>` name (A.12) and the directory
+synced; one that cannot be renamed blocks the seal as a sharing error does (A.13, Q-13691). The mark
 does not move at sealing: it keeps naming S until the first commit in the next segment, whose batch is acknowledged
 only once the mark naming it is synced (`spec.md` §3 Commit, Q-630). An empty segment is never
 sealed; a sealed segment in which no batch verifies any more is not sealed again empty but withdrawn (A.14 `0x2B`).
@@ -751,7 +753,9 @@ while it exists; a new file is created only when none exists.
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
   the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
-  store's files skips both (`kvik_log::fs::is_side_name`). A start that can write removes every left `N.copy.tmp`, under
+  store's files skips both (`kvik_log::fs::is_side_name`), and with them `<segment>.kvl.aside-<n>` (`n` decimal, from 0):
+  a file that lay under a segment's name when the segment was sealed, or when its unused `.open` was removed, kept as it
+  was and never removed by the store (Q-13691). A start that can write removes every left `N.copy.tmp`, under
   `log/` and `data/`, before anything plans (Q-10861). It then compares each `N.damaged-<e>` whose finding is
   uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
@@ -800,12 +804,20 @@ while it exists; a new file is created only when none exists.
   name, or it is present or recorded released and their SHA-256 equals one a manifest record gives for it. A segment
   neither present nor recorded released is missing, and its bytes under another name are refused, as the file may be
   the only one that holds them (Q-13688). A writer and a reader leave that copy out of the log and the file stays
-  where it is; its `file_id` counts towards the next one, and its generation refuses no start (Q-4162, Q-13688,
-  Q-13689). A name recorded released is free for a copy, and nothing else under it is refused by name.
-  Health names such a copy as a stray file and `kvik verify` warns of it, with its original and whether that was
-  released. The writer never deletes it: it unlinks a released segment only while the header under the name is that
-  segment's. A released segment put back under its own name is that segment and no stray: the writer unlinks it again
-  at a next release (Q-13690). Files of the other kinds are found by record or by a header that agrees with the name,
+  where it is; its `file_id` counts towards the next one only up to 65,536 above every other (Q-13837), and its
+  generation refuses no start (Q-4162, Q-13688, Q-13689). So is any file, whatever its header, beside the `.open` of its
+  own name, unless its header agrees with that name: the segment is not sealed yet, and its seal, or whatever removes
+  the `.open` unused, first keeps the file aside (Q-13691). A restore drill refuses such a file. A start where another name, or the mark, gives a `file_id` above
+  2^64 − 1 − 2^32 fails and names it. A name recorded released is free for a copy, and nothing else under it is refused by name.
+  Health names each such file, one kept aside included, as a stray file, and `kvik verify` warns of it, of a copy with
+  its original and whether that was released. The writer never deletes or replaces it: the seal of the segment whose
+  name it has moves it aside, and a released segment is unlinked only while the file under the name is that segment: the
+  header agrees with the name and the store, and the SHA-256 of its bytes is one a manifest record gives for the segment.
+  Any other file there is a stray and holds no release; one whose header names no other segment, which a reader would
+  take for the released one, is moved aside by the next release (Q-13690). A released segment put back under its own
+  name is that segment and no stray: the writer unlinks it again at a next release, which there is only while
+  `log.release_after` is set, and otherwise it stays (Q-13690). Files of the other kinds are found by record or by a
+  header that agrees with the name,
   so a copy of one refuses no open and is cleaned up as any file of its kind that nothing names (Q-13695).
   A writer checks every sealed segment no record lists, or one records released, at its start. A reader checks a
   sealed segment before it takes anything from it, or rules it out by its index (A.8): the call that meets a misnamed
@@ -833,6 +845,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 | Mark, manifest, cursor | `sync_data` | `sync_data` | `sync_data` |
 | Directory sync | open the directory, `sync_all` | the same (works on APFS, roadmap 2.2) | no directory handle: the created or renamed file itself is flushed (`sync_all`) after the create or rename |
 | Opening a file | `O_NOFOLLOW`, `O_NONBLOCK`; a regular file only | the same | links are followed; a regular file only |
+| Rename that replaces nothing (a seal) | `renameat2` with `RENAME_NOREPLACE` | `renameatx_np` with `RENAME_EXCL` | looked for, then renamed (Q-13839) |
 | Positional I/O | `FileExt::read_at` / `write_at` | the same | `FileExt::seek_read` / `seek_write` |
 | Lock | `File::try_lock` | the same | the same |
 | Free space (`Fs::space`: free and total) | a dependency (`statvfs`) | the same | none: free space is unknown and neither disk mark applies (Q-115 (e)) |

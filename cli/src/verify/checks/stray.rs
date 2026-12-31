@@ -3,13 +3,13 @@
 use kvik_files::desc::{FileRef, kind};
 use kvik_log::fs::{OpenMode, read_exact};
 use kvik_log::name::SegmentName;
-use kvik_log::sealed_check::is_stray;
+use kvik_log::sealed_check::{Stray, stray_of};
 use kvik_log::store::LOG_DIR;
 
 use super::*;
 
 /// The detail of the segment file named `(generation, file_id, sealed)` when it is an identical copy of the sealed
-/// segment its header names, present or released.
+/// segment its header names, present or released, or lies beside the unsealed segment of its name.
 pub(super) fn segment(
     fs: &dyn Fs,
     store: &Path,
@@ -17,8 +17,8 @@ pub(super) fn segment(
     (generation, file_id, sealed): (u32, u64, bool),
     summary: &StoreSummary,
 ) -> Option<String> {
-    let h = header_of(bytes, hdr_kind::LOG_SEGMENT, summary)?;
-    if (h.generation, h.file_id) == (generation, file_id) {
+    let h = header_of(bytes, hdr_kind::LOG_SEGMENT, summary);
+    if h.is_some_and(|h| (h.generation, h.file_id) == (generation, file_id)) {
         return None;
     }
     let name = |generation, file_id| SegmentName {
@@ -26,16 +26,31 @@ pub(super) fn segment(
         file_id,
         sealed: true,
     };
-    let original = format!("{LOG_DIR}/{}", name(h.generation, h.file_id));
-    let there = read_file(fs, &store.join(&original), MAX_SEGMENT_FILE);
+    let original = |h: FileHeader| format!("{LOG_DIR}/{}", name(h.generation, h.file_id));
     if !sealed {
-        return there
+        let original = original(h?);
+        return read_file(fs, &store.join(&original), MAX_SEGMENT_FILE)
             .is_ok_and(|b| b == bytes)
             .then(|| format!("byte copy of {original} under an unsealed name"));
     }
-    if !is_stray(fs, &store.join(LOG_DIR), &name(generation, file_id)) {
-        return None;
+    let store_id = summary.store_id.or(h.map(|h| h.store_id))?;
+    match stray_of(
+        fs,
+        &store.join(LOG_DIR),
+        &store_id,
+        &name(generation, file_id),
+    )? {
+        Stray::Copy => {}
+        Stray::Beside => {
+            return Some(
+                "stray file: not the segment of its name, which is not sealed yet; the store passes over it, and \
+                 the seal keeps it under another name"
+                    .to_owned(),
+            );
+        }
     }
+    let h = h?;
+    let original = original(h);
     let released = summary.manifest.as_ref().is_some_and(|m| {
         m.catalogue.released().contains_key(&FileRef {
             kind: kind::LOG_SEGMENT,

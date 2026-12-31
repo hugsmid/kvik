@@ -671,6 +671,26 @@ fn the_driver_reads_local_files_through_the_store_directory() {
     assert_eq!(env.open(&key, &obj).unwrap(), h.segments[0].1);
 }
 
+/// `format.md` A.12: what a seal moved aside is no file of the store.
+#[test]
+fn a_file_kept_aside_beside_a_segment_is_not_uploaded() {
+    let objects = |aside: bool| {
+        let mut h = Harness::new();
+        let f = h.seal(10);
+        if aside {
+            let name = kvik_log::fs::aside_name(&format!("00000000-{:016x}.kvl", f.file_id), 0);
+            let path = h.dir.join("log").join(name);
+            let file = h.fs.open(&path, kvik_log::fs::OpenMode::CreateNew).unwrap();
+            file.write_at(&h.segments[0].1, 0).unwrap();
+        }
+        run_idle(&mut h.driver(), &mut Duration::default());
+        h.sink.mem.objects().keys().cloned().collect::<Vec<_>>()
+    };
+    let without = objects(false);
+    assert!(!without.is_empty());
+    assert_eq!(objects(true), without);
+}
+
 #[test]
 fn a_record_above_the_synced_ones_is_never_uploaded() {
     let mut h = Harness::new();

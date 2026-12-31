@@ -31,6 +31,7 @@ use crate::scan::{
 };
 use crate::store::{LEASES_DIR, MANIFEST, MARK, StoreDir, StoreError};
 
+use super::aside::remove_unused;
 use super::generation::{Gen, SealedScan, scan_sealed};
 use super::maint::{AheadSegment, CreateError, SealJob, SegmentRequest, create_segment};
 use super::{Fault, FaultOp, Halt, OpenSegment, StartOptions, WriterConfig};
@@ -54,6 +55,12 @@ pub enum LossKind {
     /// Positions above the last kept one may have been acknowledged and are assigned again after a recovery entry.
     PossibleLoss,
 }
+
+/// How far above every other file id a stray's still counts towards the next one; one further up is passed over, as a
+/// seal replaces no file (Q-13837).
+const STRAY_REACH: u64 = 1 << 16;
+/// File ids a start needs above the highest in use, [`STRAY_REACH`] included.
+const ID_ROOM: u64 = 1 << 32;
 
 /// A loss found by this start (`api.md` `LossReport`, the part the log knows).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -111,8 +118,11 @@ pub struct StartReport {
     pub deleted: Vec<u64>,
     /// Segments handed over to be sealed again from step 1.
     pub to_seal: Vec<u64>,
-    /// Names under which an identical copy of another sealed segment lies: left where it is and out of the log (A.12).
+    /// Names under which a file lies that is no segment of the log: an identical copy of another sealed segment, or
+    /// what lies beside the unsealed segment of its name. Left where it is and out of the log (A.12).
     pub strays: Vec<SegmentName>,
+    /// The files in `log/` that a seal found under its segment's name and moved aside ([`crate::fs::aside_name`]).
+    pub aside: Vec<String>,
 }
 
 /// The state the writer resumes from.
@@ -803,6 +813,7 @@ pub(super) fn start(
         deleted: Vec::new(),
         to_seal: Vec::new(),
         strays: Vec::new(),
+        aside: Vec::new(),
     };
     // Step 1: sync the log directory; read the manifest and the mark; scan every unsealed segment.
     let entries = match fs.read_dir(&log_dir) {
@@ -843,6 +854,11 @@ pub(super) fn start(
     if let MarkRead::Readable { slot, .. } = &mark {
         generation.check(slot.generation, false)?;
     }
+    report.aside = entries
+        .iter()
+        .filter(|e| crate::fs::is_aside_name(&e.name))
+        .map(|e| e.name.clone())
+        .collect();
     let mut sealed: Vec<(SegmentName, PathBuf)> = entries
         .iter()
         .filter(|e| !crate::fs::is_side_name(&e.name))
@@ -853,10 +869,22 @@ pub(super) fn start(
     // A.12: a misnamed or newer-format segment is refused before any generation mismatch it would also raise.
     let listed = listed_segments(&manifest_bytes, &manifest);
     let released = released_segments(&manifest_bytes, &manifest);
-    let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
+    let mut check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
         let key = (n.generation, n.file_id);
         !listed.contains(&key) || released.contains(&key)
     })?;
+    for (n, path) in &sealed {
+        let key = (n.generation, n.file_id);
+        if released.contains(&key)
+            && check.keeps(n)
+            && matches!(
+                crate::sealed_check::is_released_segment(&*fs, &store_id, n, path, None),
+                Ok(false)
+            )
+        {
+            check.duplicates.push(key);
+        }
+    }
     report.strays = sealed
         .iter()
         .map(|(n, _)| *n)
@@ -870,8 +898,8 @@ pub(super) fn start(
         };
         if !name.sealed || check.keeps(&name) {
             generation.check(name.generation, name.sealed)?;
+            max_id = max_id.max(name.file_id);
         }
-        max_id = max_id.max(name.file_id);
         if !name.sealed {
             segs.push(scan_segment(store, name, log_dir.join(&e.name), false)?);
         }
@@ -904,6 +932,12 @@ pub(super) fn start(
     if let Some(s) = &opts.generation {
         max_id = max_id.max(s.first_file_id.saturating_sub(1));
     }
+    if max_id > u64::MAX - ID_ROOM {
+        return Err(StoreError::FileIds { file_id: max_id });
+    }
+    let reach = max_id + STRAY_REACH;
+    let near = report.strays.iter().map(|n| n.file_id);
+    max_id = max_id.max(near.filter(|&id| id <= reach).max().unwrap_or(0));
     // Sealed segments of earlier generations take no part in this generation's chain (Q-261).
     let own_sealed: Vec<&(SegmentName, PathBuf)> =
         sealed.iter().filter(|(n, _)| n.generation == g).collect();
@@ -1048,14 +1082,9 @@ pub(super) fn start(
         && sourced.highest < generation.first
     {
         for &i in &to_delete {
-            if let Err(e) = fs.remove_file(&segs[i].path) {
-                return Ok(read_only(
-                    fault(FaultOp::Write, &segs[i].path, &e),
-                    report,
-                    halt,
-                ));
+            if let Err(f) = remove_unused(&*fs, &segs[i].path, &segs[i].id, &mut report, halt) {
+                return Ok(read_only(f, report, halt));
             }
-            report.deleted.push(segs[i].id.file_id);
         }
         let mut intervals = HashMap::new();
         let mut floor = sealed_scan.id_floor;
@@ -1315,10 +1344,9 @@ pub(super) fn start(
         return ro(fault(FaultOp::Sync, &log_dir, &e), report);
     }
     for &i in to_delete.iter().filter(|i| !p.unused_dirty.contains(i)) {
-        if let Err(e) = fs.remove_file(&segs[i].path) {
-            return ro(fault(FaultOp::Write, &segs[i].path, &e), report);
+        if let Err(f) = remove_unused(&*fs, &segs[i].path, &segs[i].id, &mut report, halt) {
+            return ro(f, report);
         }
-        report.deleted.push(segs[i].id.file_id);
     }
 
     // The id floor: the mark's highest series id, and every id defined or used in the kept log.
@@ -1647,10 +1675,15 @@ pub(super) fn start(
             });
         }
         for &i in &p.unused_dirty {
-            if let Err(e) = fs.remove_file(&segs[i].path) {
-                return ro(fault(FaultOp::Write, &segs[i].path, &e), report);
+            match remove_unused(&*fs, &segs[i].path, &segs[i].id, &mut report, halt) {
+                Ok(true) => {}
+                // One that holds bytes must go before the mark passes it.
+                Ok(false) => {
+                    let busy = io::ErrorKind::ResourceBusy.into();
+                    return ro(fault(FaultOp::Write, &segs[i].path, &busy), report);
+                }
+                Err(f) => return ro(f, report),
             }
-            report.deleted.push(segs[i].id.file_id);
         }
         // Step 6: the mark, updated in place (or created), synced with the directory.
         let (entry_file, entry_end) = match &new_open {
@@ -1836,13 +1869,11 @@ pub(super) fn start(
     if let (Some(a), Some(o)) = (&ahead, &open)
         && a.id.file_id <= o.id.file_id
     {
-        let path = a.path.clone();
-        let id = a.id.file_id;
+        let (path, id) = (a.path.clone(), a.id);
         ahead = None;
-        if let Err(e) = fs.remove_file(&path) {
-            return ro(fault(FaultOp::Write, &path, &e), report);
+        if let Err(f) = remove_unused(&*fs, &path, &id, &mut report, halt) {
+            return ro(f, report);
         }
-        report.deleted.push(id);
     }
     Ok(Resume {
         mark: mark_file,

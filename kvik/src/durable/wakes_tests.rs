@@ -136,6 +136,10 @@ impl Fs for Counting {
         count(&self.ops, "rename");
         self.inner.rename(from, to)
     }
+    fn rename_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        count(&self.ops, "rename");
+        self.inner.rename_new(from, to)
+    }
     fn remove_file(&self, path: &Path) -> std::io::Result<()> {
         count(&self.ops, "remove_file");
         self.inner.remove_file(path)

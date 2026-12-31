@@ -140,6 +140,8 @@ pub(crate) enum FileKind {
     Copy,
     /// `N.damaged-<e>` beside a segment or compacted file (`format.md` A.12, Q-11304).
     Kept,
+    /// `N.kvl.aside-<n>`, which a seal found under its segment's name (`format.md` A.12, Q-13691).
+    Aside,
     BadName {
         kind: &'static str,
         clause: &'static str,
@@ -179,6 +181,7 @@ impl FileKind {
             FileKind::Quarantine => "quarantine",
             FileKind::Copy => "copy",
             FileKind::Kept => "kept",
+            FileKind::Aside => "aside",
             FileKind::BadName { kind, .. } => kind,
             FileKind::Unknown => "unknown",
         }
@@ -653,6 +656,8 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
     {
         return if name.ends_with(".copy.tmp") {
             FileKind::Copy
+        } else if kvik_log::fs::is_aside_name(name) {
+            FileKind::Aside
         } else {
             FileKind::Kept
         };

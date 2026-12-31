@@ -160,6 +160,10 @@ impl Fs for Recording {
         record(&self.ops, "rename", to, 0, 0);
         self.inner.rename(from, to)
     }
+    fn rename_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        record(&self.ops, "rename", to, 0, 0);
+        self.inner.rename_new(from, to)
+    }
     fn remove_file(&self, path: &Path) -> std::io::Result<()> {
         record(&self.ops, "remove_file", path, 0, 0);
         self.inner.remove_file(path)

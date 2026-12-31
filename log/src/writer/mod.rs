@@ -38,11 +38,16 @@
 //! log.shutdown().unwrap();
 //! ```
 
+mod aside;
+#[cfg(test)]
+mod aside_tests;
 mod commit_clock;
 mod directories;
 pub mod fit;
 mod gather;
 mod generation;
+#[cfg(test)]
+mod id_tests;
 mod maint;
 mod on_way;
 mod options;
@@ -61,6 +66,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+pub use aside::keep_aside;
 pub use commit_clock::CommitClock;
 pub use directories::{
     Directories, DirectoryOptions, DirectoryStart, DirectoryStats, GROUPS_PER_STEP,
@@ -984,13 +990,21 @@ impl LogWriter {
         {
             return None;
         }
-        self.requested = true;
         let id = SegmentIdentity {
             store_id: self.store_id,
             file_id: self.next_file_id,
             generation: self.generation,
         };
-        self.next_file_id += 1;
+        let Some(next) = self.next_file_id.checked_add(1) else {
+            self.fail(
+                FaultOp::Create,
+                &maint::segment_path(&self.log_dir, &id, false),
+                &io::Error::other("no file id is left for a new segment"),
+            );
+            return None;
+        };
+        self.next_file_id = next;
+        self.requested = true;
         let len = if self.want_full {
             self.cfg.segment_size
         } else {

@@ -191,6 +191,14 @@ pub(crate) fn verify_file(
                 "damaged file kept as evidence until its corruption is acknowledged",
             );
         }
+        FileKind::Aside => {
+            row.fail(
+                ResultKind::Warning,
+                "A.12",
+                "stray file: found under a segment's name when that segment was sealed; kept, and never deleted by \
+                 the store",
+            );
+        }
         FileKind::BadName { clause, .. } => {
             row.fail(
                 ResultKind::Error,

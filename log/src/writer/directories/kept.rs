@@ -82,7 +82,7 @@ pub fn kept_series(
         Ok((b, Ok(m))) => {
             m.records.iter().any(|r| r.record_type == RECORD_REBUILD)
                 || released_prefix(b, m).is_some()
-                || segment_gone(fs, dir, b, m)
+                || segment_gone(fs, dir, store_id, b, m)
         }
         Ok((_, Err(_))) => true,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,

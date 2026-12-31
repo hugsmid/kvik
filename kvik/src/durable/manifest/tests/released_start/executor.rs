@@ -60,7 +60,7 @@ pub(super) fn appender(r: &Rig) -> Appender {
 
 /// The executor with the table the compactor passes it (Q-7095).
 pub(super) struct TestReleaser {
-    rel: Releaser,
+    pub(super) rel: Releaser,
     leases: kvik_log::lease::LeaseTable,
 }
 

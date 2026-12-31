@@ -104,7 +104,7 @@ impl Compactor {
             return self.stop();
         }
         let again = match did {
-            Ok(Did::Read | Did::Recorded(_) | Did::Unlinked(_)) => Duration::ZERO,
+            Ok(Did::Read | Did::Recorded(_) | Did::Unlinked(_) | Did::KeptAside) => Duration::ZERO,
             Ok(Did::Nothing | Did::Held(_) | Did::Faulted) | Err(_) => RETRY,
         };
         self.release_at = Some(kvik_log::writer::Clock::monotonic(&*self.clock) + again);

@@ -1,15 +1,18 @@
 //! Identical copies of sealed segments in the log directory (`docs/format.md` A.12): passed over by a store, its reader
-//! and a live reader before and after the original is released, named in health and never deleted.
+//! and a live reader before and after the original is released, named in health, moved aside by the seal that needs their
+//! name, and never deleted.
 
 mod common;
 
 use std::time::{Duration, Instant};
 
 use common::at;
-use common::durable::history;
-use common::strays::{Rig, TURNS};
+use common::durable::{history, num};
+use common::strays::{HOLD, Rig, TURNS};
 use kvik::env::{Fs, OpenMode};
 use kvik::{Fact, FactRow, Health, Live, OpenError, Reader, View};
+use kvik_log::fs::aside_name;
+use kvik_log::header::{FileHeader, HEADER_LEN};
 use kvik_log::name::SegmentName;
 
 fn facts(r: &Rig, reader: &Reader) -> Vec<Fact> {
@@ -131,27 +134,68 @@ fn a_changed_copy_is_refused_before_and_after_the_release() {
     let last = bytes.len() - 1;
     bytes[last] ^= 1;
     r.close();
-    let name = SegmentName {
-        file_id: r.above_sealed(),
-        ..original
-    };
-    let path = r.path(name);
-    let refused = |e: Option<OpenError>| {
+    let refused = |e: Option<OpenError>, n: SegmentName| {
         assert!(
-            matches!(&e, Some(OpenError::Misnamed { file, .. }) if file.ends_with(name.to_string())),
+            matches!(&e, Some(OpenError::Misnamed { file, .. }) if file.ends_with(n.to_string())),
             "{e:?}"
         );
     };
     for released in [false, true] {
         if released {
-            r.w.fs.remove_file(&path).unwrap();
             r.reopen();
             r.release(original);
             r.close();
         }
+        let name = SegmentName {
+            file_id: r.above_sealed(),
+            ..original
+        };
         r.put(name, &bytes);
-        refused(r.try_open().err());
-        refused(r.try_reader().err());
+        refused(r.try_open().err(), name);
+        refused(r.try_reader().err(), name);
+        r.w.fs.remove_file(&r.path(name)).unwrap();
+        r.copies.remove(&name);
+    }
+}
+
+/// Q-13691.
+#[test]
+fn a_changed_copy_at_the_ids_of_the_unsealed_segments_refuses_nothing_and_is_kept_aside() {
+    let mut r = Rig::with_sealed("stray-changed-in-use", 3);
+    let original = r.segments()[0];
+    let mut bytes = r.sealed[&original].clone();
+    *bytes.last_mut().unwrap() ^= 1;
+    past_the_readings(&r);
+    let before = answers_everywhere(&mut r);
+    r.close();
+    let unsealed: Vec<_> = r.names().into_iter().filter(|n| !n.sealed).collect();
+    assert!(!unsealed.is_empty());
+    let names = unsealed.iter().map(|&n| SegmentName { sealed: true, ..n });
+    let names: Vec<_> = names.collect();
+    for &n in &names {
+        r.put(n, &bytes);
+    }
+    r.reopen();
+    assert_eq!(answers_everywhere(&mut r), before);
+    let held = r.try_reader().unwrap();
+    let kept = |n: &SegmentName| {
+        let name = kvik_log::fs::aside_name(&n.to_string(), 0);
+        r.w.fs.read(&r.path(*n).with_file_name(name))
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut emitted = 0;
+    while names.iter().any(|n| kept(n).is_none()) {
+        assert!(Instant::now() < deadline, "a file is still in place");
+        let fact = num(r.series[0], 100 + emitted, 1.0);
+        common::block_on(r.store().emit(&[fact])).unwrap();
+        emitted += 1;
+        held.refresh().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    held.refresh().unwrap();
+    assert_eq!(facts(&r, &held).len(), 30 + emitted as usize);
+    for n in &names {
+        assert!(kept(n).as_ref() == Some(&bytes), "{n}");
     }
 }
 
@@ -162,22 +206,21 @@ fn a_stray_is_named_in_health_until_it_is_removed_and_is_never_deleted() {
     assert_eq!(r.named_strays(), [""; 0]);
     r.close();
     let copy = r.copy(original, r.top() + 1);
-    let want = [format!("log/{copy}")];
     r.reopen();
-    let named = |r: &Rig| {
-        assert_eq!(r.named_strays(), want);
+    let named = |r: &mut Rig| {
+        assert_eq!(r.named_strays(), [format!("log/{copy}")]);
         assert!(r.store().health().needs_attention());
         r.copies_unchanged();
     };
-    named(&r);
+    named(&mut r);
     r.settle();
-    named(&r);
+    named(&mut r);
     r.release(original);
-    named(&r);
+    named(&mut r);
     r.settle();
-    named(&r);
+    named(&mut r);
     r.reopen();
-    named(&r);
+    named(&mut r);
     // One put while the store runs shows at the next pass, and goes at the next pass after it is removed.
     r.seal();
     let last = *r.segments().last().unwrap();
@@ -200,6 +243,141 @@ fn a_stray_is_named_in_health_until_it_is_removed_and_is_never_deleted() {
         "{:?}",
         r.store().health()
     );
+}
+
+/// Q-13691: puts `change`d copies of segment 1 at the ids the running writer seals next, and seals past them.
+fn sealed_over(name: &str, change: fn(&mut Vec<u8>)) -> Rig {
+    let mut r = Rig::with_sealed(name, 3);
+    past_the_readings(&r);
+    let original = r.segments()[0];
+    let mut bytes = r.sealed[&original].clone();
+    change(&mut bytes);
+    let held = r.try_reader().unwrap();
+    let ids = r.unsealed();
+    for file_id in ids {
+        let n = SegmentName {
+            file_id,
+            ..original
+        };
+        r.put(n, &bytes);
+    }
+    for sealed in 1..=3 {
+        r.seal();
+        held.refresh().unwrap();
+        assert_eq!(facts(&r, &held).len(), 30 + 10 * sealed);
+    }
+    r.wait_named();
+    assert_eq!(r.copies.len(), 0);
+    let kept: Vec<_> = ids
+        .iter()
+        .map(|id| format!("log/00000000-{id:016x}.kvl.aside-0"))
+        .collect();
+    assert_eq!(r.named_strays(), kept);
+    assert_eq!(answers_everywhere(&mut r).facts.len(), 60);
+    assert_eq!(r.named_strays(), kept, "after a start");
+    r
+}
+
+#[test]
+fn a_seal_keeps_a_copy_at_the_writers_next_ids_and_health_names_it() {
+    sealed_over("stray-sealed-over", |_| {});
+}
+
+#[test]
+fn a_seal_keeps_a_changed_copy_at_the_writers_next_ids_and_health_names_it() {
+    sealed_over("stray-sealed-over-changed", |b| *b.last_mut().unwrap() ^= 1);
+}
+
+#[test]
+fn a_kept_file_is_named_until_it_is_removed_by_hand() {
+    let mut r = sealed_over("stray-kept", |_| {});
+    r.settle();
+    r.release_all();
+    assert_eq!(r.named_strays(), r.copy_names());
+    assert_eq!(r.aside.len(), 2);
+    let log = std::path::Path::new(&r.w.dir).join("log");
+    for name in std::mem::take(&mut r.aside).keys() {
+        r.w.fs.remove_file(&log.join(name)).unwrap();
+    }
+    r.settle();
+    assert_eq!(r.named_strays(), [""; 0]);
+    r.reopen();
+    assert_eq!(r.named_strays(), [""; 0]);
+}
+
+/// Q-13694: with compaction off no listing runs; a start or the scheduled check's count names the file.
+#[test]
+fn a_kept_file_is_named_at_the_next_start_with_compaction_off() {
+    let mut r = Rig::new("stray-kept-no-job");
+    r.config.compaction.enabled = false;
+    r.reopen();
+    r.seal();
+    let original = r.segments()[0];
+    r.copy(original, r.unsealed()[0]);
+    r.seal();
+    r.reopen();
+    assert_eq!(r.named_strays(), r.copy_names());
+    assert_eq!(r.aside.len(), 1);
+}
+
+/// Q-13691: a file of the length of the segment that takes its name, which the listing remembers by name and length.
+#[test]
+fn a_segment_as_long_as_the_copy_it_displaced_is_listed_and_compacted() {
+    let mut r = Rig::with_sealed("stray-as-long", 2);
+    let len = |r: &Rig, n: SegmentName| r.w.fs.read(&r.path(n)).unwrap().len();
+    // Segments of one call of ten readings each have one length, but under load one may hold another call too.
+    let mut as_long = None;
+    for _ in 0..20 {
+        let last = *r.segments().last().unwrap();
+        let want = len(&r, last);
+        let n = SegmentName {
+            file_id: r.unsealed()[0],
+            ..last
+        };
+        r.put(n, &vec![0xA5; want]);
+        r.settle();
+        assert_eq!(r.named_strays(), r.copy_names());
+        r.seal();
+        r.settle();
+        assert_eq!(r.copies.len(), 0);
+        assert_eq!(r.named_strays(), r.copy_names());
+        if len(&r, n) == want {
+            as_long = Some(n);
+            break;
+        }
+    }
+    // The highest sealed segment is not released, so the one before it has to be listed and compacted for this.
+    r.seal();
+    r.release(as_long.expect("a segment as long as the file"));
+    assert_eq!(r.named_strays(), r.copy_names());
+}
+
+/// The ids that leave none above them, or one.
+#[test]
+fn a_store_opens_beside_a_copy_at_the_last_file_ids() {
+    for (name, id) in [
+        ("stray-last-id", u64::MAX),
+        ("stray-last-but-one", u64::MAX - 1),
+    ] {
+        let mut r = Rig::with_sealed(name, 3);
+        past_the_readings(&r);
+        let original = r.segments()[0];
+        let before = answers_everywhere(&mut r);
+        r.close();
+        let next = r.top() + 1;
+        r.copy(original, id);
+        r.reopen();
+        assert_eq!(answers_everywhere(&mut r), before);
+        let held = r.try_reader().unwrap();
+        for n in 4..=6 {
+            r.seal();
+            held.refresh().unwrap();
+            assert_eq!(facts(&r, &held).len(), n * 10);
+        }
+        assert!(r.segments().last().unwrap().file_id <= next + 6);
+        r.copies_unchanged();
+        assert_eq!(r.named_strays(), r.copy_names());
+    }
 }
 
 #[test]
@@ -239,6 +417,64 @@ fn a_changed_copy_under_a_released_segments_name_is_not_unlinked_and_holds_no_re
     r.copies_unchanged();
 }
 
+/// Q-13690: `change` makes of a released segment's bytes what is put under its name. A release keeps it aside, health
+/// names it, no answer changes and the segments after it are released.
+fn kept_under_a_released_name(name: &str, change: fn(&mut Vec<u8>)) {
+    let mut r = Rig::with_sealed(name, 4);
+    r.settle();
+    r.release_all();
+    let kept = r.segments();
+    let under = *r.sealed.keys().rfind(|n| !kept.contains(n)).unwrap();
+    let mut bytes = r.sealed[&under].clone();
+    change(&mut bytes);
+    let before = answers_everywhere(&mut r);
+    r.close();
+    r.put(under, &bytes);
+    r.config.log.release_after = None;
+    r.reopen();
+    assert_eq!(
+        r.named_strays(),
+        [format!("log/{under}")],
+        "with no release"
+    );
+    r.close();
+    r.copies_unchanged();
+    r.config.log.release_after = Some(HOLD);
+    r.release_turn();
+    r.wait_named();
+    let aside = aside_name(&under.to_string(), 0);
+    assert_eq!(r.aside.keys().collect::<Vec<_>>(), [&aside]);
+    assert_eq!(answers_everywhere(&mut r), before);
+    r.seal();
+    r.seal();
+    r.release(kept[0]);
+    r.release_all();
+    r.wait_named();
+    answers_everywhere(&mut r);
+}
+
+#[test]
+fn a_changed_released_segment_under_its_own_name_is_kept_aside_and_holds_no_release() {
+    kept_under_a_released_name("stray-own-name-changed", |b| {
+        let middle = b.len() / 2;
+        b[middle] ^= 1;
+    });
+}
+
+#[test]
+fn another_stores_segment_under_a_released_name_is_kept_aside_and_holds_no_release() {
+    kept_under_a_released_name("stray-own-name-other-store", |b| {
+        let mut h = FileHeader::decode(b).unwrap();
+        h.store_id[0] ^= 1;
+        b[..HEADER_LEN].copy_from_slice(&h.encode());
+    });
+}
+
+#[test]
+fn a_file_with_no_valid_header_under_a_released_name_is_kept_aside_and_holds_no_release() {
+    kept_under_a_released_name("stray-own-name-garbage", |b| *b = vec![0xEE; 900]);
+}
+
 /// Q-13690.
 #[test]
 fn a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlinked_again() {
@@ -274,6 +510,37 @@ fn a_released_segment_put_back_under_its_own_name_changes_no_answer_and_is_unlin
     }
 }
 
+/// Q-13690: only a release deletes a segment, so with none asked for a segment put back stays.
+#[test]
+fn a_released_segment_put_back_stays_while_release_after_is_unset() {
+    for compaction in [true, false] {
+        let name = format!("stray-put-back-kept-{compaction}");
+        let mut r = Rig::with_sealed(&name, 4);
+        r.settle();
+        r.release_all();
+        let before = answers_everywhere(&mut r);
+        let kept = r.segments();
+        let back = *r.sealed.keys().find(|n| !kept.contains(n)).unwrap();
+        r.config.log.release_after = None;
+        r.config.compaction.enabled = compaction;
+        r.close();
+        let bytes = r.sealed[&back].clone();
+        r.put(back, &bytes);
+        r.copies.remove(&back);
+        r.reopen();
+        for _ in 0..3 {
+            r.w.clock.advance(Duration::from_secs(30 * 86_400));
+            if compaction {
+                r.settle();
+            }
+            r.reopen();
+            assert!(r.w.fs.read(&r.path(back)).as_ref() == Some(&bytes));
+            assert_eq!(answers_everywhere(&mut r), before);
+            assert_eq!(r.named_strays(), [""; 0]);
+        }
+    }
+}
+
 #[test]
 fn the_listing_after_a_seal_names_a_copy_put_while_the_store_runs() {
     let mut r = Rig::with_sealed("stray-after-seal", 2);
@@ -281,11 +548,7 @@ fn the_listing_after_a_seal_names_a_copy_put_while_the_store_runs() {
     let original = r.segments()[0];
     r.copy(original, r.top() + 1_000);
     r.seal();
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while r.named_strays() != r.copy_names() {
-        assert!(Instant::now() < deadline, "{:?}", r.store().health());
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    r.wait_named();
 }
 
 #[test]

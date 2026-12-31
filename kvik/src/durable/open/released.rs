@@ -96,7 +96,7 @@ pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &
     let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
         return true;
     };
-    kvik_log::manifest::segment_gone(fs, dir, &bytes, &read)
+    kvik_log::manifest::segment_gone(fs, dir, store_id, &bytes, &read)
 }
 
 /// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time,

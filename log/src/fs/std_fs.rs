@@ -181,6 +181,19 @@ impl Fs for StdFs {
         }
         Ok(())
     }
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+        {
+            use rustix::fs::{CWD, RenameFlags, renameat_with};
+            use rustix::io::Errno;
+            match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+                // The file system or the kernel cannot do it.
+                Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {}
+                r => return Ok(r?),
+            }
+        }
+        rename_after_look(from, to)
+    }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
     }
@@ -240,6 +253,16 @@ impl Fs for StdFs {
     }
 }
 
+/// [`Fs::rename_new`] where the platform has no such rename; a file put at `to` between the two calls is replaced
+/// (Q-13839). A link that leads nowhere has the name too.
+pub(super) fn rename_after_look(from: &Path, to: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => StdFs.rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
 /// The methods that create nothing.
 macro_rules! as_std_fs {
     () => {
@@ -254,6 +277,9 @@ macro_rules! as_std_fs {
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
             StdFs.rename(from, to)
+        }
+        fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+            StdFs.rename_new(from, to)
         }
         fn remove_file(&self, path: &Path) -> io::Result<()> {
             StdFs.remove_file(path)

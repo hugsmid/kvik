@@ -21,7 +21,9 @@ use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR};
+use kvik_log::writer::{Halt, SealError, keep_aside};
 
+use super::manifest::listing;
 use super::release::{DeviceReadBack, Started, leases_clear};
 use crate::env::Monotonic;
 
@@ -29,6 +31,12 @@ use crate::env::Monotonic;
 /// hour, so this bounds the release rate: at the largest default segment it keeps up with the maintenance `io_rate`
 /// (Q-12875).
 pub(crate) const MAX_RECORD_SEGMENTS: usize = 256;
+
+/// The hash of a segment's file, and its length.
+type Hashed = (Option<[u8; 32]>, u64);
+
+/// [`Releaser::hash_budget`]: one segment of the default size.
+const HASHED_PER_STEP: u64 = 64 << 20;
 
 /// What the executor has done and why it waits (spec §7 Release statistics).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -81,6 +89,8 @@ pub(crate) enum Did {
     Recorded((u32, u64)),
     /// The segment was unlinked.
     Unlinked((u32, u64)),
+    /// A file taken for a released segment, and not it, was moved aside.
+    KeptAside,
     /// The segment waits.
     Held(Held),
     /// A removal's durability is unknown: nothing more in this process run (Q-7101, H-7).
@@ -131,6 +141,11 @@ pub(crate) struct Releaser {
     stats: ReleaseStats,
     faulted: bool,
     mismatched: Vec<(FileRef, [u8; 32])>,
+    /// The segments the next release record is to name, then those the last one of this process named: the hash the file
+    /// had, not the manifest's when it is damaged, `None` where its header was another segment's, and its length.
+    hashed: BTreeMap<(u32, u64), Hashed>,
+    /// Bytes of segments hashed in one step, the last file read whole.
+    pub(crate) hash_budget: u64,
 }
 
 impl Releaser {
@@ -144,6 +159,8 @@ impl Releaser {
             stats: ReleaseStats::default(),
             faulted: false,
             mismatched: Vec::new(),
+            hashed: BTreeMap::new(),
+            hash_budget: HASHED_PER_STEP,
         }
     }
 
@@ -217,6 +234,9 @@ impl Releaser {
             self.reading = None;
             return Ok(Did::Read);
         }
+        if self.keep_aside(m, x)? {
+            return Ok(Did::KeptAside);
+        }
         let a = m.appender();
         let local = local_sealed(
             x.fs,
@@ -258,6 +278,10 @@ impl Releaser {
         };
         let Some(epoch) = recorded else {
             let segments = self.releasable(a.catalogue(), &st, x, local)?;
+            let Some(segments) = self.hashed_first(x, segments)? else {
+                return Ok(Did::Read);
+            };
+            let named: Vec<_> = segments.iter().map(|d| (d.generation, d.file_id)).collect();
             m.append(
                 Residence {
                     segments,
@@ -271,6 +295,10 @@ impl Releaser {
                 .to_body(),
                 x.now,
             )?;
+            self.hashed.retain(|s, _| named.contains(s));
+            for (&(g, id), &(_, len)) in &self.hashed {
+                listing::take_for_released(segment_path(x.dir, g, id), x.store_id, len);
+            }
             return Ok(Did::Recorded(release.segment()));
         };
         // 6.4 row 3: the record unlinks nothing by itself; it must be irreversible and no reader may predate it.
@@ -328,6 +356,48 @@ impl Releaser {
             local.remove(&id);
         }
         Ok(out)
+    }
+
+    /// The hashes of the files of `segments` before a record names them, [`Self::hash_budget`] a step: `None` while some
+    /// are left to read. The record ends below a file that cannot be read.
+    fn hashed_first(
+        &mut self,
+        x: &Inputs,
+        mut segments: Vec<FileDescription>,
+    ) -> io::Result<Option<Vec<FileDescription>>> {
+        let mut read = 0;
+        for i in 0..segments.len() {
+            let (generation, file_id) = (segments[i].generation, segments[i].file_id);
+            if self.hashed.contains_key(&(generation, file_id)) {
+                continue;
+            }
+            if read >= self.hash_budget {
+                return Ok(None);
+            }
+            let path = segment_path(x.dir, generation, file_id);
+            let name = SegmentName {
+                generation,
+                file_id,
+                sealed: true,
+            };
+            let of = || {
+                let hash =
+                    kvik_log::sealed_check::hash_unless_another(x.fs, &x.store_id, &name, &path)?;
+                Ok((hash, x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?))
+            };
+            match of() {
+                Ok(h) => {
+                    read += h.1;
+                    self.hashed.insert((generation, file_id), h);
+                }
+                Err(e) if i == 0 => return Err(e),
+                Err(_) => {
+                    segments.truncate(i);
+                    break;
+                }
+            }
+        }
+        Ok(Some(segments))
     }
 
     fn check(
@@ -411,6 +481,31 @@ impl Releaser {
         Ok(Did::Read)
     }
 
+    /// Moves aside a file that readers take for a released segment and that is not it, if one is there, before another
+    /// release leaves a gap above it (Q-13690). One that cannot be moved holds every release.
+    fn keep_aside(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<bool> {
+        let log = x.dir.join(LOG_DIR);
+        let entries = x.fs.read_dir(&log)?;
+        let c = m.appender().catalogue();
+        let strays = listing::taken_for_released(x.fs, x.dir, x.store_id, c, entries);
+        let Some(path) = strays.first() else {
+            return Ok(false);
+        };
+        self.stats.awaiting_why = Some("Stray".into());
+        match keep_aside(x.fs, &log, path, &Halt::default()) {
+            Ok(_) => Ok(true),
+            Err(SealError::Fault(f)) => {
+                let e = io::Error::new(f.kind, f.message);
+                m.fault(&log, &e);
+                self.faulted = true;
+                self.stats.awaiting_why = Some("Fault".into());
+                Err(e)
+            }
+            Err(SealError::Blocked(kind)) => Err(kind.into()),
+            Err(SealError::Halted) => Err(io::ErrorKind::Interrupted.into()),
+        }
+    }
+
     fn unlink(&mut self, m: &mut impl Records, x: &Inputs, r: Release) -> io::Result<Did> {
         let under_file_loss = r.under_file_loss();
         let (generation, file_id) = r.segment();
@@ -422,11 +517,16 @@ impl Releaser {
             sealed: true,
         };
         // A.12: what lies under a released name may be a stray put there since the listing, never deleted.
-        if kvik_log::sealed_check::names_another(x.fs, &path, &name) {
-            return Err(io::Error::other(format!("{name} holds another segment")));
+        let known = self.hashed.get(&r.segment()).and_then(|h| h.0);
+        if !listing::is_released_now(x.fs, x.dir, x.store_id, &name, known)? {
+            return Err(io::Error::other(format!(
+                "{name} is not the segment released"
+            )));
         }
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
+        listing::forget_released(path, x.store_id);
+        self.hashed.remove(&r.segment());
         // A segment back after a crash is checked and unlinked again (Q-7102), but a failed sync is never retried
         // (spec §3 Sync primitive): the removal's durability is unknown, so it is the store's fault (Q-7101).
         if let Err(e) = x.fs.sync_dir(&log) {
@@ -451,13 +551,11 @@ pub(crate) fn local_sealed(
     g: u32,
 ) -> io::Result<BTreeSet<u64>> {
     let entries = fs.read_dir(&dir.join(LOG_DIR))?;
-    Ok(
-        super::manifest::listing::sealed_by_catalogue(fs, dir, store_id, c, entries)
-            .into_iter()
-            .filter(|s| s.0 == g)
-            .map(|s| s.1)
-            .collect(),
-    )
+    Ok(listing::sealed_by_catalogue(fs, dir, store_id, c, entries)
+        .into_iter()
+        .filter(|s| s.0 == g)
+        .map(|s| s.1)
+        .collect())
 }
 
 /// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).
