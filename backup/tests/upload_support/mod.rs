@@ -616,8 +616,35 @@ impl Harness {
         d
     }
 
+    /// A segment's path.
+    pub fn segment_path(&self, d: &FileDescription) -> PathBuf {
+        let name = SegmentName {
+            generation: d.generation,
+            file_id: d.file_id,
+            sealed: true,
+        };
+        self.dir.join("log").join(name.to_string())
+    }
+
+    /// Replaces a segment's local bytes, or with `None` removes its file.
+    pub fn put_local(&self, d: &FileDescription, bytes: Option<&[u8]>) {
+        let path = self.segment_path(d);
+        if self.fs.read(&path).is_some() {
+            self.fs.remove_file(&path).unwrap();
+            self.fs.sync_dir(path.parent().unwrap()).unwrap();
+        }
+        if let Some(b) = bytes {
+            write_synced(&self.fs, &path, b);
+        }
+    }
+
     /// The invariants a run leaves once it is idle with a healed bucket.
     pub fn check_done(&self) {
+        self.check_done_but(&BTreeSet::new());
+    }
+
+    /// [`Self::check_done`], where the segments of `given_up` have no copy.
+    pub fn check_done_but(&self, given_up: &BTreeSet<FileRef>) {
         let keys = Keys::new(ID);
         let env = TestEnvelope::new(KEY);
         let objects = self.sink.mem.objects();
@@ -635,6 +662,10 @@ impl Harness {
                 continue;
             };
             let key = keys.file(d, e.restatement);
+            if given_up.contains(&d.file_ref()) {
+                assert!(!e.verified.contains(&Tier::Deep), "{key} verified");
+                continue;
+            }
             assert_eq!(
                 objects.get(&key),
                 Some(&env.seal(&key, content).unwrap()),
@@ -675,7 +706,7 @@ impl Harness {
         check_markers(&self.sink.mem, true);
         check_marker_order(&log.events, &objects);
         check_order(&log.events, &records, &|f| {
-            snap.file(f).is_some_and(|e| e.is_live())
+            snap.file(f).is_some_and(|e| e.is_live()) && !given_up.contains(&f)
         });
     }
 }

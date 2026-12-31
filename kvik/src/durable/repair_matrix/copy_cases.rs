@@ -204,9 +204,9 @@ fn lost_on_the_store(p: &mut Pair, role: usize) {
     p.copies.as_ref().unwrap().refresh(&p.w);
 }
 
-/// Q-13131, on the store alone.
+/// Q-13131 (a), on the store alone.
 #[test]
-fn a_damaged_file_whose_object_is_gone_holds_up_the_upload_behind_it() {
+fn a_damaged_file_whose_object_is_gone_stays_owed_and_holds_up_no_upload_behind_it() {
     let mut p = Pair::new(Base::Copied, RepairConfig::default());
     let mut copies = p.copies.take().unwrap();
     let files = [ONE, TWO].map(|r| p.file_ref(r));
@@ -223,7 +223,8 @@ fn a_damaged_file_whose_object_is_gone_holds_up_the_upload_behind_it() {
     for _ in 0..3 {
         p.clock.advance(MIN);
         assert_eq!(copies.upload(&p.w), Some(files[0]));
-        assert!(!copies.bucket.holds(&copies.key(files[1])));
+        assert!(copies.bucket.holds(&copies.key(files[1])));
+        assert!(!copies.bucket.holds(&copies.key(files[0])));
     }
 }
 

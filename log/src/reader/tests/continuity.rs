@@ -20,6 +20,7 @@ mod gone_lookups;
 mod holes;
 mod released;
 mod segment_search;
+mod voided_tail;
 pub(super) mod withdrawn;
 
 const STORE: [u8; 16] = [1; 16];

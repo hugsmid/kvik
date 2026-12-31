@@ -8,6 +8,10 @@ use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
 /// A store of small segments holding `calls` calls of 20 facts, series 0..20 at `t = call`, and every fifth
 /// call a revision of series 3 at `t = 0`, once every segment before the open one is sealed.
 pub(super) fn store(calls: i64) -> (Arc<MemFs>, Log) {
+    store_of(calls, 16 << 10)
+}
+
+pub(super) fn store_of(calls: i64, segment_size: u64) -> (Arc<MemFs>, Log) {
     let fs = Arc::new(MemFs::new());
     let new = NewStore {
         store_id: [1; 16],
@@ -18,7 +22,7 @@ pub(super) fn store(calls: i64) -> (Arc<MemFs>, Log) {
     };
     let store = StoreDir::open(fs.clone(), Path::new("s"), Some(&new)).unwrap();
     let cfg = WriterConfig {
-        segment_size: 16 << 10,
+        segment_size,
         max_batch_bytes: 4 << 10,
         disk_critical: 0,
         disk_low_bytes: 0,

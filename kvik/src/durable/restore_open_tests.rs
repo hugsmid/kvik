@@ -27,7 +27,7 @@ use crate::types::{Fact, Reading, SeriesId, Value};
 use crate::{LogConfig, Store, StoreConfig, View};
 
 const KEY: [u8; 32] = [7; 32];
-const SRC: &str = "source";
+pub(crate) const SRC: &str = "source";
 const DST: &str = "restored";
 
 /// Settles `s`, again on `Failed`.
@@ -38,6 +38,8 @@ pub(crate) fn settle(s: &Store) {
 pub(crate) struct Rig {
     pub fs: MemFs,
     pub clock: ManualClock,
+    /// Environments made: each draws ids of its own, as no two processes share one.
+    pub envs: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Rig {
@@ -45,6 +47,7 @@ impl Rig {
         Rig {
             fs: MemFs::new(),
             clock: ManualClock::new(Timestamp(1_767_225_600_000_000_000)),
+            envs: Default::default(),
         }
     }
 
@@ -52,6 +55,8 @@ impl Rig {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         env.background_timers = false;
+        let made = self.envs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        env.entropy = Arc::new(crate::env::FixedEntropy::new((made << 24) + 1));
         env
     }
 
@@ -241,7 +246,7 @@ pub(crate) fn shut(s: Store) {
 }
 
 /// A source store with two series, `n` facts each, sealed after every `per` facts; closed.
-fn source(r: &Rig, n: i64, per: i64) -> (SeriesId, SeriesId) {
+pub(crate) fn source(r: &Rig, n: i64, per: i64) -> (SeriesId, SeriesId) {
     let s = r.open(SRC).unwrap();
     let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
     let b = block_on(s.define_series(gauge("site/b/power"))).unwrap();
@@ -360,7 +365,7 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
 
 /// Settles `s` until a series directory and a registry file of generation `g` through at least the durable position
 /// exist: what a new reader seeds from instead of the kept log.
-fn settle_seed_files(r: &Rig, s: &Store, dir: &str, g: u32) {
+pub(crate) fn settle_seed_files(r: &Rig, s: &Store, dir: &str, g: u32) {
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
     let path = Path::new(dir);
     let id = read_descriptor(&*fs, path).unwrap().store_id;

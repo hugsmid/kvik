@@ -740,3 +740,58 @@ pub(in crate::durable::read) fn restamp_directory(env: &Env, dir: &Path, bytes: 
     let bytes = d.encode(frame, store_id).unwrap();
     kvik_log::directory::write_file(fs, dir, Family::Series, id, &bytes).unwrap();
 }
+
+/// A void below the registry file's position forgets the definitions above it, and the log read again gives them.
+#[test]
+fn a_definition_read_again_after_a_void_below_the_registry_file_is_taken() {
+    use kvik_log::content::{BatchContent, Item};
+    use kvik_log::entries::Entry;
+    use kvik_log::reader::{ReadBatch, VoidCause};
+    use kvik_log::writer::Position as LogPos;
+
+    let at = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let definition = |id: u32| {
+        let lateness = Duration::from_secs(300);
+        let d = crate::durable::registry::definition_of(&specs()[0], id, lateness).unwrap();
+        Entry::Definition(Box::new(d))
+    };
+    let file = kvik_log::registry::RegistryFile {
+        generation: 0,
+        through: 2,
+        max_series_id: 2,
+        entries: vec![(1, T0, definition(1)), (2, T0, definition(2))],
+    };
+    let dir = SeriesDirectory {
+        through: at(1),
+        lost: 0,
+        stamp: None,
+        judged_at: T0,
+        complete: true,
+        entries: Vec::new(),
+    };
+    let mut l = super::Latest::seeded(&file, &dir, T0);
+    let void = ReadEvent::Void {
+        above: at(1),
+        cause: VoidCause::Rewritten,
+    };
+    l.apply(&[void], at(1));
+    assert!(!l.broken());
+    assert!(l.registry().get(1).is_some() && l.registry().get(2).is_none());
+    let again = ReadBatch {
+        file_id: 1,
+        offset: 0,
+        first: at(2),
+        last: at(2),
+        commit_time: T0,
+        content: BatchContent {
+            first_sequence: 2,
+            received_at: T0,
+            items: vec![Item::Entry(Box::new(definition(2)))],
+        },
+    };
+    l.apply(&[ReadEvent::Batch(again)], at(2));
+    assert!(l.registry().get(2).is_some());
+}

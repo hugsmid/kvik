@@ -186,8 +186,8 @@ impl World {
         cover.closed_by_turn += restored(&self.p) - before;
     }
 
-    /// Takes the object of `role`'s file out of the bucket. Of live files at most one lacks its object: a damaged one
-    /// holds up every upload queued behind it (Q-13131).
+    /// Takes the object of `role`'s file out of the bucket. Of live files at most one lacks its object
+    /// (Q-13131).
     fn lose_object(&mut self, role: usize) -> bool {
         let p = &self.p;
         let lacks = |r: usize| {

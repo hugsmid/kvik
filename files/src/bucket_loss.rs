@@ -4,7 +4,7 @@
 use kvik_log::manifest::RecordPosition;
 
 use crate::catalogue::Catalogue;
-use crate::desc::FileRef;
+use crate::desc::{FileRef, kind};
 use crate::record::OUTCOME_RESTORED;
 use crate::release::live_meeting;
 
@@ -55,4 +55,31 @@ pub fn lost_with(c: &Catalogue, f: FileRef, holds: impl Fn(FileRef) -> bool) -> 
             .fold(vec![(l.first, l.last)], |v, r| without(v, *r))
     });
     held.chain(recorded).fold(vec![range], without)
+}
+
+/// Whether the facts of the log segment `f` are safe without its bytes: recorded losses name every position of it, or
+/// live compacted files hold what those leave. Every compacted file that meets it counts, as files of one run hold
+/// different series (Q-12783), so one with a local finding, or a retired one still recorded lost there, leaves it
+/// uncovered.
+pub fn held_elsewhere(c: &Catalogue, f: FileRef) -> bool {
+    let Some(range) = c.file(f).and_then(|e| e.description.range) else {
+        return false;
+    };
+    if c.is_lost_file(f) {
+        return false;
+    }
+    if lost_with(c, f, |_| false).is_empty() {
+        return true;
+    }
+    let sound = |h: FileRef| {
+        h.kind == kind::COMPACTED && c.local_finding(h).is_none() && !c.damaged_on_hot(h)
+    };
+    let all_sound = live_meeting(c, range)
+        .map(|h| h.description.file_ref())
+        .filter(|h| h.kind == kind::COMPACTED)
+        .all(|h| sound(h) && !c.is_lost_file(h));
+    let none_lost = !c
+        .lost_files()
+        .any(|l| l.record.first <= range.1 && range.0 <= l.record.last);
+    all_sound && none_lost && lost_with(c, f, sound).is_empty()
 }

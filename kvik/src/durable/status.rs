@@ -88,8 +88,20 @@ impl Writer {
         if awaiting(self.losses()).is_none() {
             return Ok(());
         }
+        #[cfg(test)]
+        if let Some(f) = loss::reports::LOSSES_READ.take() {
+            f();
+        }
         self.driver.note_done(identity);
-        self.close_step().map(|_| ())
+        self.close_step()?;
+        // Closed by another step since it was read above, before the note could be dropped with it (Q-12171).
+        let closed = |l: &&LossReport| {
+            l.identity == identity && matches!(l.state, Some(LossState::Closed(_)))
+        };
+        if let Some(l) = self.losses().iter().find(closed) {
+            self.driver.forget(l);
+        }
+        Ok(())
     }
 
     /// The open re-send requests (repair-85c 2.4).

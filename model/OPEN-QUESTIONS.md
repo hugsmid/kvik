@@ -1936,6 +1936,9 @@ to change the frozen port: `ManifestPort::records_after` returns an error for a 
 read, never skipping it, and `DirectPort` does so; the driver then fails and uploads no later record (§8
 Generations). This is the contract the store's own port (roadmap 6.3c) keeps. Pinned through `DirectPort` by
 `backup/tests/upload.rs` `a_damaged_record_stops_the_upload_of_those_after_it_through_the_direct_port`.
+**Amended (lead).** The queue is no longer only what the snapshot shows. A file that is damaged or missing here is left
+behind: it stays queued and named, those after it go up, and the records that need it wait. A log segment left behind that
+losses and sound compacted files hold in full is given up, and leaves the queue and the records' wait together (Q-13889).
 **Model.** Not modelled.
 
 ## Q-283 — The attach probe
@@ -13207,7 +13210,9 @@ no attach, so no upload runs in the store; the test moves to the backup half of 
 quarantined segment is never released while a backup holds it". Without a backup a quarantined segment that a
 compacted run covers leaves by the ordinary release, as the step that records the loss assumes (Q-10259); pinned by
 `a_quarantined_segment_covered_by_a_compacted_run_leaves_by_the_release_with_no_backup`. One not covered is never
-compacted, so never released. **Settle by.** The attach step's merge.
+compacted, so never released. **Amended (lead).** With the attach built, the stall is of the file and no longer of the
+queue: what is above it goes up, `BackupStalled` names it while its facts are nowhere else, and the stall ends once they
+are (Q-13889). **Settle by.** The attach step's merge.
 
 ## Q-11572 — The reason a failed tier gives its files
 Lead, durability. A residence record or TIER GONE that damages files placed on a tier recorded each finding with no
@@ -17913,14 +17918,13 @@ copy wait has passed (Q-13024, Q-13022). `a_store_with_copies_and_no_source_of_t
 
 ## Q-13131 — One damaged file whose object is gone holds up every upload behind it (lead)
 Lead, durability. (a) A file judged lost in the bucket is uploaded again from its local copy. When that copy is damaged
-its hash fails, and the upload queue stops at it: files queued behind it are not uploaded until it is recorded lost or
-repaired. The model uploads the others at the judgement. (b) The record of a copy waits for its object (Q-10414) until a
+its hash fails. **Settled:** the upload queue passes over it and tries it again later, as the model does
+(`a_damaged_file_whose_object_is_gone_stays_owed_and_holds_up_no_upload_behind_it`). (b) The record of a copy waits for its object (Q-10414) until a
 later record judges that copy. The check looks up live files alone: when the check records that an object judged lost
 answers again, and the file is recorded lost and the object goes before that record is uploaded, nothing judges the copy
 and no later record or file is uploaded, also after a restart, until the object is back.
 **Provisional default (recommended).** The generated histories keep at most one live file whose object is missing or
-judged lost, and lose none beside such a file. The queue should pass over a file that fails its hash and try it again
-later, and the record of a copy of a file recorded lost should not wait.
+judged lost, and lose none beside such a file. The record of a copy of a file recorded lost should not wait.
 **Settle by.** The next change of the upload queue.
 
 ## Q-13132 — An open reader after a released file is recorded lost (lead)
@@ -18445,12 +18449,15 @@ Lead, limits. A reader looks by name for every file id a listing lacks below the
 it may have; a mark far past the listed segments made that walk as long as the mark says.
 **Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for. A longer gap with
 a listed segment above it is judged from the listing taken again: what both listings lack is taken as absent, and the
-read goes on at the next segment. A search for one position goes to that listing, once a call, when it has met more
-absent names than the limit. No gap below a segment that is there makes a reader or an open refuse.
+read goes on at the next segment. A search for one segment, by a position or for the next one present, has a limit of its
+own, 1,024 names that do not open (absent or unreadable), and then goes to a listing taken twice, once a call: it needs
+one segment, not every name, and a listing is the cheaper by then. A search by position starts above the highest segment
+the manifest names released, if that one is absent by name, and lists where nothing above it holds the position, as a
+lower one may not be unlinked yet. No gap below a segment that is there makes a reader or an open refuse.
 A lookup's summary of the segments goes on over such a gap by a listing as well.
 Only a mark whose own segment is gone is an error, `SegmentMissing`, or
 `GapTooLong` (`Corrupt`) for a reader caught up further below it than that, the same at every call. A reader whose followed segment was removed is told so first, as before. Pinned in
-`log/src/reader/tests/far_gap.rs`.
+`log/src/reader/tests/far_gap.rs` and `far_gap/jump.rs`.
 **Settle by.** The API freeze.
 
 ## Q-13160 — The default deadline of a SQL statement (lead)
@@ -20213,7 +20220,13 @@ clears the row, so `verify` would fail for ever over a loss the store has record
 where they touch, cover the segment's whole range. Any other missing listed file fails. A segment that had a damaged
 region recorded under cause 1 before it was lost fails still: cause 1 says what was wrong inside a file, not that the
 file is gone.
-Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`, `cli/tests/verify_bucket_loss.rs`.
+A listed segment with other bytes than the manifest lists passes as well where losses of any cause name every position
+of it. Where sound live compacted files hold what no loss names, the segment fails, damaged or missing, for as long as
+health names it: its detail says that its facts are held elsewhere, in which files, and that a sound copy put back
+repairs it.
+Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`,
+`a_damaged_or_missing_segment_fails_and_says_so_where_its_facts_are_held_elsewhere`,
+`a_damaged_segment_whose_positions_are_all_recorded_lost_is_a_note`, `cli/tests/verify_bucket_loss.rs`.
 **Settle by.** The interface freeze before 1.0.
 
 ## Q-13549 — What `kvik restore` says of files the backup lost (lead)
@@ -21167,6 +21180,55 @@ running readers build their summaries again, or name the segment to them.
 **Settle by.** 1.0, by the rule that a log whose lowest base is above 1 with no release or recorded loss to explain it is
 incomplete; it takes the place of Q-1066's pass-over of a removed lowest segment. What puts a segment back: the repair of a
 segment from its copy.
+
+## Q-13889 — A restore over a segment the source gave up (lead)
+Durability. A segment is damaged or gone before its upload, and the uploads go on above it once compacted files hold all
+its facts. A restore installs log segments only (Q-11440), so those facts do not come back; ending the restored log below
+the segment would set aside every later one too, for ever, although they are in the bucket.
+**Provisional default (recommended).** The restored log goes on above the segment where a copied one stands above it in its
+generation, and the restore record names its positions lost in the bucket, but for those a source loss holds already. With
+nothing copied above it, the log ends below it as before, and nothing is named: those positions are the lag of the backup.
+As the facts are then in no object a restore reads, a damaged segment is given up only once a quarantine record names it, not
+at the upload's one mismatching read (Q-10256), and health names one given up until it is replaced, released or back:
+`SegmentDamaged`, or `SegmentUnreadable` where the file is gone.
+Alternative: install the compacted files that hold the facts, which waits for a restore that installs such files.
+Tests: `backup/tests/restore_plan/given_up.rs`, `kvik/src/durable/backup/tests/damaged.rs`,
+`backup/tests/upload_damaged.rs`.
+**Settle by.** The restore of compacted files, or the format freeze.
+
+## Q-13890 — The release beside a segment that was given up (lead)
+Durability. On a store with a backup a segment leaves by its verified copy, and one given up has none. The release holds it
+as not copied, and holds every later segment while the damaged file is still on disk, as a release goes in log order.
+**Provisional default (recommended).** Left held, and `docs/api.md` says so: disk use grows from there until a repair
+brings the segment back, and nothing is deleted whose only other copy is a derived file. Alternative: release it as a
+store without a backup does, once the compacted files that hold it are verified in the bucket.
+**Settle by.** The repair of a segment from its copy.
+
+## Q-13891 — What a live session is told when its reader takes a restored store (lead)
+API. A reader process is open with a live session while its store's directory is emptied and a restore is made into it. The
+reader takes the restored generation (`spec.md` §7 Readers, §8 Restore step 1). What the session was sent may hold facts
+the restore set aside, and positions of the old generation past the restored end no longer stand for anything.
+**Provisional default (recommended).** As for any change of generation the log reader itself meets: everything is void, so a
+`Tail` gets `Reset` to the origin, then `Lagged` for the facts of the restored store that are not sent again, and the other
+queries are sent afresh. A `Tail` still catching up from a start is `Reset` to the origin and takes the restored log whole,
+or, when it was sent nothing yet, begins again from its start. Alternatives: `Reset` to the restored end alone, which needs
+the end told apart per session and a session that knows it was sent nothing above it; or an error that ends the session.
+Tests: `kvik/src/durable/reader/tests/restores.rs`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13892 — A lost segment above one whose trailer ends past the positions the log went on from (lead)
+Durability. A reader sees that positions are missing by a segment's base above the last position of the segment before
+it. Were a sealed segment to keep batches a later start voided, and the next segment, listed and gone, to have held fewer
+positions than were voided, no position would look missing: the third segment begins at or below the first one's trailer,
+and a range read answers complete without the lost facts (probed on a store built by hand). No start leaves such a log:
+a start keeps every batch of a sealed segment, voids only batches of unsealed ones, which it zeroes before they can be
+sealed, and goes on above the last position of the newest sealed segment, whatever the mark says.
+**Provisional default (recommended).** Left as it is. Alternative: a segment the manifest lists as live between two that
+are present, and that is absent by name, makes the answer incomplete whatever the positions say, at a manifest read for
+each such pair of ids.
+Tests: `log/src/reader/tests/continuity/voided_tail.rs`, both halves.
+**Settle by.** Any change that lets a start void batches of a sealed segment, or that replaces a sealed segment by one
+with other positions.
 
 ## Q-13882 — The seeded-start comparison read how an acknowledgement's future is built
 Recorded and settled by a fix round; test-only.

@@ -323,6 +323,18 @@ impl Backup {
         }
     }
 
+    /// `SegmentUnreadable` for each segment that is gone and that the uploads go on without (Q-13889): nothing else
+    /// may name it, as the check may be off and names a file it cannot read only after its retries.
+    pub(crate) fn absent(&self) -> Vec<Reason> {
+        let State::Attached(h) = &*lock(&self.state) else {
+            return Vec::new();
+        };
+        let s = lock(&h.shared);
+        let of = s.progress.given_up_absent.iter();
+        of.map(|f| Reason::SegmentUnreadable { file_id: f.file_id })
+            .collect()
+    }
+
     /// `Superseded`, `BackupStalled` or `BackupRefused`, the first that holds now; `unlisted` counts the sealed
     /// segments no record lists.
     pub(crate) fn reason(&self, clock: &dyn Clock, unlisted: u64) -> Option<Reason> {

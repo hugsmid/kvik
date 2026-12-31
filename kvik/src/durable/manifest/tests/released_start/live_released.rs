@@ -667,7 +667,8 @@ fn cost(reader: &Reader, fs: &Opens, f: impl FnOnce()) -> [u64; 3] {
     std::array::from_fn(|k| is[k] - was[k])
 }
 
-/// The figures of the log and of the lookups are those from before live state was read from the compacted files.
+/// The figures of the log and of the lookups are those from before live state was read from the compacted files. Two of
+/// the opens look for the highest released segment under both its names, from which the search starts.
 #[test]
 fn live_of_a_series_above_the_compacted_files_opens_no_compacted_file() {
     let (r, w, main, ids) = quiet_store("live-released-cost", 1);
@@ -696,7 +697,7 @@ fn live_of_a_series_above_the_compacted_files_opens_no_compacted_file() {
             }));
         }
     }
-    assert_eq!(got, [[0, 11, 1], [0; 3], [0; 3], [0; 3]]);
+    assert_eq!(got, [[0, 13, 1], [0; 3], [0; 3], [0; 3]]);
     w.shutdown().unwrap();
 }
 

@@ -282,6 +282,7 @@ impl LogReader {
         };
         let below = |x: &&SegmentName| x.generation == n.generation && x.file_id < n.file_id;
         for x in names.iter().rev().filter(below) {
+            self.gone.is_back((x.generation, x.file_id));
             if let Some(prev) = self.probe_once(x.file_id, n.generation, until.file_id)?
                 && !copy(&prev)?
             {
@@ -293,7 +294,7 @@ impl LogReader {
 
     /// [`LogReader::tail_lost`], judged again before it says that any are lost: by the losses the manifest records now, of
     /// which a reader that makes lookups alone holds those of its last lease (L-2), and with each segment found absent
-    /// before looked for, as one may be back (Q-13864), past the names of a pass by a listing ([`Gone::forget`]).
+    /// before looked for, as one may be back (Q-13864), past the names of a search by a listing ([`Gone::forget`]).
     pub(super) fn tail_lost_now(
         &mut self,
         n: SegmentName,
@@ -305,7 +306,7 @@ impl LogReader {
         if lost.is_none() {
             return Ok(lost);
         }
-        let absent = self.gone.forget(n.generation, self.probe_limit);
+        let absent = self.gone.forget(n.generation, self.search_limit());
         let recorded = self.take_manifest().is_ok() && self.take_losses();
         if !absent && !recorded {
             return Ok(lost);
@@ -427,7 +428,7 @@ impl LogReader {
 
     /// The end of segment `n` of the mark's generation, `last` the last sequence known held by then; `None` where no
     /// later segment reads: the region in the mark's segment then runs from the last batch read. Ids are probed, not
-    /// listed but past the names a pass looks for (Q-13159), and an absent one is passed over unless the manifest names
+    /// listed but past the names a search tries (Q-13159), and an absent one is passed over unless the manifest names
     /// it (RC-7). `served`: every position up to it
     /// is the caller's to answer for.
     fn open_end(

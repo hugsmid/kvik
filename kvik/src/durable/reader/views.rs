@@ -140,6 +140,10 @@ impl DurableReader {
         let Some(log) = w.log.as_mut() else {
             return Err(QueryError::Closed);
         };
+        // A restored store may have been taken since: its log reader knows other cuts.
+        if !self.cuts.current(v) {
+            return Err(QueryError::CutExpired);
+        }
         let r = cut::check(log, v.cut());
         if let Err(ReaderError::CutEnded(CutEnd::LeaseLost)) = r {
             self.cuts.lose_all();

@@ -22,10 +22,12 @@ pub struct WantedAt {
     pub position: Position,
 }
 
-/// What one call has found of the segments: base sequences by file id, and the ids of a listing if it took one.
+/// What one call has found of the segments: base sequences by file id, the id its searches start at, and the ids of a
+/// listing if it took one.
 #[derive(Default)]
 pub(super) struct Probed {
     pub(super) bases: HashMap<u64, Option<u64>>,
+    low: Option<u64>,
     listed: Option<Vec<u64>>,
 }
 
@@ -131,8 +133,9 @@ impl LogReader {
         Ok(out)
     }
 
-    /// The file id, at most `last`, of the segment of `generation` that holds `sequence` ([`search_holding`]); among
-    /// the ids of a listing, taken once a call, where more names are absent than are looked for (Q-13159).
+    /// The file id, at most `last`, of the segment of `generation` that holds `sequence` ([`search_holding`]): among the
+    /// ids above the released prefix, or those of a listing, taken once a call, where more names fail to open than a
+    /// search tries or nothing above the prefix holds it (Q-13159).
     pub(super) fn segment_holding(
         &self,
         sequence: u64,
@@ -141,9 +144,15 @@ impl LogReader {
         probed: &mut Probed,
     ) -> Result<Option<u64>, ReaderError> {
         if probed.listed.is_none() {
+            let low = *probed
+                .low
+                .get_or_insert_with(|| self.above_released(generation, last));
             let base = |k| self.base_of(generation, k, last, &mut probed.bases);
-            if let Some(found) = search_within(sequence, last, self.probe_limit, base)? {
-                return Ok(found);
+            match search_within(sequence, (low, last), self.search_limit(), base)? {
+                // A released segment below the highest one may still be on the disk.
+                Some(None) if low > 1 => {}
+                Some(found) => return Ok(found),
+                None => {}
             }
             let ids = self.listed_ids(generation, last)?;
             probed.listed = Some(ids.into_iter().collect());
@@ -154,6 +163,19 @@ impl LogReader {
             self.base_of(generation, id(k), last, &mut probed.bases)
         })?;
         Ok(found.map(id))
+    }
+
+    /// The id after the highest one below `last` that the held manifest names released in `generation`; 1 if there is
+    /// none, or its segment is not known to be absent.
+    fn above_released(&self, generation: u32, last: u64) -> u64 {
+        let of = |r: &crate::manifest::ReleasedPrefix| {
+            let mut ids = r.segments.range((generation, 0)..(generation, last));
+            ids.next_back().map(|s| s.1)
+        };
+        match self.manifest.released.as_ref().and_then(of) {
+            Some(id) if matches!(self.probe(id, generation), Ok(None)) => id + 1,
+            _ => 1,
+        }
     }
 
     /// The base sequence of segment `file_id` ([`LogReader::segment_base_or_unreadable`]), remembered for the call;
@@ -190,18 +212,19 @@ pub(super) fn search_holding<E>(
     last: u64,
     base: impl FnMut(u64) -> Result<Option<u64>, E>,
 ) -> Result<Option<u64>, E> {
-    Ok(search_within(sequence, last, u64::MAX, base)?.flatten())
+    Ok(search_within(sequence, (1, last), u64::MAX, base)?.flatten())
 }
 
-/// [`search_holding`], given up with `None` once more than `limit` ids it tried had no file.
-fn search_within<E>(
+/// [`search_holding`] among the ids `low..=last`, given up with `None` once more than `limit` ids it tried had no file
+/// or an unreadable one.
+pub(super) fn search_within<E>(
     sequence: u64,
-    last: u64,
+    (low, last): (u64, u64),
     limit: u64,
     mut base: impl FnMut(u64) -> Result<Option<u64>, E>,
 ) -> Result<Option<Option<u64>>, E> {
-    let mut absent = 0u64;
-    let (mut lo, mut hi) = (1u64, last);
+    let mut failed = 0u64;
+    let (mut lo, mut hi) = (low, last);
     let mut best = None;
     let mut pending = None;
     while lo <= hi {
@@ -215,15 +238,14 @@ fn search_within<E>(
                     found = Some((k, b));
                     break;
                 }
-                Ok(None) => {
-                    absent += 1;
-                    if absent > limit {
-                        return Ok(None);
-                    }
-                }
+                Ok(None) => {}
                 Err(e) => {
                     unreadable.get_or_insert(e);
                 }
+            }
+            failed += 1;
+            if failed > limit {
+                return Ok(None);
             }
         }
         match found {

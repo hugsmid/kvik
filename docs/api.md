@@ -909,6 +909,10 @@ pub enum Admission { Shared, Local }
   too, a read can so be refused by its estimate before it reads anything. Other heavy calls are not bounded by it yet
   (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
   true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
+- A reader open across a restore into its directory takes the restored store at its next call: it knows what a reader
+  opened then knows and serves no fact the restore set aside. Its snapshots, cursors and streams from before end with
+  `CutExpired`, and a live session's queries are told as of a new generation: `Reset` to the origin, then `Lagged`
+  for the facts not sent again (Q-13891).
 - A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
   longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with
   `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and
@@ -1416,14 +1420,15 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
   `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced, rebuilt in place (spec §8 Corrupt
   block; the rebuild's record ends it, with no restart) or released; one
-  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls with no call that ends it (Q-10379), and is
+  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload leaves it out of the bucket for good (Q-10379, Q-13889), and is
   otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
   whose trailer does not read run to the end of the file, an upper bound (Q-12739); after a rebuild `LossReport.bytes`
   still says how the damaged file was. The damaged file stays at `CorruptionReport.kept` until its corruption is seen,
   and `kvik verify` warns of it. A `kvik verify` between the rebuild's rename and its record reports the segment's
   hash and range as other than the manifest's; the record, by this run or the next start, ends that. The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
-  so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
+  so a restart forgets it until the pass reaches the segment again (Q-10493), and at once for one that is gone and that
+  the uploads go on without (Q-13889). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640).
   `StrayFile` names a file under `log/` that is no part of the log (`format.md` A.12), one reason a file: an identical
   copy of a segment under a further name, a file under the name of a segment not sealed yet, or, as
@@ -1684,7 +1689,20 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
   as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As
   records go up in order, after an outage `backed_up_through` waits until the segment queue has emptied once, though
-  the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
+  the segment objects are already in the bucket (Q-11551). A file that is damaged or missing here, or that the disk
+  fails to read, is left behind and tried again while the files after it go up. Uploads then stall, with
+  `UploadError::Unreadable { file, source }` or `LocalHash` as the error, which names the first such file, and no
+  record that publishes or lists it goes up, so the restore point waits too. That ends when the file reads whole
+  again, or, for a log segment that is missing or that a quarantine record names damaged, once recorded losses and sound
+  compacted files together hold every position of it: it is then given up, the records go on without it,
+  `backed_up_through` passes it, and health keeps naming it, a damaged one by `SegmentDamaged` and a missing one by
+  `SegmentUnreadable`, until it is replaced, released or, a missing one, back. One upload's read that does not match is
+  no finding (Q-10256): until the check's own read confirms it the segment stays queued, and with `scrub.period` off,
+  where a read of its facts alone may confirm it, the stall lasts until then. A restore
+  from the bucket goes on above such a segment, while a later one was copied, and names its positions in `lost` and as
+  `data_lost` of the restored store (Q-13889). The release leaves the segment, and every later one while its file is
+  still on disk, as they are: their local copies stay until a repair brings the segment back (Q-13890).
+  A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 - **The check of the bucket** (spec §8 Hashes, Self-repair). Once per `scrub.period` the `kvik-backup` thread lists the

@@ -2,10 +2,46 @@
 
 use std::collections::BTreeSet;
 
-use kvik_files::desc::kind;
+use kvik_files::bucket_loss::{held_elsewhere, lost_with};
+use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::release::live_meeting;
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 
 use super::{BTreeMap, LogSegmentInfo, ResultKind, StoreSummary, VerifyRow};
+
+/// What holds the positions of the listed segment `d` when they are safe without its bytes ([`held_elsewhere`]): the
+/// live compacted files that meet it, or `None` for the files where recorded losses alone name every position.
+pub(crate) fn holders(c: &Catalogue, d: &FileDescription) -> Option<Option<String>> {
+    let f = d.file_ref();
+    if d.kind != kind::LOG_SEGMENT || !held_elsewhere(c, f) {
+        return None;
+    }
+    if lost_with(c, f, |_| false).is_empty() {
+        return Some(None);
+    }
+    let files: Vec<String> = live_meeting(c, d.range?)
+        .map(|e| &e.description)
+        .filter(|h| h.kind == kind::COMPACTED)
+        .map(|h| kvik_files::name::compacted(h.generation, h.file_id))
+        .collect();
+    Some(Some(files.join(", ")))
+}
+
+/// [`holders`] of the sealed segment `seg` where its bytes are no longer those the manifest lists.
+pub(crate) fn damaged_but_held(
+    summary: &StoreSummary,
+    seg: &LogSegmentInfo,
+) -> Option<Option<String>> {
+    let c = &summary.manifest.as_ref()?.catalogue;
+    let f = FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: seg.file_id,
+    };
+    let d = &c.file(f)?.description;
+    let changed = seg.sealed && d.generation == seg.generation && seg.sha256? != d.hash;
+    changed.then(|| holders(c, d))?
+}
 
 /// Fails each segment's region or gap that the recorded log-scoped losses do not cover, and notes the covered
 /// ones; an open segment's are covered only below the mark, and so is its torn tail (Q-11533).

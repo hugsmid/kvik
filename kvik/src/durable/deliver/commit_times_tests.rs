@@ -331,6 +331,7 @@ impl Case {
         let rig = Rig {
             fs: self.w.fs.clone(),
             clock: self.w.clock.clone(),
+            envs: Default::default(),
         };
         let from = self.w.dir.to_str().unwrap();
         rig.listed(self.w.store(), from, last);

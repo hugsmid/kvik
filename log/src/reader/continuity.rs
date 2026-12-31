@@ -532,7 +532,8 @@ impl LogReader {
     /// Judges `first..=last`, missing before segment `n`, with `prev` the file id of the segment read before it in
     /// this generation (`None`: `n` is the lowest present). One manifest read. A segment the manifest lists, absent by
     /// name, between `prev` and `n` is `SegmentMissing`; below the lowest present it is released only with a residence
-    /// record (Q-7092). One the manifest withdrew is neither: its positions are lost.
+    /// record (Q-7092). One the manifest withdrew is neither: its positions are lost. Positions a restore set aside are
+    /// missed by nobody.
     pub(super) fn judge(
         &self,
         prev: Option<u64>,
@@ -552,6 +553,10 @@ impl LogReader {
         (first, last): (u64, u64),
         going: bool,
     ) -> Result<Judged, ReaderError> {
+        let last = match self.cfg.set_aside.through_of(n.generation) {
+            Some(through) if first > through => return Ok(Judged::Covered),
+            through => last.min(through.unwrap_or(u64::MAX)),
+        };
         let (bytes, m) = self.manifest_now()?;
         let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
         if covered(&lost, n.generation, first, last) {

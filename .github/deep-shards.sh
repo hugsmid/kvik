@@ -184,6 +184,7 @@ kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-chunk-tail kvik lib       durable::read::chunk_source::tail::reads_while_the_compacted_prefix_moves_
+kvik-reader-restores kvik lib    durable::reader::tests::restores::a_kept_reader_
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live-released kvik lib      durable::manifest::tests::released_start::live_released::histories::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::

@@ -61,6 +61,7 @@ fn copy(r: &Rig) -> Rig {
     Rig {
         fs: r.fs.snapshot(),
         clock: r.clock.clone(),
+        envs: r.envs.clone(),
     }
 }
 

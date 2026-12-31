@@ -45,6 +45,7 @@ fn copy(whole: &Rig) -> Rig {
     Rig {
         fs: whole.fs.snapshot(),
         clock: whole.clock.clone(),
+        envs: whole.envs.clone(),
     }
 }
 

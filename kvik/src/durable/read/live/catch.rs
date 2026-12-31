@@ -29,6 +29,13 @@ pub(in crate::durable::read) struct Catch {
     low: LogPos,
     /// The last released position, met and not yet told as `Lagged` (Q-8305).
     released: Option<LogPos>,
+    /// The store was restored under it: it begins again at the next view.
+    restored: bool,
+}
+
+/// Whether the log is a restored store's, whose ends `e`'s reader was not opened with.
+fn restored(e: &ReaderError) -> bool {
+    matches!(e, ReaderError::OtherGeneration { .. })
 }
 
 impl std::fmt::Debug for Catch {
@@ -60,23 +67,29 @@ impl Catch {
         r.chunks_now(&self.log)
     }
 
-    /// Goes on above `t`, whose positions from the last one told on are the compacted files' (Q-8305, Q-13016).
-    fn lag_to(&mut self, r: &DurableReader, t: LogPos) -> Result<(), QueryError> {
-        self.log = reader_after(r, t)?;
+    /// Reads the log again from after `after`; `false` once the store was restored under it.
+    fn read_from(&mut self, r: &DurableReader, after: LogPos) -> Result<bool, QueryError> {
+        match started(r, after) {
+            Err(e) if restored(&e) => self.restored = true,
+            log => self.log = log.map_err(|e| r.log_error(e))?,
+        }
+        Ok(!self.restored)
+    }
+
+    /// Goes on above `t`, whose positions from the last one told on are the compacted files' (Q-8305, Q-13016), as
+    /// [`Self::read_from`].
+    fn lag_to(&mut self, r: &DurableReader, t: LogPos) -> Result<bool, QueryError> {
+        if !self.read_from(r, t)? {
+            return Ok(false);
+        }
         self.finder = Default::default();
         // A gap put already is named by the walk; the walk's list stops a second telling (Q-11201).
         self.pending
             .retain(|p| matches!(p, Piece::Gap(_, last) if *last > t));
         (self.low, self.at) = (t, t);
         self.released = Some(t);
-        Ok(())
+        Ok(true)
     }
-}
-
-fn reader_after(r: &DurableReader, t: LogPos) -> Result<LogReader, QueryError> {
-    let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
-    log.start_after(t).map_err(|e| r.log_error(e))?;
-    Ok(log)
 }
 
 /// The last hole among `events` that ends above `low`: the last segment gone and its last position.
@@ -85,6 +98,27 @@ fn hole_above(events: &[ReadEvent], low: LogPos) -> Option<(u64, LogPos)> {
         ReadEvent::Hole { file_id, last, .. } if *last > low => Some((file_id - 1, *last)),
         _ => None,
     })
+}
+
+impl Caught {
+    fn nothing() -> Self {
+        Caught {
+            batch: None,
+            reads: BTreeMap::new(),
+            taken: 0,
+            named: Vec::new(),
+            recorded: Vec::new(),
+            done: false,
+            discarded: true,
+        }
+    }
+}
+
+/// A log reader started after `after`.
+fn started(r: &DurableReader, after: LogPos) -> Result<LogReader, ReaderError> {
+    let mut log = r.second_reader()?;
+    log.start_after(after)?;
+    Ok(log)
 }
 
 impl Session {
@@ -137,8 +171,15 @@ impl Session {
     }
 
     /// Starts the catch-up at the lowest start: each `Tail` from a start takes facts above its own, chosen by the
-    /// registry as of the lowest, or as of the release when one is met (Q-895).
-    fn begin(&mut self, r: &DurableReader, v: &View) -> Result<(), QueryError> {
+    /// registry as of the lowest, or as of the release when one is met (Q-895). A `Tail` told anything before the
+    /// store was restored under it is `Reset` to the origin and takes the restored log whole, as one that has caught up
+    /// takes a new generation. `false`, nothing begun, when the store was restored since `v`.
+    fn begin(&mut self, r: &DurableReader, v: &View) -> Result<bool, QueryError> {
+        let again = self.catch.is_some()
+            && self
+                .reads
+                .values()
+                .any(|x| matches!(x, Read::Tail(t) if t.opened && t.start.is_none()));
         let low = self
             .reads
             .values()
@@ -147,16 +188,18 @@ impl Session {
                 _ => None,
             })
             .min()
+            // Begun again, no start is left: the first batch took each, and none opens after it.
             .unwrap_or_default();
         // A start below the kept log is told `Lagged` to the last released position at the first batch (Q-8305).
         let released = r.released_through()?.filter(|t| *t > low);
-        let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
-        log.start_after(released.unwrap_or(low))
-            .map_err(|e| r.log_error(e))?;
+        let log = match started(r, released.unwrap_or(low)) {
+            Err(e) if restored(&e) => return Ok(false),
+            log => log.map_err(|e| r.log_error(e))?,
+        };
         let names = v.latest().registry_at(low);
         for x in self.reads.values_mut() {
             if let Read::Tail(t) = x
-                && let Some(p) = t.start
+                && let Some(p) = t.start.or((again && t.opened).then_some(low))
             {
                 t.opened = true;
                 t.from = p;
@@ -166,19 +209,20 @@ impl Session {
         self.catch = Some(Catch {
             log,
             at: released.unwrap_or(low),
-            pending: Vec::new(),
+            pending: again.then_some(Piece::Void(low)).into_iter().collect(),
             put: Vec::new(),
             finder: Default::default(),
             low: released.unwrap_or(low),
             released,
+            restored: false,
         });
-        Ok(())
+        Ok(true)
     }
 
     /// Reads on from the log until the pieces hold `max_rows` facts or reach `v`'s cut, and computes the batch.
     fn caught(&mut self, r: &Arc<DurableReader>, v: &Arc<View>) -> Result<Caught, QueryError> {
-        if self.catch.is_none() {
-            self.begin(r, v)?;
+        if self.catch.as_ref().is_none_or(|c| c.restored) && !self.begin(r, v)? {
+            return Ok(Caught::nothing());
         }
         let durable = v.state().durable;
         let want = self
@@ -209,24 +253,20 @@ impl Session {
                     if u.discarded {
                         #[cfg(test)]
                         DISCARDS.with(|c| c.set(c.get() + 1));
-                        return Ok(Caught {
-                            batch: None,
-                            reads: BTreeMap::new(),
-                            taken: 0,
-                            named: Vec::new(),
-                            recorded: Vec::new(),
-                            done: false,
-                            discarded: true,
-                        });
+                        return Ok(Caught::nothing());
                     }
                     if let Some((file_id, last)) = hole_above(&u.events, c.low) {
                         if c.log_chunks(r).compacted(last) {
-                            c.lag_to(r, last)?;
+                            if !c.lag_to(r, last)? {
+                                return Ok(Caught::nothing());
+                            }
                             continue;
                         }
                         // Read again from below it until it is recorded or served.
                         r.latch().note_holes(&u.events);
-                        c.log = reader_after(r, c.at)?;
+                        if !c.read_from(r, c.at)? {
+                            return Ok(Caught::nothing());
+                        }
                         return Err(r.log_error(ReaderError::SegmentMissing { file_id }));
                     }
                     c.at = u.state.durable;
@@ -248,15 +288,32 @@ impl Session {
                 // position, delivery going on above it (Q-8305, query design P4).
                 Err(ReaderError::Released {
                     through: Some(t), ..
-                }) if t > c.low => c.lag_to(r, t)?,
-                Err(ReaderError::SegmentMissing { file_id }) => {
-                    let mut probe = r.second_reader().map_err(|e| r.log_error(e))?;
-                    let chunks = r.chunks_now(&probe);
-                    let passed = pass_missing(&mut probe, file_id, &chunks, r.latch(), None);
-                    match passed.map_err(|e| r.log_error(e))? {
-                        Some(p) if p.served && p.run.last > c.low => c.lag_to(r, p.run.last)?,
-                        _ => return Err(r.log_error(ReaderError::SegmentMissing { file_id })),
+                }) if t > c.low => {
+                    if !c.lag_to(r, t)? {
+                        return Ok(Caught::nothing());
                     }
+                }
+                Err(ReaderError::SegmentMissing { file_id }) => {
+                    let probed = r.second_reader().and_then(|mut probe| {
+                        let chunks = r.chunks_now(&probe);
+                        pass_missing(&mut probe, file_id, &chunks, r.latch(), None)
+                    });
+                    let on = match probed {
+                        Ok(Some(p)) if p.served && p.run.last > c.low => c.lag_to(r, p.run.last)?,
+                        Ok(_) => return Err(r.log_error(ReaderError::SegmentMissing { file_id })),
+                        Err(e) if restored(&e) => {
+                            c.restored = true;
+                            false
+                        }
+                        Err(e) => return Err(r.log_error(e)),
+                    };
+                    if !on {
+                        return Ok(Caught::nothing());
+                    }
+                }
+                Err(e) if restored(&e) => {
+                    c.restored = true;
+                    return Ok(Caught::nothing());
                 }
                 Err(e) => return Err(r.log_error(e)),
             }

@@ -26,7 +26,7 @@ use super::ingest::Decider;
 use super::keys::{LocalFacts, LogFacts};
 use super::loss::{Finder, Latch, Regions, Watch, recorded_holds};
 use super::pass_missing::{chunks_now, pass_missing};
-use super::reader::log_config;
+use super::reader::{Aside, log_config};
 use super::seed::Seed;
 use crate::env::Env;
 use crate::health::SeriesStats;
@@ -62,7 +62,7 @@ pub(crate) struct Origin {
 /// A log reader of this process, its lease renewed at least every 30 minutes.
 pub(crate) fn log_reader(dir: &Path, env: &Env) -> Result<LogReader, ReaderError> {
     let clock = Arc::new(LogClock::new(env.clock.clone()));
-    let mut cfg = log_config(dir, env, clock);
+    let mut cfg = log_config(dir, env, clock, &Aside::of_writer(env));
     cfg.lease_refresh = Duration::from_secs(30 * 60);
     LogReader::open(cfg)
 }

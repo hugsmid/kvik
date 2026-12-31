@@ -138,6 +138,9 @@ pub struct ReaderConfig {
     /// The restored ends in force, from the latest restore record: set-aside batches are skipped (`spec.md` §8
     /// Restore step 1).
     pub set_aside: SetAside,
+    /// The mark's generation `set_aside` was read for: under a mark of another every call that reads the log is
+    /// [`ReaderError::OtherGeneration`]. With `None` a refresh reads on from the start with those ends.
+    pub generation: Option<u32>,
     /// The longest a cut lives (`spec.md` §7 Readers); at most [`LEASE_EXPIRY`], the grace period: a longer value
     /// is taken as that, and zero as the default.
     pub cut_max_age: Duration,
@@ -168,6 +171,7 @@ impl ReaderConfig {
             reader_id,
             lease_refresh: LEASE_REFRESH,
             set_aside: SetAside::default(),
+            generation: None,
             cut_max_age: LEASE_REFRESH,
             writer: None,
             published: None,
@@ -250,6 +254,15 @@ pub enum ReaderError {
         through: Option<Position>,
         /// The epoch of the latest residence record.
         record: u64,
+    },
+    /// The mark is of another generation than [`ReaderConfig::generation`]: the store was restored under the reader,
+    /// whose restored ends are of the store before. Open a reader with the ends read again.
+    #[error("the log is in generation {found}, and the reader was opened for {held}")]
+    OtherGeneration {
+        /// The reader's.
+        held: u32,
+        /// The mark's.
+        found: u32,
     },
     /// The cut checked has ended (`spec.md` §7 Readers).
     #[error("the cut has ended: {0:?}")]
@@ -562,7 +575,7 @@ impl LogReader {
             complete: false,
             cfg,
         };
-        let mark = r.read_mark()?;
+        let mark = r.read_mark_any()?;
         r.take_manifest()?;
         r.renew(r.manifest.epoch, mark.generation)?;
         r.lost = r.manifest.lost.clone();
@@ -644,8 +657,10 @@ impl LogReader {
     /// unchanged reads no new batch. A power loss can take the counter back, so a mark under another reset stamp has
     /// moved whatever its counter (Q-12961). The manifest is not read, so a change to it alone is not seen.
     pub fn mark_moved(&self) -> Result<bool, ReaderError> {
-        let mark = self.read_mark_held()?;
-        Ok(mark.counter != self.mark_counter || mark.stamp != self.state.stamp)
+        let mark = self.read_mark_held_any()?;
+        Ok(mark.counter != self.mark_counter
+            || mark.stamp != self.state.stamp
+            || mark.generation != self.state.generation)
     }
 
     /// Before the first refresh: starts the reader in the segment of the mark's generation that holds the position
@@ -829,7 +844,7 @@ impl LogReader {
         // reads again. A pass that took nothing has nothing to discard.
         if took
             && local.is_none()
-            && let Ok(again) = self.read_mark_held()
+            && let Ok(again) = self.read_mark_held_any()
             && behind(&again, &mark)
         {
             if self.scratch.whole.take().is_some() {
