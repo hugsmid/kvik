@@ -2,11 +2,10 @@
 //! floors and the retired files. An A.1 header and one block that ends the file, as the derived files of A.18.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap};
 
 use kvik_log::block::encode_block;
 use kvik_log::header::FileHeader;
-use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
@@ -94,7 +93,7 @@ pub struct Root {
     pub seq: u64,
     /// The checkpoint K: visible nodes are those of the current view at K.
     pub checkpoint: Position,
-    /// The lost ranges at or below K that the nodes leave out, as [`lost_at`] counts them (`spec.md` §5.6).
+    /// What the nodes leave out at or below K, as [`crate::left_out::LeftOut::hash_at`] gives it (`spec.md` §5.6).
     pub lost: u32,
     /// The mark's reset stamp when written.
     pub reset: ResetStamp,
@@ -352,16 +351,6 @@ impl Root {
             retired,
         })
     }
-}
-
-/// The distinct records of `lost` whose first position is at or below `k`, in any generation (T.12, Q-13286);
-/// saturating.
-pub fn lost_at(lost: &[LostRange], k: Position) -> u32 {
-    let below: HashSet<&LostRange> = lost
-        .iter()
-        .filter(|l| l.first <= (k.generation, k.sequence))
-        .collect();
-    u32::try_from(below.len()).unwrap_or(u32::MAX)
 }
 
 /// The later, in file order, of two parts of one `seq` whose periods and series ranges both overlap (T.12, Q-1540).

@@ -562,7 +562,7 @@ impl Rig {
             wall: now,
             now: Duration::ZERO,
             reset_after: None,
-            lost: &[],
+            lost: &kvik_tree::left_out::LeftOut::default(),
             released: false,
         };
         let (mut files, _) =

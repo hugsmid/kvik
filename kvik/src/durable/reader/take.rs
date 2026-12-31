@@ -7,7 +7,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use crate::durable::loss::{Find, Latch};
+use crate::durable::loss::{Find, InParts, Latch};
 use crate::error::QueryError;
 
 /// Reads what was appended since the last round, up to `upto` if given, in parts of `part` items, handing each part
@@ -19,6 +19,31 @@ pub(super) fn take(
     part: usize,
     upto: Option<LogPos>,
     latch: &Latch,
+    #[cfg(test)] parts: &mut u64,
+    apply: impl FnMut(&[ReadEvent], LogPos) -> Vec<Find>,
+) -> Result<Result<(), QueryError>, ReaderError> {
+    let mut whole = InParts::default();
+    let out = take_parts(
+        log,
+        part,
+        upto,
+        latch,
+        &mut whole,
+        #[cfg(test)]
+        parts,
+        apply,
+    );
+    // Also after an error: no later round of the log reader reads those batches again.
+    whole.end(latch, log.lost_ranges());
+    out
+}
+
+fn take_parts(
+    log: &mut LogReader,
+    part: usize,
+    upto: Option<LogPos>,
+    latch: &Latch,
+    whole: &mut InParts,
     #[cfg(test)] parts: &mut u64,
     mut apply: impl FnMut(&[ReadEvent], LogPos) -> Vec<Find>,
 ) -> Result<Result<(), QueryError>, ReaderError> {
@@ -42,7 +67,7 @@ pub(super) fn take(
         if !found.is_empty() {
             latch.note(&found);
         }
-        latch.read_events(log.lost_ranges(), &update.events);
+        whole.take(latch, log.lost_ranges(), &update.events);
         if !more {
             return Ok(Ok(()));
         }
@@ -72,3 +97,6 @@ pub(super) fn lost_entries(ranges: &[LostRange]) -> Vec<LostEntry> {
     }
     by.into_values().collect()
 }
+
+#[cfg(test)]
+mod tests;

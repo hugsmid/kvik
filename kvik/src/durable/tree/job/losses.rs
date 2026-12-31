@@ -1,37 +1,24 @@
 //! The losses the process found, met by the job (Q-1429, Q-2182, Q-13287): a discard answers those found before the
-//! facts of its next nodes are read, a checkpoint those above the K it starts from. A recorded loss counts while no
-//! batch of it was read whole (Q-13773); what the job itself reads may show that.
+//! facts of its next nodes are read, a checkpoint those above the K it starts from. A batch read whole since is not left
+//! out (Q-13773); the lookups of the job's own reads may show that.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use kvik_log::manifest::LostRange;
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::left_out::LeftOut;
 
 use super::{Job, State};
 use crate::durable::index::Stored;
+use crate::durable::loss::Served;
 use crate::durable::read::source::{Plan, each_row};
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 
-/// The recorded losses the next nodes leave out ([`crate::durable::loss::Latch::left_out`]), and the latch's
-/// `held_cleared` before the cut their facts are read at.
+/// What the next nodes leave out ([`crate::durable::loss::Latch::met`]), and the latch's `reads_doubted` before the cut
+/// their facts are read at.
 pub(super) struct Met {
-    left_out: Arc<[LostRange]>,
-    cleared: u64,
-}
-
-/// Tells the latch of the `rows` read from the log inside a recorded range: the start's scan or a reader may not have
-/// come to them yet. A compacted copy's rows say nothing of the log (Q-10445).
-pub(super) fn report(r: &DurableReader, v: &View, rows: &[Stored]) {
-    if v.lost_ranges().is_empty() {
-        return;
-    }
-    let log = rows
-        .iter()
-        .map(|s| s.position)
-        .filter(|&p| !v.chunks().compacted(p));
-    r.latch().read_rows(v.lost_ranges(), log);
+    left_out: LeftOut,
+    doubted: u64,
 }
 
 /// [`each_row`] for the nodes, which then leave out the facts of every loss that stands during the read (Q-13777).
@@ -58,16 +45,16 @@ impl Job {
     }
 
     /// Discards the tree if its nodes may hold facts of a loss at or below its K, as recorded at the cut of `v` or as
-    /// found; `found` and `cleared` are the latch's from before that cut was taken. True when nothing read before this
+    /// found; `found` and `doubted` are the latch's from before that cut was taken. True when nothing read before this
     /// call may enter the next root.
     pub(super) fn meet_losses(
         &self,
         st: &mut State,
         v: &View,
-        (found, cleared): (Vec<(LogPos, LogPos)>, u64),
+        (found, doubted): (Vec<(LogPos, LogPos)>, u64),
         now: Duration,
     ) -> Result<bool, String> {
-        let left_out = self.latch.left_out(v.lost_ranges());
+        let left_out = self.latch.met(v.lost_ranges(), v.chunks(), &found);
         let files = st.files.as_mut().expect("started");
         let root = files.root();
         let k = root.checkpoint;
@@ -85,20 +72,19 @@ impl Job {
             self.latch.answer_above(found, k);
         }
         // Facts a walk in hand read before then may be of a region lost or read whole since.
-        if self.moved(st.met.as_ref(), v) || st.met.as_ref().is_some_and(|m| m.cleared != cleared) {
+        if self.moved(st.met.as_ref(), v) || st.met.as_ref().is_some_and(|m| m.doubted != doubted) {
             st.fill = None;
         }
-        st.met = Some(Met { left_out, cleared });
+        st.met = Some(Met { left_out, doubted });
         Ok(anew)
     }
 
     /// Whether what the nodes leave out is no longer what `met` says, at the cut of `v`: facts read since the losses
-    /// were met may enter no root, whose count would not be theirs.
+    /// were met may enter no root, which would not say so.
     pub(super) fn moved(&self, met: Option<&Met>, v: &View) -> bool {
         met.is_some_and(|m| {
-            let now = self.latch.left_out(v.lost_ranges());
-            m.cleared != self.latch.held_cleared()
-                || !(Arc::ptr_eq(&now, &m.left_out) || now == m.left_out)
+            let now = self.latch.left_out(v.lost_ranges(), Served::By(v.chunks()));
+            m.doubted != self.latch.reads_doubted() || *now != m.left_out
         })
     }
 

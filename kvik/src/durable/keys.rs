@@ -83,15 +83,17 @@ impl OnLog<'_> {
     fn lookup(
         &mut self,
         wanted: &[Wanted],
-        skipped: &dyn Fn(u64, u64, u64) -> bool,
+        below: &dyn Fn(u64) -> bool,
         within: Within,
     ) -> Result<Lookup, ReaderError> {
-        self.latch.followed_by(self.reader);
-        self.reader.lookup_within(wanted, skipped, within)
+        let (lost, latch) = (self.lost, self.latch);
+        let mark = latch.followed_by(self.reader);
+        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, mark, (f, a, z));
+        self.reader.lookup_within(wanted, &skipped, within)
     }
 
-    fn skip(lost: &Regions, latch: &Latch, file_id: u64, start: u64, end: u64) -> bool {
-        latch.judge(|f, a, z| lost.covers(f, a, z), file_id, start, end)
+    fn skip(lost: &Regions, latch: &Latch, mark: usize, (f, a, z): (u64, u64, u64)) -> bool {
+        latch.judge(mark, |f, a, z| lost.covers(f, a, z), f, a, z)
     }
 }
 
@@ -161,9 +163,7 @@ impl OnLog<'_> {
             })
             .collect();
         let mut out = Found::default();
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.lookup(&wanted, &skipped, within) {
+        match self.lookup(&wanted, below, within) {
             Ok(l) => {
                 for (k, complete) in keys.iter().zip(&l.complete) {
                     if !complete {
@@ -198,9 +198,7 @@ impl OnLog<'_> {
             from,
             to,
         }];
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.lookup(&wanted, &skipped, within) {
+        match self.lookup(&wanted, below, within) {
             Ok(l) => {
                 let mut facts = l.facts;
                 facts.sort_by_key(|f| f.position);
@@ -273,9 +271,7 @@ impl OnLog<'_> {
             from,
             to,
         }];
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| chunks.below(f) || OnLog::skip(lost, latch, f, a, z);
-        self.lookup(&wanted, &skipped, within).ok()
+        self.lookup(&wanted, &|f| chunks.below(f), within).ok()
     }
 }
 
@@ -344,9 +340,9 @@ mod tests {
         let mut lost = Regions::default();
         lost.insert(3, 0, 10);
         let latch = Latch::default();
-        assert!(OnLog::skip(&lost, &latch, 3, 0, 10));
-        assert!(!OnLog::skip(&lost, &latch, 3, 0, 11));
-        assert!(!OnLog::skip(&lost, &latch, 4, 0, 10));
+        assert!(OnLog::skip(&lost, &latch, 0, (3, 0, 10)));
+        assert!(!OnLog::skip(&lost, &latch, 0, (3, 0, 11)));
+        assert!(!OnLog::skip(&lost, &latch, 0, (4, 0, 10)));
     }
 
     #[test]

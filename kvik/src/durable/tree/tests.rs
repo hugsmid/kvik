@@ -232,7 +232,7 @@ impl Store {
     }
 
     /// Emits readings `(seconds before now, value)`, `None` as bad quality.
-    pub(super) fn emit(&mut self, intent: Intent, readings: &[(u64, Option<f64>)]) {
+    pub(in crate::durable) fn emit(&mut self, intent: Intent, readings: &[(u64, Option<f64>)]) {
         let now = self.clock.wall();
         let rs: Vec<Reading> = readings
             .iter()
@@ -256,7 +256,7 @@ impl Store {
 
     /// A clean shutdown once the store's reader has read up to the mark, so that it checkpoints (Q-1950, Q-2580),
     /// after a first interval step if the job has not had one (no tree starts at a stop).
-    pub(super) fn stop(&self) {
+    pub(in crate::durable) fn stop(&self) {
         self.w.reader().unwrap();
         if let Some(job) = self.w.tree.as_ref() {
             job.step_unstarted(self.synced(), later(Duration::ZERO));

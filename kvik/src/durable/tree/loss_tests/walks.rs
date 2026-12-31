@@ -36,7 +36,7 @@ fn read_without(st: &Store, region: &Region) {
     region.reads_whole(&st.fs, &st.dir);
     let r = reader(st);
     let v = r.snapshot().unwrap();
-    let (first, last) = region.positions(&st.fs, &st.dir);
+    let (first, last) = region.of_batch;
     st.w.latch.read_whole(v.lost_ranges(), first, last);
     r.end(v).unwrap();
     assert!(st.w.latch.holds_any());
@@ -95,7 +95,7 @@ fn a_repair_that_read_a_held_region_lost_publishes_nothing_once_it_reads_whole()
 #[test]
 fn a_checkpoint_over_a_held_region_lost_and_read_whole_since_its_cut_begins_again() {
     let (mut st, region, _) = held_running("walk-cut");
-    let (first, last) = region.positions(&st.fs, &st.dir);
+    let (first, last) = region.of_batch;
     let recorded = st.w.latch.recorded();
     let (latch, cuts) = (st.w.latch.clone(), Arc::new(AtomicUsize::new(0)));
     let counted = cuts.clone();

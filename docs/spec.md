@@ -707,25 +707,26 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   and a rebuild from the log gives the same `as_of`. The floor counts this tree's own discards and is not
   reproduced by a rebuild, so versions are compared only within one tree history (Q-8285). An outranked fact (§2.3) changes no node and no version.
 - A stored node is **stale after a loss** when a lost range (§3 Recovery) was recorded after the node was folded and
-  begins at or below the checkpoint of the node's root: it may hold a fact the loss took. Each root therefore says how
-  many recorded losses at or below its checkpoint its nodes leave out (`format-tree.md` T.12). A reader whose cut
-  records another number takes facts, from the moment the loss is recorded; the writer discards the tree, at the start
-  that records the loss or at its next checkpoint, and rebuilds it. A loss above the checkpoint makes no stored node
-  stale. A recorded loss that a scan of the process, or its tree's own read of facts, has read whole again counts as
-  none, in that number and in the root's, until a scan finds it lost once more or a lookup passes it over as lost. A
-  process that has not read the region so cannot know, and counts it as lost; that a lookup for a query returned its
-  facts does not count as reading it (Q-13773, Q-13775).
-  A process, the writer's or a reader's, that has itself found a loss at or below the checkpoint takes no node of
-  that root from then on, recorded or not: in the writer's process until the writer has discarded the tree for it, in a
-  reader process until the loss is recorded (Q-13579). Its answers then carry the loss as answers from facts do
-  (Q-13287). A loss that nodes were written without and that is then withdrawn, its segment read whole, stands as one
-  found until the writer has discarded the tree for it (Q-13582). A loss found above the checkpoint, or while the tree
-  is empty, needs no discard: the next checkpoint reads without its facts. Delivery takes stored nodes by the same
-  rule. A process that has not read the damage cannot know of it, and may answer from the tree until it reads the
-  damage or the loss is recorded; so may an evaluation or a query already running when the loss is found. A loss whose
-  facts a live compacted file serves (Q-10445) keeps no reader from a root, but the writer's process discards the tree
-  for it and rebuilds as for any other: until the rebuild has passed them, delivery defers wide windows and readers
-  take facts (Q-13584).
+  begins at or below the checkpoint of the node's root: it may hold a fact the loss took. Each root therefore says
+  which positions at or below its checkpoint its nodes leave out, for losses recorded and losses found alike
+  (`format-tree.md` T.12, Q-13776). A reader that leaves out others at its cut takes facts, from the moment the loss is
+  recorded; the writer discards the tree, at the start that records the loss or at its next checkpoint, and rebuilds it.
+  A loss above the checkpoint makes no stored node stale. A batch of a loss that a scan of the process, or its tree's
+  own read of facts, has read whole again is not left out, by the process or by the roots it writes, until a scan finds
+  it lost once more or a lookup passes it over as lost. A lookup for a query that returns a fact of the region from the
+  log counts as reading it: the process then reads the other batches of the lost range too, once for each change of the
+  region (Q-13856). A process that has done none of these cannot know, and counts the region as lost: it may answer from
+  nodes without the region's facts until one of its lookups has returned one (Q-13773, Q-13775). A process, the writer's
+  or a reader's, that has itself found a loss at or below the checkpoint takes no node of that root from then on,
+  recorded or not: in the writer's process until the writer has discarded the tree for it, in a reader process until the
+  loss is recorded (Q-13579, Q-13857). Its answers then carry the loss as answers from facts do (Q-13287). A loss that
+  nodes were written without and that is then withdrawn, its segment read whole, stands as one found until the writer
+  has discarded the tree for it (Q-13582). A loss found above the checkpoint, or while the tree is empty, needs no
+  discard: the next checkpoint reads without its facts. Delivery takes stored nodes by the same rule. A process that has
+  not read the damage cannot know of it, and may answer from the tree until it reads the damage or the loss is recorded;
+  so may an evaluation or a query already running when the loss is found. A loss whose facts a live compacted file
+  serves (Q-10445) keeps no reader from a root, but the writer's process discards the tree for it and rebuilds as for
+  any other: until the rebuild has passed them, delivery defers wide windows and readers take facts (Q-13584).
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is local again (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.
@@ -1074,9 +1075,9 @@ rules, identities and resume.
   longer one. None is written from a batch that holds a position of a recorded lost range, and those on disk are
   removed: the region reads whole again but may be lost again uncounted (Q-12661). They are removed too when the scan
   below a seed, or a reader of the writer's process, meets such a batch, so the next start reads the whole log
-  (Q-13774). That rule is for series directories only. A root of the summary tree is covered by the count it holds of
-  the recorded losses its nodes leave out (§5.6): a recorded range of the log with a batch the process has read whole,
-  and has not found lost since, is not left out and not counted (Q-13773). A part of the log directory whose
+  (Q-13774). That rule is for series directories only. A root of the summary tree is covered by what it says of the
+  positions its nodes leave out (§5.6): a batch of a lost range that the process has read whole, and has not found lost
+  since, is not left out (Q-13773). A part of the log directory whose
   segments the catalogue no longer describes (a replaced segment, a restore, a manifest rebuild) is not used.
 - **Reset stamp and saved points.** The mark carries the current reset stamp: zero until the first reset, then
   the stamp of the last recovery entry a start wrote (§3 Recovery rules 1 and 3) or of the last restore record (§8

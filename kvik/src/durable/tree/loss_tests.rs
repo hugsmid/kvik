@@ -26,7 +26,11 @@ use crate::types::Intent;
 use crate::{LiveSession, Reader};
 
 mod again;
+mod doubted;
 pub(in crate::durable) mod found;
+mod older;
+mod queries;
+mod swapped;
 mod walks;
 
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -187,6 +191,24 @@ fn root(st: &Store) -> Root {
     newest_root(&st.fs, &st.dir)
 }
 
+/// Whether the newest root's nodes leave out what the manifest records, and that alone.
+fn leaves_out_the_records(st: &Store) -> bool {
+    let root = root(st);
+    root.lost != 0 && root.lost == found::records_hash(&st.fs, &st.dir, root.checkpoint)
+}
+
+/// Writes each root on disk again with `change` made to it.
+fn rewrite_roots(st: &Store, change: impl Fn(&mut Root)) {
+    let dir = st.dir.join(kvik_tree::write::DIR);
+    let named =
+        |p: &std::path::PathBuf| p.starts_with(&dir) && p.extension().is_some_and(|e| e == "kvr");
+    for path in st.fs.paths().into_iter().filter(named) {
+        let mut root = Root::decode(&st.fs.read(&path).unwrap()).unwrap();
+        change(&mut root);
+        st.fs.poke(&path, 0, &root.encode().unwrap());
+    }
+}
+
 /// A shut store whose tree holds every fact, the last batch but one with the day's greatest values.
 fn whole(name: &str) -> Store {
     let mut st = Store::new_hand(name);
@@ -261,7 +283,8 @@ fn the_tree_is_discarded_at_the_start_that_records_a_loss_below_its_checkpoint()
         let now = root(&st);
         assert!(now.floor > tree.seq, "{how:?}: the floor is {}", now.floor);
         assert!(now.parts.is_empty() && now.covered.is_empty(), "{how:?}");
-        assert_eq!((tree.lost, now.lost), (0, 1), "{how:?}");
+        let hash = found::records_hash(&st.fs, &st.dir, now.checkpoint);
+        assert_eq!((tree.lost, now.lost), (0, hash), "{how:?}");
         st.w.shutdown().unwrap();
     }
 }

@@ -6,6 +6,8 @@ use kvik_log::reader::ReadEvent;
 use kvik_log::writer::Position as LogPos;
 
 use super::*;
+use crate::durable::index::log_pos;
+use crate::durable::tree::loss_tests::found::left_out_hash;
 use crate::env::FixedBootId;
 use crate::health::LossKind;
 use crate::read::{Aggregate, Window};
@@ -449,11 +451,11 @@ fn a_carried_recorded_range_in_the_restored_log_keeps_the_series_directory() {
     }
 }
 
-/// Q-13286, Q-13338: the tree of a restored store counts the losses recorded in the generation before it, and not one
-/// that is only reported, over which a reader that found it takes facts (Q-13287); writer and reader agree across
+/// Q-13286, Q-13338: the root of a restored store names the losses recorded in the generation before it, and one that is
+/// only reported (Q-13776), over which a reader that found it takes facts (Q-13287); writer and reader agree across
 /// starts.
 #[test]
-fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_before() {
+fn the_root_of_a_restored_store_names_the_losses_of_the_generation_before() {
     let r = Rig::new();
     let (ids, end) = restored(&r, 4);
     let old = long(&r, end);
@@ -485,36 +487,39 @@ fn the_tree_of_a_restored_store_counts_the_recorded_losses_of_the_generation_bef
         let of_tree = crate::durable::windows::nodes::NODES_USED.get() > used;
         (count.iter().sum::<u64>(), of_tree)
     };
-    let checked = |s: &Store, of_tree: bool, what: &str| {
+    let checked = |s: &Store, found: &[(LogPos, LogPos)], what: &str| {
         crate::settle_retry::settle_retrying(|| s.settle());
         let k = root();
         assert_eq!(k.checkpoint.generation, end.generation + 1, "{what}");
-        assert_eq!(k.lost, kvik_tree::root::lost_at(&recorded(), k.checkpoint));
-        assert_eq!(k.lost, 1, "{what}");
+        let found_too = found.iter().copied();
+        let hash = left_out_hash(&r.fs, Path::new(DST), found_too, k.checkpoint);
+        assert_eq!((k.lost, recorded().len()), (hash, 1), "{what}");
         let facts = positions(s, ids).len() as u64;
-        assert_eq!(day(), (facts, of_tree), "{what}");
+        assert_eq!(day(), (facts, found.is_empty()), "{what}");
         k.floor
     };
     // A window ends at the clock's now, and the source's facts are of its first half hour.
     r.clock.advance(Duration::from_secs(2 * 86_400));
     let s = r.open(DST).unwrap();
-    let floor = checked(&s, true, "the first start");
+    let floor = checked(&s, &[], "the first start");
     shut(s);
     let s = r.open(DST).unwrap();
     assert_eq!(
-        checked(&s, true, "the next start"),
+        checked(&s, &[], "the next start"),
         floor,
         "the tree is kept"
     );
     shut(s);
 
-    damage(&r, in_segment(&old[1], Place::Middle));
+    let hit = in_segment(&old[1], Place::Middle);
+    damage(&r, hit);
+    let found = [(hit[0].first, hit[1].last)].map(|(a, z)| (log_pos(a), log_pos(z)));
     let s = r.open(DST).unwrap();
     assert_eq!(lost(&s).len(), 2);
-    assert!(checked(&s, false, "a loss reported and not recorded") > floor);
+    assert!(checked(&s, &found, "a loss reported and not recorded") > floor);
     shut(s);
     let s = r.open(DST).unwrap();
-    checked(&s, false, "the start after it");
+    checked(&s, &found, "the start after it");
     shut(s);
 }
 #[path = "restore_tail_tests.rs"]

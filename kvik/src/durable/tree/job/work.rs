@@ -178,8 +178,8 @@ impl InHand {
 pub(crate) enum Unit {
     More,
     Done,
-    /// It published nothing: what it read showed a recorded region read whole or lost again, so the next checkpoint
-    /// meets the losses anew (Q-13773).
+    /// It published nothing: a loss was found, or a lost region read whole or lost again, since it met the losses, so the
+    /// next checkpoint meets them anew (Q-13773).
     Stale,
 }
 
@@ -280,7 +280,7 @@ impl Job {
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
         // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.
-        let found = (self.latch.found_ranges(), self.latch.held_cleared());
+        let found = (self.latch.found_ranges(), self.latch.reads_doubted());
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
         #[cfg(test)]

@@ -151,7 +151,7 @@ fn t3(w: &World) {
             wall: w.wall,
             now: w.now,
             reset_after: None,
-            lost: &[],
+            lost: &crate::left_out::LeftOut::default(),
             released: false,
         },
         |_| false,

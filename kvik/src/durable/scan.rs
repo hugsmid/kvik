@@ -18,7 +18,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use super::loss::{Find, Finder, Latch, Regions, recorded_holds};
+use super::loss::{Find, Finder, InParts, Latch, Regions, recorded_holds};
 use super::start::{PART, log_reader};
 use crate::env::Env;
 
@@ -112,6 +112,7 @@ pub(crate) fn scan_below(
     let recorded = reader.lost_ranges().to_vec();
     let mut finder = Finder::default();
     let mut out = Scanned::default();
+    let mut whole = InParts::default();
     let at = crate::types::Position::new(through.generation, through.sequence);
     let read = loop {
         if stop.load(Ordering::SeqCst) {
@@ -132,7 +133,7 @@ pub(crate) fn scan_below(
         if !found.is_empty() {
             latch.note(&found);
         }
-        latch.read_events(&recorded, &u.events);
+        whole.take(latch, &recorded, &u.events);
         for e in &u.events {
             if let ReadEvent::Corruption {
                 file_id, region, ..
@@ -146,6 +147,7 @@ pub(crate) fn scan_below(
             break Ok(Some(()));
         }
     };
+    whole.end(latch, &recorded);
     let _ = reader.close();
     latch.complete(finder.found());
     Ok(read?.map(|()| out))
