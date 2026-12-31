@@ -737,9 +737,11 @@ fn pinned(ops: &[Op]) -> Cover {
     c
 }
 
-/// Fixed histories reach every rare case whose floor the property asks of a fresh seed only from 1,024 histories up.
+/// Fixed histories reach every rare case whose floor the property asks of a fresh seed only from 1,024 histories up,
+/// but for two pinned elsewhere: `InputsHeld` by `an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules`, a
+/// lost file listed again by `a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides`.
 #[test]
-fn fixed_histories_reach_every_rare_case_the_property_counts() {
+fn fixed_histories_reach_the_rare_cases_the_property_counts() {
     use Op::*;
     let c = pinned(&[
         Ingest(0, 3),

@@ -18314,5 +18314,7 @@ others, and 15 of 60 seeds met a rare case too seldom, most often a loss refused
 **Decision.** Fixed histories, compared as the property's own are, reach every rare case at any number of cases. Of a
 fresh seed the floors of the rare cases are asked from 1,024 histories up; the common ones are asked at any count, and
 the fixed histories of a run without a seed meet every floor as before.
-Tests: `fixed_histories_reach_every_rare_case_the_property_counts` and the property (`kvik/tests/release_loss_model.rs`).
+Tests (`kvik/tests/release_loss_model.rs`): `fixed_histories_reach_the_rare_cases_the_property_counts`, the property, and
+for the two rare cases the first leaves out, `an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules`
+(`InputsHeld`) and `a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides` (a lost file listed again).
 **Settle by.** Settled.
