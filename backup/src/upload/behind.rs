@@ -106,7 +106,8 @@ impl Behind {
     }
 
     /// Whether the segment `e` is known not to read as listed from the local disk. A read that did not match is no
-    /// finding until the manifest records one, the check's second read behind it (Q-10256).
+    /// finding until the manifest records one, the check's second read behind it (Q-10256). [`Self::follow`] has dropped
+    /// what was found of a file restated since.
     pub(super) fn unsound(
         &self,
         e: &FileEntry,
@@ -115,7 +116,6 @@ impl Behind {
     ) -> bool {
         let f = e.description.file_ref();
         match self.unsound.get(&f) {
-            Some((r, _)) if *r != e.restatement => false,
             Some((_, Found::Absent)) => !on_disk(),
             Some((_, Found::Damaged)) => snap.hot_finding(f).is_some(),
             None => false,
