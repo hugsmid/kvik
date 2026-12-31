@@ -391,6 +391,11 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13725 | Q-1132, Q-13723 | An estimate over a summary that begins at a lower bound (lead's default, open) |
 | Q-13726 | §8 Restore; Q-13723 | The lower bound of a read in a store with an older generation (lead's default, open) |
 | Q-13727 | §2.3 As-of time; Q-12938, Q-13723 | `position_at` before the times of a summary that begins at a lower bound (lead's default, open) |
+| Q-13733 | Q-2550, Q-2650 | What a unit of tree work that spans a jump of the clock counts as (lead's default, open) |
+| Q-13734 | Q-2550, Q-13733 | A jump of the clock inside a unit of the clean shutdown itself (lead's default, open) |
+| Q-13735 | Q-2070 | The stretch limit counted in sealed segments too (lead's default, open) |
+| Q-13736 | Q-2070, Q-13735 | A live reader whose held stretch comes to reach into too many segments (lead's default, open) |
+| Q-13737 | Q-2371, Q-2755, Q-13735 | A start whose tree is many segments behind (lead's default, open) |
 | Q-13452 | §7 Readers; Q-13152 | What counts as a changed end for a map taken before its segment was sealed (lead's default, open) |
 | Q-13453 | §7 Readers; Q-13151, Q-13146 | Which positions recorded losses must hold before a lookup forgets a segment that is gone (lead's default, open) |
 | Q-13454 | §7 Readers; Q-13151, Q-12936 | Whether a segment forgotten as lost counts as vanished between two passes (lead's default, open) |
@@ -450,8 +455,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13600 | `format.md` A.18; Q-13292, Q-2870, Q-13148 | Derived files a sound writer removes with no newer one (provisional) |
 | Q-13601 | §8 Self-repair, Attention; Q-12749 | Which of two losses a shared finding names, and which acknowledgement sees it (provisional) |
 | Q-13602 | `format.md` A.12; Q-13292, Q-7661 | A temporary file `verify` lists while a running writer writes it (provisional) |
-
-
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -6068,7 +6071,8 @@ Decided with roadmap 7.1b step 5 (`kvik/src/durable/tree/read.rs` `STRETCH_MAX`)
 **Scenario.** Design section 6 stops a reader using the tree when its stretch (K, P] is longer than 64 MiB of log,
 but a reader cannot count log bytes between two positions without reading them.
 **Decision (provisional).** The limit is 2^20 positions (about 20 to 190 MiB at the measured 21 to 184 bytes a
-reading); past it the read takes facts. Settle with the lifetime bench's log bytes a reading.
+reading); past it the read takes facts. Settle with the lifetime bench's log bytes a reading. Q-13735 amends this:
+the limit is now 2^20 positions or 64 sealed segments, whichever is met first.
 
 ## Q-2071 — A fixed step off the quarter-hours
 Decided with roadmap 7.1b step 5 (`kvik/src/durable/windows/many.rs` `buckets_of`), provisional.
@@ -6842,6 +6846,7 @@ claim pairs it does not reach). A maintenance pass in hand is abandoned. A check
 stop on a reader already open and near the mark (Q-1950, Q-2580), runs unit by unit (its preparation, one series, its publication) and a unit
 is started only if a unit as long as the longest so far still ends within `CLOSE_WORK` (250 ms); otherwise the
 checkpoint is dropped with its temporary files. Whatever is left is found by the next start's scan, as after a crash.
+Q-13733 amends this: a unit of more than 2 s does not count as the longest.
 **Pinned by.** `kvik/src/durable/tree/paced_tests.rs`
 `a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_start_catches_up`,
 `a_stop_finishes_a_checkpoint_whose_units_fit_close_work`, `a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit`,
@@ -7251,7 +7256,7 @@ more (gauges, one run each).
 **Decision.** The wait a step returns, from its start (the maintenance thread measures it from there), is
 `max(work, STEP_WORK) * 100 / duty`, where `work` is the step's measured work: a long unit is followed by a
 proportionally long rest, so the duty holds whatever the unit length. Pinned by a paced test with units of 20 times
-the budget (it took 104 % of the time before the change).
+the budget (it took 104 % of the time before the change). Q-13733 amends this: `work` is 2 s at most.
 
 ## Q-2641 — The fan-out gate against tree catch-up after a bulk load
 Open, raised by the builder with tree-memory step 7.
@@ -7277,7 +7282,8 @@ last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task 
 (600 ms, 1 % of a core; Q-2691); it waits until enough of that work leaves the window. A unit longer than the cap runs
 alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
 1 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (27 CPU-s)
-reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s).
+reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s). Q-13733
+amends this: a step counts as 2 s at most.
 **Settle by.** The reference machine run.
 
 ## Q-2651 — The backfill in bounded units
@@ -9559,8 +9565,6 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-13290 | A file recorded lost inside a range already recorded: what the call returns, and what a start records over a released prefix | `spec.md` §3 Recovery rule 2; `format.md` A.4; `api.md` `record_file_lost` |
 | Q-13292 | `verify` on a running store and a derived file replaced while it runs | `cli/README.md`; Q-12958, Q-13600 |
 
-
-
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a
 window evaluation over its span, edge stretches included, in the site zone or a named IANA zone; stored day and month
@@ -9713,7 +9717,6 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | Replaying the log after a checkpoint | §8 Restore step 1: "replay them into the tree" | A minute for which the checkpoint holds a node and the replay (or new ingest) brings a fact, while the minute's earlier detail is not local, is recomputed from the local facts and flagged `summary_stale` until the detail is back (row 29); an engine that folds facts in `t` order into the checkpoint's node would hold it exact | `tests/rules.rs` `s8_replayed_minute_without_its_detail_is_stale` |
 | Lost ranges and the restored end | §8 Restore step 1: a recorded lost range is not a gap | Every missing position is a gap: lost-range records stay in the local manifest and the bucket does not carry them, so a restore sets aside the positions after a lost range | — |
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
-
 
 ## Q-4250 — A merge runs whole in one step
 Lead, compaction. Settled: built.
@@ -17092,6 +17095,52 @@ it can run out of segments though the position lies in one below the floor.
 the lookups above the floor. A time that a segment of the summary decides is still answered with no listing. Pinned as
 `position_at_below_the_floor_equals_the_listing`.
 **Settle by.** With Q-12938.
+
+## Q-13733 — What a unit of tree work that spans a jump of the clock counts as (lead)
+Lead, tree. A process frozen inside a unit (a paused container, a virtual machine's snapshot) measures the pause as
+work. The job then rested 20 times the pause, and a clean stop dropped its checkpoint, as no unit that long fits
+`CLOSE_WORK`.
+**Provisional default.** A step is charged 2 s at most (`MOST_CHARGED`, as Q-11655 has it for the maintenance share),
+for its rest and for the cap over a minute. A unit of more than 2 s leaves the task's longest unit as it was: counted as
+2 s it would still refuse the stop, whose budget is 250 ms, and hold the job at one step a minute. The cost: on a disk
+whose units really take more than 2 s, a stop may run one of them before it gives up. Pinned in
+`kvik/src/durable/tree/charge_tests.rs`.
+**Settle by.** The reference machine run.
+
+## Q-13734 — A jump of the clock inside a unit of the clean shutdown itself (lead)
+Lead, tree. The process can also be frozen in the stopping step.
+**Provisional default.** The stop's own budget is not charged by Q-13733: the unit that jumped uses it up and the
+checkpoint is dropped, unless that unit was its last. Otherwise a failing disk would leave the close without an end. The
+next start's scan catches up. Pinned as `a_stop_still_abandons_a_checkpoint_whose_own_unit_passes_close_work`.
+**Settle by.** With Q-13733.
+
+## Q-13735 — The stretch limit counted in sealed segments too (lead)
+Lead, tree. Segments are sealed by time as well as by size. At a low rate 2^20 positions are weeks of log in thousands of
+small segments, and a new reader that opens each of them to learn which quarter-hours the tree may not serve takes
+several times as long as one with no tree.
+**Provisional default.** A reader also passes over a tree when more than 64 sealed segments lie above its checkpoint K,
+and the job makes a checkpoint due at 32, no sooner than a minute after the last and never sooner than the retry after a
+failure. The reader counts by file id, from the segment that holds the position after K up to but not including the
+mark's, with one read of the mark and one of a segment's header. An id never used, or a segment that is missing or whose
+header is damaged, counts as one, so the count only ever errs towards facts; what cannot be read at all leaves the limit
+in positions to decide. The job counts the seals of its own process: after a restart the start's scan makes a checkpoint
+due at once if it finds anything. Pinned in `kvik/src/durable/tree/segments_tests.rs`, `pace_tests.rs` beside it and
+`log/src/reader/ahead/tests.rs`.
+**Settle by.** The deciding run of compaction on by default.
+
+## Q-13736 — A live reader whose held stretch comes to reach into too many segments (lead)
+Lead, tree. A reader that already holds the stretch up to an earlier cut reads only what was added since, which is cheap
+however far behind the tree is.
+**Provisional default.** It passes over the tree by the same rule as a new reader, so that whether a tree serves depends
+on the store and not on how long the reader has been open. The K it refused is remembered until the next root, and what
+it held of the stretch is dropped.
+**Settle by.** With Q-13735.
+
+## Q-13737 — A start whose tree is many segments behind (lead)
+Lead, tree. A start discards a root too many positions behind the mark rather than scan the log above it.
+**Provisional default.** It does not look at the number of segments: the scan is paced work in the background, and a
+discarded tree would be built again from all the facts. Readers take facts until the first checkpoint after the scan.
+**Settle by.** With Q-13735.
 
 ## Q-12946 — Whether `Store::tick` stays in 1.0 (lead)
 **Scenario.** Its documentation called it temporary, to go once the engine runs its own timers. The durable backend

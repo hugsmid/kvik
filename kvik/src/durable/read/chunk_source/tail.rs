@@ -43,14 +43,14 @@ fn reader_on(rig: &ChunkRig, fs: Arc<dyn Fs>) -> Arc<DurableReader> {
 
 /// Counts the opens of each path, found or not, and the listings of the log that ask for every file's length.
 #[derive(Clone, Debug)]
-struct Opens {
+pub(crate) struct Opens {
     inner: MemFs,
-    opened: Arc<Mutex<BTreeMap<PathBuf, u64>>>,
+    pub(crate) opened: Arc<Mutex<BTreeMap<PathBuf, u64>>>,
     lengths: Arc<AtomicU64>,
 }
 
 impl Opens {
-    fn new(inner: MemFs) -> Self {
+    pub(crate) fn new(inner: MemFs) -> Self {
         Opens {
             inner,
             opened: Arc::default(),

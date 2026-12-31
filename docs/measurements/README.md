@@ -35,5 +35,5 @@ in a shared 4-core virtual machine and are indicative only. The budgets are in
 | [store-emit-throughput.md](store-emit-throughput.md) | Readings a second and CPU of `Store::emit` |
 | [tree-71b-3-ingest-latency.md](tree-71b-3-ingest-latency.md) | Ingest latency before and after the commit path tracks what the summary tree must fold |
 | [tree-parts.md](tree-parts.md) | Size of a stored summary node, and the cost to decode and merge one |
-| [tree-reads.md](tree-reads.md) | Charts over one, two and ten years from the summary tree against facts |
+| [tree-reads.md](tree-reads.md) | Charts over one, two and ten years from the summary tree against facts, and beside a tree far behind |
 | [tree-windows.md](tree-windows.md) | Windows from the summary tree against facts |

@@ -22,7 +22,7 @@ use kvik_tree::write::folded_levels;
 use std::collections::BTreeSet;
 
 /// Interval steps until no task is in hand, each checked against M6; returns the steps that left one in hand.
-fn run_paced(st: &Store, unit: Duration) -> usize {
+pub(super) fn run_paced(st: &Store, unit: Duration) -> usize {
     let job = st.w.tree.clone().unwrap();
     st.w.reader().unwrap();
     let mut now = later(Duration::ZERO);
@@ -50,7 +50,7 @@ fn run_paced(st: &Store, unit: Duration) -> usize {
 }
 
 /// A store with a root, reopened with `pairs` quarter-hours written since it.
-fn with_backlog(name: &str, pairs: u64) -> (Store, kvik_tree::root::Root) {
+pub(super) fn with_backlog(name: &str, pairs: u64) -> (Store, kvik_tree::root::Root) {
     let mut st = Store::new_hand(name);
     history(&mut st);
     st.stop();
@@ -64,7 +64,7 @@ fn with_backlog(name: &str, pairs: u64) -> (Store, kvik_tree::root::Root) {
 }
 
 /// T1 over the folded levels: the maintenance's roll-ups are T3's, not the facts'.
-fn assert_folded(st: &Store, p: &kvik_tree::Params) {
+pub(super) fn assert_folded(st: &Store, p: &kvik_tree::Params) {
     let ids: BTreeSet<u8> = folded_levels(&LEVELS).iter().map(|l| l.id).collect();
     let (_, vis) = tree_state(&st.fs, &st.dir);
     let vis = vis
@@ -75,13 +75,13 @@ fn assert_folded(st: &Store, p: &kvik_tree::Params) {
 }
 
 /// One interval step; returns its wait and the work it did.
-fn step_spent(j: &Job, st: &Store, now: Duration) -> (Option<Duration>, Duration) {
+pub(super) fn step_spent(j: &Job, st: &Store, now: Duration) -> (Option<Duration>, Duration) {
     let before = j.units_spent();
     let rest = j.step(st.synced(), now, false);
     (rest, j.units_spent() - before)
 }
 
-fn job(st: &Store) -> Arc<Job> {
+pub(super) fn job(st: &Store) -> Arc<Job> {
     st.w.tree.clone().unwrap()
 }
 

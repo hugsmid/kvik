@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use kvik_log::writer::share::MOST_CHARGED;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
@@ -95,6 +96,9 @@ pub(crate) struct Job {
     /// What `behind` reads, copied from `state` after each step and settle batch so that a health call never waits on
     /// the state lock a settle holds (Q-3550).
     health: Mutex<Health>,
+    /// The ends of the newest segments sealed by this process ([`pace`]); under its own lock, not
+    /// `state`'s, which a settle holds for long.
+    seals: Mutex<BTreeSet<LogPos>>,
     /// A `settle` in progress and its waiters (Q-3450).
     settle: settle::Settle,
     /// The tests' work clock (M6): time spent so far and the cost of each unit.
@@ -212,6 +216,7 @@ impl Job {
             stretch_max: stretch_max(),
             state: Mutex::new(State::default()),
             health: Mutex::new(Health::default()),
+            seals: Mutex::default(),
             settle: settle::Settle::default(),
             #[cfg(test)]
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
@@ -301,7 +306,7 @@ impl Job {
         if self.started_in(st, synced, now).is_err() {
             return Some(RETRY);
         }
-        self.due_by_positions(st, synced, now);
+        self.due_by_stretch(st, synced, now);
         if self.dirty.take_relist_due() {
             st.due = Some(now);
         }
@@ -352,7 +357,7 @@ impl Job {
                 break;
             }
         }
-        let spent = budget.spent(self.work_now());
+        let spent = budget.spent(self.work_now()).min(MOST_CHARGED);
         if !spent.is_zero() {
             st.recent.push_back((now, spent));
         }
@@ -372,7 +377,7 @@ impl Job {
         let mut h = st.task.take().expect("a task in hand");
         let t0 = self.work_now();
         let out = self.unit(st, &mut h, now);
-        h.unit = h.unit.max(self.work_now().saturating_sub(t0));
+        h.ran(self.work_now().saturating_sub(t0));
         match out {
             Ok(Unit::More) => {
                 st.task = Some(h);
@@ -438,7 +443,7 @@ impl Job {
             }
             let t0 = self.work_now();
             let out = self.unit(st, &mut h, now);
-            h.unit = h.unit.max(self.work_now().saturating_sub(t0));
+            h.ran(self.work_now().saturating_sub(t0));
             match out {
                 Ok(Unit::More) => {}
                 Ok(Unit::Done) => {

@@ -784,7 +784,7 @@ mod release_start_time;
 #[cfg(test)]
 mod split;
 #[cfg(test)]
-mod tail;
+pub(crate) mod tail;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

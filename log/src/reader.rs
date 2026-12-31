@@ -952,6 +952,7 @@ fn behind(b: &MarkSlot, a: &MarkSlot) -> bool {
         || (b.file_id, b.offset) < (a.file_id, a.offset)
 }
 
+mod ahead;
 mod commits;
 mod continuity;
 mod files;
@@ -971,6 +972,7 @@ mod start_at;
 #[cfg(test)]
 mod tests;
 
+pub use ahead::sealed_past;
 pub use commits::CommitFind;
 pub use lookup::{
     FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, TAIL, Wanted, WholeBatch, Within,
