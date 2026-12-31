@@ -535,7 +535,7 @@ latest `t`, so a key at or below it is decided from the log as one that left the
 reference, counts and last arrival continue from its entry (a directory written after a start over a released prefix
 holds the released facts' latest state from the compacted files, `format.md` A.18, Q-13618); a consumer whose position is below S reads the log
 below S as one behind does (§4 Overflow); commit times below S, for `start: time`, are read from the log when
-asked. The start reads the whole log instead when there is no seed or the registry file does not reach S, when the
+asked, as are those below the newest batches a store holds the times of, with a seed or without (Q-13912). The start reads the whole log instead when there is no seed or the registry file does not reach S, when the
 pass meets a void, a region holding a position at or below S that no recorded lost range holds or a read error, or
 when the batch ending at S is not the first it reads. Either way the start gives the same state, reads, deliveries and
 loss reports (Q-1116). A start that reads the whole log takes the registry entries the live compacted files hold (each compacted file keeps every
