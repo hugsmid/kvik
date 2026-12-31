@@ -220,6 +220,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13913 | §4 New consumer; `api.md` `Start::Time` | Where a start at an old time is read (provisional, lead) |
 | Q-13914 | `api.md` `ConsumerStats`; Q-13233 | The age of a cursor before a lost batch that ended a generation (provisional, lead) |
 | Q-13916 | §4 Resync, At-least-once; invariant 25 | A cursor record a killed run wrote and had not synced (provisional, lead) |
+| Q-13990 | §4 Resync | The `resync` of a range recorded at run time, after a crash (settled) |
+| Q-13991 | §4 Resync; Q-13990 | Facts of a recorded lost range that memory or a file that is back still holds (provisional, lead) |
 | Q-1393 | §6 Gates, Clock; `api.md` Gates | The clock live gate timers run on (OWNER) |
 | Q-1560 | §6 Gates, Transitions; Q-1390 | Facts inside the seed's look-back that were never the live value: what the seed reads (decided by the lead, provisional) |
 | Q-1880 | §6 Gates; Q-1560 | What the gates core's history reads must return, and what they cost (decided by the lead, provisional) |
@@ -9163,6 +9165,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13913 | 1.0 | Provisional: before the take, with the deliverer free |
 | Q-13914 | 1.0 | Open: the index names the next generation's first batch |
 | Q-13916 | 1.0 | Provisional: a start goes by it as it reads it |
+| Q-13990 | Settled | Best effort: nothing is missed |
+| Q-13991 | 1.0 | Provisional: none after the reset point |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -21482,6 +21486,28 @@ cursor file again before it delivers: one sync a consumer at such a start, and a
 **Pinned by.** `gate_replay/lost/histories.rs`
 `a_power_loss_takes_a_checkpoint_the_start_read_unsynced_and_the_next_start_goes_by_the_one_before`, and the property of
 Q-13660, which kills a run between the two.
+**Settle by.** 1.0.
+
+## Q-13990 — The `resync` of a range recorded at run time, after a crash (lead)
+**Scenario.** A range is recorded lost while the store runs. A consumer past it is queued a plain `resync`. The process
+is killed after the record is synced and before the consumer's cursor file is. The next start takes every recorded range
+as told, and the consumer is never sent that `resync`.
+**Decision.** Left so, and said in `spec.md` §4 and `api.md`: the `resync` is best effort across a crash. The consumer had
+confirmed every fact of the range, so it misses nothing, and `losses()` and health name the loss.
+**Settle by.** Settled.
+
+## Q-13991 — Facts of a recorded lost range that memory or a file that is back still holds (lead)
+**Scenario.** A segment goes while the store runs and its positions are recorded lost. The deliverer still holds the facts
+it took from it. A consumer behind the range is taken in the same run; or the store is restarted with the file put back.
+Its catch-up queued the range's reset point at the last position, found a fact at that position, waited for the
+confirmation, and began at the same position again: the reset point came after every confirmation, without end.
+**Provisional default (recommended).** Once the reset point is queued, catch-up goes on above the range, past a fact at
+the range's last position: a consumer behind it gets the reset point once, and then what lies above. Facts of the range
+found below that position are delivered before the reset point, as those of an abandoned segment still local are; its
+`forget_above` covers them. The alternative is to deliver none of the range, or all of it and no reset point where the
+file is back, which needs the loss closed first.
+**Pinned by.** `a_consumer_taken_behind_a_range_recorded_in_this_run_gets_its_reset_point_once` and
+`a_consumer_behind_a_recorded_range_whose_file_is_back_gets_its_reset_point_once`.
 **Settle by.** 1.0.
 
 ## Q-13883 — The week fixture took the seal of a definition's segment for its fact's

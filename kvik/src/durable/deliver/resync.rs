@@ -238,9 +238,14 @@ impl Deliverer {
                         }
                     }
                 }
+                // A fact here is the last of the lost range the reset point ends, held in memory or in a file that is
+                // back: passed over, for a wait here would queue the reset point again (Q-13991).
+                let ends_lost = self.resets.contains_key(&p);
                 match side.as_ref().map_or(&self.items, |(m, _)| m).get(&p) {
                     Some(Rec::Entry(e)) => view.apply(p, e),
-                    Some(Rec::Fact(f)) if view.routed(name, f.stored.row.series_id) => {
+                    Some(Rec::Fact(f))
+                        if view.routed(name, f.stored.row.series_id) && !ends_lost =>
+                    {
                         if rt.reset_open {
                             // Nothing further until the reset point's resync is confirmed.
                             rt.paused = true;

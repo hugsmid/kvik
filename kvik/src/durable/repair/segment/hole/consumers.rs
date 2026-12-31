@@ -94,6 +94,7 @@ impl Run {
                 k => panic!("{k:?}"),
             });
             self.w.confirm(name, d.id).unwrap();
+            assert!(got.len() < 1_000, "{name} is handed without end: {got:?}");
         }
         got.clone()
     }
@@ -252,6 +253,81 @@ fn a_consumer_past_a_hole_recorded_while_the_store_runs_gets_one_plain_resync() 
             s.until("live", |s| s.got("level") == [RESUME, PLAIN, live]);
             s.shut();
         }
+    }
+}
+
+/// The deliverer holds the lost range's facts, taken in this run.
+#[test]
+fn a_consumer_taken_behind_a_range_recorded_in_this_run_gets_its_reset_point_once() {
+    for (kept, scrub) in SETTINGS {
+        for alone in [false, true] {
+            let b = routed("behind-recorded", kept);
+            let s = Run::open(&b, kept, scrub, false);
+            if !alone {
+                s.take("level");
+                s.until("level", |s| s.got("level") == [RESUME]);
+            }
+            let sent: Vec<_> = (1..=3).map(|t| s.seal_then(t)).collect();
+            if !alone {
+                s.until("taken", |s| s.got("level").contains(&Got::Fact(sent[2])));
+            }
+            let holds = |(_, (a, z)): &(u64, (u64, u64))| (*a..=*z).contains(&sent[1]);
+            b.remove(b.sealed().into_iter().find(holds).unwrap().0);
+            s.until("recorded", |s| {
+                s.look();
+                !b.lost().is_empty()
+            });
+            let [(first, last)] = b.lost()[..] else {
+                panic!("{:?}", b.lost())
+            };
+            s.take("low");
+            let live = s.emit(4);
+            s.until("live", |s| s.got("low").contains(&Got::Fact(live)));
+            s.pass(60);
+            let got = s.got("low");
+            // What is still held of the range comes before its reset point, but for the fact at its last position.
+            let mut want: Vec<_> = (FIRST_FACT..last).map(Got::Fact).collect();
+            want.push(reset(first - 1));
+            want.extend((last + 1..=live).map(Got::Fact));
+            let told: Vec<_> = got.iter().filter(|g| **g != RESUME).copied().collect();
+            assert_eq!(told, want, "{kept:?} alone {alone}");
+            assert_eq!(got.len(), want.len() + 1, "one resume: {got:?}");
+            s.shut();
+        }
+    }
+}
+
+/// The start reads the range's facts again.
+#[test]
+fn a_consumer_behind_a_recorded_range_whose_file_is_back_gets_its_reset_point_once() {
+    for (kept, scrub) in SETTINGS {
+        let b = routed("behind-back", kept);
+        let (f, (first, last)) = b.segments[2];
+        let s = Run::open(&b, kept, scrub, false);
+        s.take("level");
+        s.until("level", |s| s.got("level") == [RESUME]);
+        let bytes = b.remove(f);
+        s.until("recorded", |s| {
+            s.look();
+            !b.lost().is_empty()
+        });
+        s.shut();
+        assert_eq!(b.lost(), [(first, last)]);
+        b.put(f, &bytes);
+        let s = Run::open(&b, kept, scrub, false);
+        s.take("low");
+        let live = s.emit(1);
+        s.until("live", |s| s.got("low").contains(&Got::Fact(live)));
+        s.pass(60);
+        let got = s.got("low");
+        // What is still held of the range comes before its reset point, but for the fact at its last position.
+        let mut want: Vec<_> = (FIRST_FACT..last).map(Got::Fact).collect();
+        want.push(reset(first - 1));
+        want.extend((last + 1..=live).map(Got::Fact));
+        let told: Vec<_> = got.iter().filter(|g| **g != RESUME).copied().collect();
+        assert_eq!(told, want, "{kept:?} {scrub}");
+        assert_eq!(got.len(), want.len() + 1, "one resume: {got:?}");
+        s.shut();
     }
 }
 
