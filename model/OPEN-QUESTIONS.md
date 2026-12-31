@@ -20446,7 +20446,9 @@ A backup that lists more than about two billion log segments, at 128 bytes each,
 restored.
 **Settled.** `Reason::RestoreLimitNear`, code 23, from three quarters of the limit on while a backup is attached; it
 needs attention, and stands beside `BackupStalled`. The limit is the manifest's own. The size is that of the record a
-restore would write once everything is uploaded, counted from the manifest when a record is added and never too low. A
+restore would write once everything is uploaded, counted from the manifest when a record is added and never too low: a
+segment with no copy counts as a file or as the loss a restore writes for it, whichever is longer, and each recorded
+loss counts one more such loss, as it may cut a segment in two (Q-13889). A
 restore over the limit fails with both sizes named, before it writes a file; its claim is spent, since the record is made
 after it. The store's own manifest takes more bytes a segment than the restore record does and is long first, from 1 GiB
 (`ManifestLong`).

@@ -104,9 +104,11 @@ proptest! {
         prop_assert_eq!(p.record.file_losses.len() as u64, n);
         let (bytes, wrote) = (record_bytes(&c), written(&p));
         prop_assert!(bytes >= wrote, "{} below {}", bytes, wrote);
-        // Beside what is not copied yet: the fixed part twice at most, and 24 bytes an entry it cannot know.
+        // Beside what is not copied yet, and a piece for each loss that may cut it: the fixed part twice at most, and
+        // 24 bytes an entry it cannot know.
         let entries = c.closings().count() as u64 + n;
         let uncopied = c.live().count() as u64 - p.record.files.len() as u64;
-        prop_assert!(bytes <= wrote + 400 + 40 * entries + 148 * uncopied, "{} for {}", bytes, wrote);
+        let cuts = c.losses().filter(|l| l.log.is_some()).count() as u64;
+        prop_assert!(bytes <= wrote + 400 + 40 * entries + 148 * (uncopied + cuts), "{} for {}", bytes, wrote);
     }
 }
