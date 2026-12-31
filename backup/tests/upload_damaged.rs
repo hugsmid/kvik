@@ -280,7 +280,6 @@ fn a_given_up_segment_counts_as_backed_up_only_once_its_loss_is_sent() {
     assert_eq!(d.progress().backed_up_through, last(&s3));
 }
 
-/// One read that does not match is no finding (Q-10256): the segment stays owed, though compacted files hold it.
 /// A sent holder has the end of the segment and a recorded loss its start.
 #[test]
 fn a_given_up_segment_held_in_part_counts_as_backed_up_only_once_its_loss_is_sent() {
@@ -314,6 +313,7 @@ fn a_given_up_segment_held_in_part_counts_as_backed_up_only_once_its_loss_is_sen
     assert!(d.progress().backed_up_through >= Some(end));
 }
 
+/// One read that does not match is no finding (Q-10256): the segment stays owed, though compacted files hold it.
 #[test]
 fn a_held_segment_read_wrong_once_goes_up() {
     let mut h = Harness::new();
