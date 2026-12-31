@@ -18,8 +18,7 @@
 //! then its end ([`ending`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
-//! Not here yet: starting at a time, timer sequences in the cursor file and the
-//! catch-up statistics (roadmap 5.3).
+//! Not here yet: timer sequences in the cursor file and the catch-up statistics (roadmap 5.3).
 
 mod age;
 mod catch_read;
@@ -344,7 +343,7 @@ pub(crate) struct Deliverer {
     store_id: [u8; 16],
     /// The sealed segment the reader was started past, with every one before it (Q-7645).
     past: Option<(u32, u64)>,
-    /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
+    /// The registry and entries of the kept log and the commit times of its newest batches; no facts (roadmap 11.0).
     index: Index,
     /// The greatest `t` of each series in the compacted files a start read below the kept log (Q-13610).
     released: BTreeMap<u32, i64>,

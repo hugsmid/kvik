@@ -59,7 +59,7 @@ pub(crate) struct Index {
     first: Option<LogPos>,
     finder: Finder,
     /// Facts are not kept, only each series' [`Summary`] (roadmap 11.0: the writer's start and the deliverer need the
-    /// registry and the commit times, not the facts).
+    /// registry and the newest commit times, not the facts).
     no_facts: bool,
     summary: ById<Summary>,
     /// A void or a loss removed facts the summaries counted: they are rebuilt by

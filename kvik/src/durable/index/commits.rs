@@ -121,7 +121,8 @@ impl Commits {
         else {
             return;
         };
-        self.held.retain(|p, _| *p > at);
+        let kept = self.held.range(Bound::Excluded(&at), Bound::Unbounded);
+        self.held = PMap::from_sorted(kept.map(|(p, t)| (*p, *t)));
         self.after_gap.retain(|p, _| *p > at);
         self.floor = Some(Floor { at, ended: true });
     }
@@ -184,6 +185,15 @@ impl Commits {
     #[cfg(test)]
     pub(super) fn held(&self) -> usize {
         self.held.len().max(self.after_gap.len())
+    }
+
+    /// The heap it takes, at most.
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> usize {
+        // A node of the standard map holds 5 to 11 entries, and up to 12 links.
+        let node = 11 * size_of::<(LogPos, LogPos)>() + 14 * size_of::<usize>();
+        let gaps = self.after_gap.len();
+        self.held.bytes() + gaps.div_ceil(5) * node
     }
 
     #[cfg(test)]

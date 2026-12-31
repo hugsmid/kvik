@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::time::Duration;
 
 use kvik_log::content::BatchContent;
@@ -588,5 +589,38 @@ fn the_first_batch_of_the_next_generation_follows_a_floor_only_where_a_batch_end
         let mut i = Index::seeded(p(5), [], &[]);
         i.apply(&[next], MARK);
         assert_eq!(i.commit_time_after(p(5)), Known::Held(None));
+    }
+}
+
+/// Batches a store of the home workload commits in an hour, at a reading a batch: 37 series, a reading a second each.
+const AN_HOUR: u64 = 37 * 3_600;
+
+#[test]
+fn sixteen_hours_of_batches_hold_under_one_mebibyte() {
+    let take = |i: &mut Index, hours: Range<u64>, scale: u64| {
+        let mut most = 0;
+        for s in hours.start * AN_HOUR * scale + 1..=hours.end * AN_HOUR * scale {
+            let ReadEvent::Batch(mut b) = batch(1, Vec::new()) else {
+                unreachable!()
+            };
+            (b.first, b.last, b.commit_time) = (p(s), p(s), s as i64);
+            i.batch(&b);
+            if s % 101 == 0 {
+                most = most.max(i.commits.bytes());
+            }
+        }
+        most
+    };
+    for scale in [1, 2] {
+        let mut running = Index::without_facts();
+        let first = take(&mut running, 0..8, scale);
+        let mut whole = Index::without_facts();
+        take(&mut whole, 0..8, scale);
+        let seeded = Index::seeded(p(8 * AN_HOUR * scale), [], &[]);
+        for (way, mut i) in [("running", running), ("whole", whole), ("seeded", seeded)] {
+            let most = first.max(take(&mut i, 8..16, scale));
+            assert!(most < 1 << 20, "{way}, x{scale}: {most} bytes");
+            assert!(i.commits.held() >= commits::KEEP, "{way}, x{scale}");
+        }
     }
 }
