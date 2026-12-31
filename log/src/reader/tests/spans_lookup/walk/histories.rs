@@ -604,3 +604,27 @@ fn a_reader_whose_lookup_was_cut_short_stands_by_what_it_read_over_a_restore() {
     ];
     through_as_of(ops, (448, None)).unwrap();
 }
+
+/// The summary, built while that one was away, holds only the damaged one below the loss (Q-13453).
+#[test]
+fn a_time_beside_a_lost_segment_is_answered_once_the_one_between_it_and_a_damaged_one_is_back() {
+    let ops = vec![
+        (Op::Seal, None, vec![]),
+        (Op::Remove(48_517), Some(Ask { series: 1, ..ALL }), vec![]),
+        (Op::Damage(44_844, Part::Trailer, 0), None, vec![]),
+        (Op::Lose(59_950), None, vec![]),
+        (Op::Return(0), None, vec![]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
+    // Two are lost side by side.
+    let ops = vec![
+        (Op::Seal, None, vec![]),
+        (Op::Seal, None, vec![]),
+        (Op::Remove(1), Some(Ask { series: 1, ..ALL }), vec![]),
+        (Op::Damage(0, Part::Trailer, 0), None, vec![]),
+        (Op::Lose(1), None, vec![]),
+        (Op::Lose(1), None, vec![]),
+        (Op::Return(0), None, vec![]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
+}

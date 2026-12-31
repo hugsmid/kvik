@@ -4281,6 +4281,11 @@ impl Model {
             }
             if released {
                 c.pending = pending;
+                // The resync that ended the resume holds back the one due here (invariant 25).
+                if c.awaiting.is_some() {
+                    c.mode = Mode::CatchUp { next };
+                    return Ok(());
+                }
                 let cursor = Position::new(next.generation, next.sequence.saturating_sub(1));
                 self.behind_log(i, cursor);
                 return Ok(());

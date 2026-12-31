@@ -270,6 +270,18 @@ impl LogReader {
         tail.first().copied()
     }
 
+    /// The next segment of the summary below segment `file_id` that is there.
+    pub(super) fn kept_below(&self, file_id: u64) -> Option<SegmentName> {
+        let spans = self.caches.spans()?;
+        let mut at = spans.slot_of(file_id)?;
+        loop {
+            at = spans.neighbours(at).0?;
+            if self.slot_there(at, &Seen::none()) {
+                return spans.name(at);
+            }
+        }
+    }
+
     /// Names in `hole` the positions of slot `file_id`, whose segment is gone and is still missed.
     pub(super) fn name_gone(
         &self,
@@ -279,15 +291,7 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
         hole: &mut Option<LookupHole>,
     ) -> Result<(), ReaderError> {
-        let below = self.caches.spans().and_then(|s| {
-            let mut at = s.slot_of(file_id)?;
-            loop {
-                at = s.neighbours(at).0?;
-                if self.slot_there(at, &Seen::none()) {
-                    return s.name(at);
-                }
-            }
-        });
+        let below = self.kept_below(file_id);
         if let Some(above) = self.next_there(file_id, tail)
             && hole.is_none()
         {

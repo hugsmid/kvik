@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU64;
 
 use kvik_log::content::Item;
+use kvik_log::cursor::CURSORS_DIR;
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadEvent;
 use kvik_log::writer::Position as LogPos;
@@ -26,6 +27,7 @@ use crate::gate::{GateId, GateInstanceState, TransitionId};
 use crate::read::Aggregate;
 
 mod book;
+mod histories;
 mod tail;
 
 use book::{Book, Bound, Seen, before, bounds};
@@ -86,6 +88,8 @@ enum Op {
 enum Stopped {
     Clean,
     Kill,
+    /// Between a write of the cursor file and its sync: the next start reads it, and a power loss may take it.
+    KillUnsynced,
     /// Another boot, with everything written kept.
     Reboot,
     Power,
@@ -107,7 +111,7 @@ struct Leg {
     /// A series directory as of this many batches before the last, written before the damage.
     directory: Option<usize>,
     /// Which batches with a fact are damaged, of those a start records.
-    damage: Vec<prop::sample::Index>,
+    damage: Vec<u64>,
 }
 
 fn leg() -> impl Strategy<Value = Leg> {
@@ -127,6 +131,7 @@ fn leg() -> impl Strategy<Value = Leg> {
     let stop = prop_oneof![
         Just(Stopped::Clean),
         Just(Stopped::Kill),
+        Just(Stopped::KillUnsynced),
         Just(Stopped::Reboot),
         Just(Stopped::Power)
     ];
@@ -136,7 +141,7 @@ fn leg() -> impl Strategy<Value = Leg> {
         stop,
         prop_oneof![Just(0u64), 1u64..60],
         prop::option::of(0usize..8),
-        prop::collection::vec(any::<prop::sample::Index>(), 0..3),
+        prop::collection::vec(any::<u64>(), 0..3),
     )
         .prop_map(|(ops, confirm, stop, down, directory, damage)| Leg {
             ops,
@@ -161,6 +166,8 @@ struct Reach {
     told: u32,
     /// The reset point owed for a loss below the checkpoint was not confirmed by the stop.
     unconfirmed: u32,
+    /// Of those, the power loss at the stop took the checkpoint the start had read.
+    taken: u32,
     /// Replays that gave transitions over a recorded loss.
     replayed: u32,
     /// Starts below a loss with each kind of gate in force.
@@ -176,6 +183,7 @@ impl std::ops::AddAssign for Reach {
         self.both += r.both;
         self.told += r.told;
         self.unconfirmed += r.unconfirmed;
+        self.taken += r.taken;
         self.replayed += r.replayed;
         for (a, b) in self.kinds.iter_mut().zip(r.kinds) {
             *a += b;
@@ -347,6 +355,27 @@ impl Run {
         Ok(())
     }
 
+    /// The last [`Run::take`] of a run killed between the cursor file's next write and its sync. Nothing is taken after.
+    fn take_unsynced(&mut self, confirm: usize) -> Result<(), TestCaseError> {
+        self.ready()?;
+        let r = &self.b.r;
+        r.fs.crash_after_in(&[r.dir.join(CURSORS_DIR)], 1);
+        for o in self.unconfirmed.drain(..).take(confirm) {
+            let refused = block_on(self.c.confirm(o.id)).is_err();
+            if let Some(told) = o.resync {
+                if let Some(fa) = told.forget {
+                    self.book.owed = None;
+                    self.book.handed.retain(|id| log_pos(id.at) <= fa);
+                }
+                break;
+            }
+            if refused {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// Checks a delivery's place among the reset points.
     fn handed(&mut self, d: &Delivery) -> Result<Option<Told>, TestCaseError> {
         let head = self.head();
@@ -403,6 +432,11 @@ impl Run {
     /// Stops the store and checks the run.
     fn stop(self, how: Stopped) -> Result<(Down, Book), TestCaseError> {
         let until = self.now();
+        if how == Stopped::KillUnsynced {
+            // A write is due a second after the one before.
+            self.advance(2);
+            let _ = self.b.s.tick();
+        }
         let Run { b, c, mut book, .. } = self;
         if how != Stopped::Clean {
             b.r.fs.crash_after(0);
@@ -415,17 +449,23 @@ impl Run {
         // Before the power is lost: a reader in another boot stops at the mark.
         book.read(&down.r);
         book.check(until)?;
+        let checkpoint = |r: &Rig| cursor_file(r).checkpoint.map(|c| (c.through, c.lost));
+        if let Some(owed) = book.owed {
+            prop_assert_eq!(checkpoint(&down.r), Some(owed), "before the confirm");
+            book.reach.unconfirmed += 1;
+        }
         if how == Stopped::Power {
             down.r.fs.power_loss();
+            // It may take a record the start read that a killed run had not synced, and leave an earlier one (Q-13916).
+            if let Some(owed) = book.owed {
+                let left = checkpoint(&down.r);
+                prop_assert!(left.is_none_or(|c| c.0 <= owed.0), "{left:?}, {owed:?}");
+                book.reach.taken += u32::from(left != Some(owed));
+            }
         }
         if how.new_boot() {
             let boot = 2 + book.reach.starts as u8;
             down.r.config.env.boot = Arc::new(FixedBootId::new(Some([boot; 16])));
-        }
-        if let Some((through, lost)) = book.owed {
-            let c = cursor_file(&down.r).checkpoint.unwrap();
-            prop_assert_eq!((c.through, c.lost), (through, lost), "before the confirm");
-            book.reach.unconfirmed += 1;
         }
         Ok((down, book))
     }
@@ -559,7 +599,7 @@ impl Run {
 
 impl Book {
     /// Turns over a byte of each batch picked among those that hold a fact in the segment not yet sealed.
-    fn damage(&self, r: &Rig, picks: &[prop::sample::Index]) {
+    fn damage(&self, r: &Rig, picks: &[u64]) {
         let with_fact = self.places.iter().filter(|b| {
             let mut items = self.log.items.range(b.first..=b.last);
             items.any(|(_, (_, i))| matches!(i, Item::Fact(_)))
@@ -570,7 +610,9 @@ impl Book {
         if open.is_empty() {
             return;
         }
-        let picked: BTreeSet<usize> = picks.iter().map(|i| i.index(open.len())).collect();
+        // As `prop::sample::Index` picks.
+        let index = |k: &u64| ((u128::from(*k) * open.len() as u128) >> 64) as usize;
+        let picked: BTreeSet<usize> = picks.iter().map(index).collect();
         for i in picked {
             let (path, offset) = &open[i];
             turn_over(r, path, *offset);
@@ -609,7 +651,10 @@ fn follow(watched: &BTreeSet<usize>, facts: bool, legs: &[Leg]) -> Result<Reach,
         for o in &l.ops {
             run.op(o)?;
         }
-        run.take(l.confirm)?;
+        match l.stop {
+            Stopped::KillUnsynced => run.take_unsynced(l.confirm)?,
+            _ => run.take(l.confirm)?,
+        }
         run = run.restart(l)?;
     }
     run.take(usize::MAX)?;
