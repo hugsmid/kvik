@@ -182,14 +182,18 @@ pub(super) fn held_in_bucket(c: &Cursor, e: &FileEntry, snap: &Catalogue, given_
     let Some(range) = e.description.range.filter(|_| never && listed(c, e)) else {
         return false;
     };
+    let losses_sent = snap
+        .losses()
+        .filter(|l| {
+            let log = l.log.as_ref();
+            log.is_some_and(|r| r.first <= range.1 && range.0 <= r.last)
+        })
+        .all(|l| l.epochs.iter().all(|x| *x <= c.uploaded));
+    if !losses_sent {
+        return false;
+    }
     if given_up && lost_with(snap, f, |_| false).is_empty() {
-        return snap
-            .losses()
-            .filter(|l| {
-                let log = l.log.as_ref();
-                log.is_some_and(|r| r.first <= range.1 && range.0 <= r.last)
-            })
-            .all(|l| l.epochs.iter().all(|x| *x <= c.uploaded));
+        return true;
     }
     let mut holders = BTreeSet::new();
     for h in live_meeting(snap, range).filter(|h| h.description.kind == kind::COMPACTED) {
@@ -272,7 +276,7 @@ fn touched(r: &Record) -> Touched {
             if let Some(Ok(c)) = CopyVerified::from_body(b) {
                 return files(&mut std::iter::once(&c.file));
             }
-            // The last part of a restore record applies the files of all.
+            // Of a restore record in parts the last applies the files of all, which it does not name.
             if let Some(Ok(p)) = PartRecord::from_body(b)
                 && p.part.is_none()
             {
