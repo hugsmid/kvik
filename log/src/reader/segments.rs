@@ -251,7 +251,7 @@ impl LogReader {
                 return Ok(Some(s));
             }
         }
-        if file_id.saturating_sub(1) < limit {
+        if file_id.saturating_sub(1) <= limit {
             return Ok(None);
         }
         for id in self.listed_ids(generation, file_id - 1)?.into_iter().rev() {
