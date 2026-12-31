@@ -1430,6 +1430,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   so a restart forgets it until the pass reaches the segment again (Q-10493), and at once for one that is gone and that
   the uploads go on without (Q-13889). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640).
+  It also names a segment at a hole in the log that no record speaks for yet, beside `SegmentDamaged` where that is
+  raised too, until the records do (Q-13018).
   `StrayFile` names a file under `log/` that is no part of the log (`format.md` A.12), one reason a file: an identical
   copy of a segment under a further name, a file under the name of a segment not sealed yet, or, as
   `log/<name>.kvl.aside-<n>`, a file a seal found under its segment's name, or a release under a released segment's,
