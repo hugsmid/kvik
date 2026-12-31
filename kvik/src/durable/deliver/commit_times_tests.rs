@@ -4,6 +4,7 @@ use std::sync::mpsc;
 
 use kvik_backup::fake::MemSink;
 use kvik_log::entries::{Label, LabelOp};
+use kvik_log::fs::Fs as _;
 use kvik_log::reader::LogReader;
 use kvik_log::writer::Position as LogPos;
 use proptest::prelude::*;
@@ -759,6 +760,77 @@ fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
         assert_eq!(cursor(&w, "old"), crate::durable::index::pos(want));
         w.shut();
     }
+}
+
+/// The start `t` asks for with two batches held, once `lose` has taken segments of eight batches, each sealed.
+fn start_over(
+    at: usize,
+    lose: impl Fn(&World, &[std::path::PathBuf]),
+) -> (Result<LogPos, crate::error::ConsumerError>, Vec<LogPos>) {
+    let mut w = keeping(2);
+    let mut times = Vec::new();
+    for _ in 0..8 {
+        times.extend(emits(&mut w, 1));
+        w.step(&Step::Seal);
+    }
+    let mut whole = Fed::new(&w, Index::whole());
+    whole.read(hub_of(&w).run_quiet(|d, c| {
+        d.pump(c);
+        d.head
+    }));
+    let end_of = |t: i64| {
+        let mut of = whole.batches.iter().filter(|b| b.1.1 <= t);
+        *of.next_back().unwrap().0
+    };
+    let ends = times.iter().map(|t| end_of(*t)).collect();
+    let mut segments = w.fs.paths();
+    segments.retain(|p| p.extension().is_some_and(|x| x == "kvl"));
+    segments.sort();
+    lose(&w, &segments);
+    let start = Start::Time(crate::Timestamp(times[at] + 1));
+    let got = block_on(w.store().consumer("old", start, Select::None)).map(drop);
+    let got = got.map(|()| w.store().consumer_stats("old").unwrap().cursor);
+    let got = got.map(|p| {
+        *whole
+            .batches
+            .keys()
+            .find(|e| crate::durable::index::pos(**e) == p)
+            .unwrap()
+    });
+    w.shut();
+    (got, ends)
+}
+
+/// Its batches may have been committed by the time, and be back.
+#[test]
+fn a_start_whose_batch_may_lie_in_a_segment_gone_or_damaged_with_no_record_is_not_available() {
+    let gone =
+        |k: usize| move |w: &World, of: &[std::path::PathBuf]| w.fs.remove_file(&of[k]).unwrap();
+    let hurt = |k: usize| {
+        move |w: &World, of: &[std::path::PathBuf]| {
+            // The trailer too, which tells the commit times of a segment whose batches do not read.
+            let from = kvik_log::header::HEADER_LEN;
+            let len = w.fs.read(&of[k]).unwrap().len();
+            w.fs.poke(&of[k], from, &vec![b'X'; len - from])
+        }
+    };
+    let (all, ends) = start_over(4, |_, _| ());
+    assert_eq!(all.unwrap(), ends[4]);
+    // Segment 3 holds the batch of the time; of the last two the index holds the commit times.
+    let answers = |last: bool, got: Vec<Result<LogPos, crate::error::ConsumerError>>| {
+        let seen: Vec<_> = got.iter().map(|g| g.is_ok()).collect();
+        assert_eq!(
+            seen,
+            [true, true, true, false, false, true, last],
+            "{got:?}"
+        );
+        assert!(got.iter().flatten().all(|p| *p == ends[4]), "{got:?}");
+        for e in got.into_iter().filter_map(Result::err) {
+            assert!(format!("{e:?}").starts_with("NotAvailable"), "{e:?}");
+        }
+    };
+    answers(false, (0..7).map(|k| start_over(4, gone(k)).0).collect());
+    answers(true, (0..7).map(|k| start_over(4, hurt(k)).0).collect());
 }
 
 /// A void may leave the floor where a generation ends: the first batch of the next follows it, and the log says so.

@@ -116,7 +116,11 @@ impl StartJob {
         if let Some(through) = self.below {
             let found = match self.position_at(dir, env, chunks.as_ref().ok()) {
                 Some(found) => found,
-                None => read_back(dir, env, through, self.at)?,
+                None => {
+                    let lost =
+                        |(f, a, z)| self.damaged.covers(f, a, z) || self.latch.covers(f, a, z);
+                    read_back((dir, env), (through, self.at), BACK_WINDOW, &lost)?
+                }
             };
             if let Some(p) = found {
                 return Ok(p);
@@ -175,35 +179,81 @@ impl Hub {
     }
 }
 
-/// The last position up to `through` whose batch was committed at or before `at`, in log order after its voids; read
-/// back from `through` a window at a time. A log that cannot be read answers nothing, as facts from too early a position would
-/// be sent again.
-fn read_back(dir: &Path, env: &Env, through: LogPos, at: i64) -> Result<Option<LogPos>, Error> {
-    let mut span = BACK_WINDOW;
-    loop {
-        let mut commits: Vec<LogPos> = Vec::new();
-        let whole = read_window((dir, env), through, span, |events| {
-            events
-                .iter()
-                .for_each(|e| committed_by(&mut commits, e, through, at));
-        })
-        .ok_or_else(|| Error::NotAvailable("the log cannot be read for the time's batch".into()))?;
-        if let Some(p) = commits.last() {
-            return Ok(Some(*p));
+/// Whether a damaged region, by segment and bytes, is a known loss.
+type Lost<'a> = &'a dyn Fn((u64, u64, u64)) -> bool;
+
+/// What [`read_back`] met, in log order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Met {
+    /// The end of a batch committed by the time.
+    Batch(LogPos),
+    /// Positions no segment holds, or that do not read, past this last one read before them.
+    Missing(LogPos),
+}
+
+/// The end of a log read back a part at a time.
+#[derive(Debug, Default)]
+struct Back {
+    met: Vec<Met>,
+    /// The end of the last batch read.
+    read: LogPos,
+}
+
+impl Back {
+    /// Takes in `e` of a log read up to `through`, for the time `at`; a void drops what it passes over.
+    fn take(&mut self, e: &ReadEvent, (through, at): (LogPos, i64), lost: Lost<'_>) {
+        match e {
+            ReadEvent::Batch(b) if b.last <= through => {
+                self.read = b.last;
+                if b.commit_time <= at {
+                    self.met.push(Met::Batch(b.last));
+                }
+            }
+            ReadEvent::Void { above, .. } => {
+                self.met.retain(|m| match m {
+                    Met::Batch(p) => p <= above,
+                    Met::Missing(p) => p < above,
+                });
+                self.read = self.read.min(*above);
+            }
+            ReadEvent::Hole { first, .. } if *first <= through => {
+                self.met.push(Met::Missing(self.read));
+            }
+            ReadEvent::Corruption {
+                file_id, region, ..
+            } if self.read < through && !lost((*file_id, region.start, region.end)) => {
+                self.met.push(Met::Missing(self.read));
+            }
+            _ => {}
         }
-        if whole {
-            return Ok(None);
-        }
-        span = span.saturating_mul(2);
     }
 }
 
-/// Adds to `commits` the end of a batch up to `through` committed by `at`; a void drops those it passes over.
-fn committed_by(commits: &mut Vec<LogPos>, e: &ReadEvent, through: LogPos, at: i64) {
-    match e {
-        ReadEvent::Batch(b) if b.last <= through && b.commit_time <= at => commits.push(b.last),
-        ReadEvent::Void { above, .. } => commits.retain(|p| p <= above),
-        _ => {}
+/// The last position up to `through` whose batch was committed at or before `at`, in log order after its voids; read
+/// back from `through` a window at a time, the first of `span` positions. A log that cannot be read answers nothing, nor
+/// does one where the time's batch may lie in positions missing above the last found: facts from too early a position
+/// would be sent again.
+fn read_back(
+    log: (&Path, &Env),
+    (through, at): (LogPos, i64),
+    mut span: u64,
+    lost: Lost<'_>,
+) -> Result<Option<LogPos>, Error> {
+    let unreadable = || Error::NotAvailable("the log cannot be read for the time's batch".into());
+    loop {
+        let mut back = Back::default();
+        let whole = read_window(log, through, span, |events| {
+            events
+                .iter()
+                .for_each(|e| back.take(e, (through, at), lost));
+        })
+        .ok_or_else(unreadable)?;
+        match back.met.last() {
+            Some(Met::Batch(p)) => return Ok(Some(*p)),
+            Some(Met::Missing(_)) => return Err(unreadable()),
+            None if whole => return Ok(None),
+            None => span = span.saturating_mul(2),
+        }
     }
 }
 
@@ -211,6 +261,7 @@ fn committed_by(commits: &mut Vec<LogPos>, e: &ReadEvent, through: LogPos, at: i
 mod tests {
     use kvik_log::content::BatchContent;
     use kvik_log::reader::{ReadBatch, VoidCause};
+    use kvik_log::scan::{InvalidRegion, LossCause};
 
     use super::*;
 
@@ -221,7 +272,7 @@ mod tests {
             generation: 0,
             sequence: 9,
         };
-        let read = read_back(Path::new("/no-log"), &env, through, 5);
+        let read = read_back((Path::new("/no-log"), &env), (through, 5), 1, &|_| false);
         assert!(matches!(read, Err(Error::NotAvailable(_))), "{read:?}");
     }
 
@@ -249,10 +300,88 @@ mod tests {
             above: p(2),
             cause: VoidCause::Recovery { entry: p(3) },
         };
-        let mut commits = Vec::new();
+        let mut back = Back::default();
         for e in [batch(1, 10), batch(2, 20), batch(3, 30), void, batch(3, 99)] {
-            committed_by(&mut commits, &e, p(9), 40);
+            back.take(&e, (p(9), 40), &|_| false);
         }
-        assert_eq!(commits, [p(1), p(2)]);
+        assert_eq!(back.met, [Met::Batch(p(1)), Met::Batch(p(2))]);
+    }
+
+    #[test]
+    fn a_batch_answers_only_with_nothing_missing_above_it() {
+        let p = |sequence| LogPos {
+            generation: 0,
+            sequence,
+        };
+        let batch = |sequence, commit_time| {
+            ReadEvent::Batch(ReadBatch {
+                file_id: 1,
+                offset: 0,
+                first: p(sequence),
+                last: p(sequence),
+                commit_time,
+                content: BatchContent {
+                    first_sequence: sequence,
+                    received_at: commit_time,
+                    items: Vec::new(),
+                },
+            })
+        };
+        let hole = |first, last| ReadEvent::Hole {
+            file_id: 2,
+            first: p(first),
+            last: p(last),
+        };
+        let damage = |start| ReadEvent::Corruption {
+            file_id: 7,
+            generation: 0,
+            earlier: false,
+            region: InvalidRegion {
+                start,
+                end: start + 10,
+                last_sequence_before: None,
+                first_sequence_after: None,
+                cause: LossCause::Corruption,
+            },
+            through: None,
+        };
+        let void = |above| ReadEvent::Void {
+            above: p(above),
+            cause: VoidCause::Recovery {
+                entry: p(above + 1),
+            },
+        };
+        let last = |events: &[ReadEvent]| {
+            let mut back = Back::default();
+            for e in events {
+                back.take(e, (p(9), 40), &|(f, a, z)| (f, a, z) == (7, 100, 110));
+            }
+            back.met.last().copied()
+        };
+        let one = batch(1, 10);
+        assert_eq!(
+            last(&[one.clone(), hole(2, 3), batch(4, 99)]),
+            Some(Met::Missing(p(1)))
+        );
+        assert_eq!(
+            last(&[one.clone(), hole(2, 3), batch(4, 40)]),
+            Some(Met::Batch(p(4)))
+        );
+        assert_eq!(last(&[one.clone(), damage(200)]), Some(Met::Missing(p(1))));
+        assert_eq!(
+            last(&[one.clone(), damage(100)]),
+            Some(Met::Batch(p(1))),
+            "a known loss"
+        );
+        // Voided with the batches around it, or above what is asked for.
+        let voided = [one.clone(), hole(2, 3), batch(4, 99), void(1)];
+        assert_eq!(last(&voided), Some(Met::Batch(p(1))));
+        let kept = [one.clone(), hole(2, 3), batch(4, 99), void(4)];
+        assert_eq!(last(&kept), Some(Met::Missing(p(1))));
+        assert_eq!(last(&[one.clone(), hole(10, 12)]), Some(Met::Batch(p(1))));
+        assert_eq!(
+            last(&[one, batch(9, 99), damage(200)]),
+            Some(Met::Batch(p(1)))
+        );
     }
 }
