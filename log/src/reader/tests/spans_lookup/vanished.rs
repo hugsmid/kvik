@@ -952,3 +952,18 @@ fn a_segment_let_go_while_one_that_stays_is_judged_leaves_its_generation_to_the_
         }
     }
 }
+
+/// What the caches hold of it would stay until their limit.
+#[test]
+fn the_index_of_a_forgotten_segment_is_dropped() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let mut r = w.reader();
+    look(&mut r, &[all_of(9)]);
+    let needs = times_of(&w, all[3]);
+    let bytes = r.caches.bytes();
+    remove(&w, &all[3..4]);
+    assert_eq!(look(&mut r, &needs).vanished, 1);
+    assert!(r.caches.bytes() < bytes);
+}

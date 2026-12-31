@@ -628,3 +628,30 @@ fn a_time_beside_a_lost_segment_is_answered_once_the_one_between_it_and_a_damage
     ];
     through_as_of(ops, (4 << 20, None)).unwrap();
 }
+
+/// The one released had no end that reads, one above it was gone before the summary was built, and one below it, which
+/// facts were taken from, stays: only the end of the release says that positions are missing past it.
+#[test]
+fn a_segment_gone_above_a_released_one_that_had_no_end_is_missed() {
+    let one = |times| {
+        Some(Ask {
+            series: 1,
+            times,
+            ..ALL
+        })
+    };
+    let mut h = History::new();
+    h.seal();
+    let gone = h.w.sealed()[2].file_id;
+    let of = (0..h.facts.len()).filter(|k| h.facts[*k].file_id == gone);
+    let of: Vec<u16> = of.map(|k| k as u16).collect();
+    for k in [of[0], of[of.len() / 2], of[of.len() - 1]] {
+        history(vec![
+            (Op::Seal, None),
+            (Op::Damage(1, Part::Trailer, 0), None),
+            (Op::Remove(2), one(None)),
+            (Op::Remove(0), None),
+            (Op::Release(1), one(Some((k, k + 3)))),
+        ]);
+    }
+}

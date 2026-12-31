@@ -554,3 +554,30 @@ fn a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low()
     let got = look(&mut r, &needs);
     assert!(whole(&got) && !got.facts.is_empty());
 }
+
+/// Q-13723: the summary begins with one of them, and nothing says what is below it, so it is built again.
+#[test]
+fn the_floors_segment_gone_with_the_one_above_it_is_missed_and_counts_as_vanished_once() {
+    for by_walk in [false, true] {
+        let mut w = Timed::new();
+        w.seal(8);
+        let all = w.sealed();
+        let bound = after(&w, all[3]);
+        let mut r = w.reader();
+        if by_walk {
+            r = walks(r);
+        }
+        // No fact is taken from either.
+        assert!(whole(&within(&mut r, 9, bound)));
+        remove(&w, &all[3..5]);
+        for _ in 0..2 {
+            assert!(!whole(&within(&mut r, 1, bound)), "by walk: {by_walk}");
+        }
+        let got = look(&mut r, &[all_of(1)]);
+        assert_eq!(
+            (whole(&got), got.vanished),
+            (false, 1),
+            "by walk: {by_walk}"
+        );
+    }
+}
