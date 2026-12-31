@@ -206,6 +206,9 @@ struct Pair {
     /// The writer holds the state of every fact: its start read the kept log over nothing released, or was seeded
     /// (Q-13299).
     whole: bool,
+    /// A file was recorded lost beside a damaged one: its series may keep the times they had until a start that
+    /// continues no directory, also once the damaged file is back (Q-13850).
+    bounded: bool,
     kept: bool,
     /// The case wrote a lost range by hand in this run, which no directory of the run counts.
     by_hand: bool,
@@ -250,6 +253,7 @@ impl Pair {
             damaged: BTreeSet::new(),
             gone: BTreeSet::new(),
             whole: true,
+            bounded: false,
             kept: base == Base::Kept,
             by_hand: false,
             met: Met::default(),
@@ -292,6 +296,7 @@ impl Pair {
         self.twin.unread = self.unread_losses();
         let seeded = lock(&self.w.counters).start_seeded;
         self.whole = self.kept || seeded;
+        self.bounded &= seeded;
         self.by_hand = false;
         let met = if seeded {
             under
@@ -405,6 +410,7 @@ impl Pair {
         // No check reads a retired file.
         self.twin.model.disk.corrupt.remove(&f.twin);
         self.damaged.remove(&role);
+        self.bounded |= !self.damaged.is_empty();
         self.compare();
         lost.identity
     }
@@ -796,10 +802,9 @@ impl Pair {
                 .latest_t
                 .map(|t| t.0);
             let of_left = left.iter().copied().max();
-            if whole && self.damaged.is_empty() {
+            if whole && !self.bounded {
                 assert_eq!(latest, of_left, "the latest t of {series:?}");
             } else if whole {
-                // Beside a damaged file the time may be the one from before a loss (Q-13850).
                 assert!(latest >= of_left, "{series:?}: {latest:?}, {of_left:?}");
             }
         }

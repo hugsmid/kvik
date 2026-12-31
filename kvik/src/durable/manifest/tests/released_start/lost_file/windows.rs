@@ -338,12 +338,23 @@ fn a_row_a_compacted_copy_serves_does_not_say_that_the_logs_range_reads_whole() 
     w.shutdown().unwrap();
 }
 
-/// The `DataLost` reasons the status file and `Store::health` give (`format.md` A.18).
-fn lost_reasons(w: &Writer) -> [usize; 2] {
-    [w.sources.kept().unwrap(), w.sources.now()].map(|all| {
+/// The status file and `Store::health` give `n` `DataLost` reasons (`format.md` A.18). The status file may keep its
+/// last answer, or none, while another thread reads the losses, so it is asked until it has this one.
+#[track_caller]
+fn lost_reasons_are(w: &Writer, n: usize) {
+    let lost = |all: Vec<crate::health::Reason>| {
         let lost = |r: &&crate::health::Reason| matches!(r, crate::health::Reason::DataLost(_));
         all.iter().filter(lost).count()
-    })
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while w.sources.kept().map(lost) != Some(n) {
+        assert!(
+            std::time::Instant::now() < end,
+            "never {n} in the status file"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(lost(w.sources.now()), n);
 }
 
 /// The record of a loss stays once the file is back from its copy, so the root's count and the manifest's agree before
@@ -379,14 +390,14 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     assert!(matches!(step(&w), CopyStep::Waiting { .. }));
     r.clock.advance(COPY_WAIT);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
-    assert_eq!(lost_reasons(&w), [1, 1]);
+    lost_reasons_are(&w, 1);
     let (got, want, _) = counts(&reader(&r), id);
     assert_ne!(want.as_ref(), Ok(&whole), "the file's facts are gone");
     assert_eq!(got, want);
 
     source.set(Answer::Copy);
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
-    assert_eq!(lost_reasons(&w), [0, 0], "restored and closed");
+    lost_reasons_are(&w, 0);
     let (got, want, used) = counts(&reader(&r), id);
     assert_eq!((got.as_ref(), want.as_ref()), (Ok(&whole), Ok(&whole)));
     assert_eq!((used, root(&r)), (0, old.clone()), "the root is of before");

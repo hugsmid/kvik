@@ -330,6 +330,17 @@ fn a_file_back_and_damaged_again_before_its_sibling_is_back_is_lost_again_under_
     run(&ops, &mut Cover::default());
 }
 
+/// Q-13850, as generated: the times a loss could not find beside a damaged file stay once that file is back.
+#[test]
+fn the_times_kept_at_a_loss_beside_a_damaged_file_stay_once_that_file_is_back() {
+    let ops = [
+        Op::Fault(histories::Op::Damage(3, false)),
+        Op::GiveUp(4, true),
+        Op::CopySteps,
+    ];
+    run(&ops, &mut Cover::default());
+}
+
 /// Q-11334: the first damaged file a start meets under a loss's range does not hide the next.
 #[test]
 fn a_start_names_every_damaged_file_under_a_lost_range_not_the_first_alone() {
