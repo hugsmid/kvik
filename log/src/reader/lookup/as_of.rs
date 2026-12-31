@@ -89,7 +89,9 @@ impl LogReader {
                     }
                     Left::Forgotten => {}
                     Left::Below(_) | Left::Stays => {
-                        if !self.judge_above(n.file_id, asked, &seen, &mut out)? {
+                        // Also one below it that is back, by which its loss may be judged (Q-13864).
+                        let from = self.kept_below(n.file_id).map_or(0, |b| b.file_id);
+                        if !self.judge_above(from, asked, &seen, &mut out)? {
                             return Ok(None);
                         }
                         out.complete = false;
