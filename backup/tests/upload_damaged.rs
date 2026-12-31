@@ -281,6 +281,39 @@ fn a_given_up_segment_counts_as_backed_up_only_once_its_loss_is_sent() {
 }
 
 /// One read that does not match is no finding (Q-10256): the segment stays owed, though compacted files hold it.
+/// A sent holder has the end of the segment and a recorded loss its start.
+#[test]
+fn a_given_up_segment_held_in_part_counts_as_backed_up_only_once_its_loss_is_sent() {
+    let mut h = Harness::new();
+    let s1 = h.seal(10);
+    let mut d = h.driver();
+    idle(&mut d);
+    let [s2, _s3] = seals(&mut h);
+    h.put_local(&s2, Some(b"damaged"));
+    quarantine(&h, &s2);
+    h.publish(30, &s1);
+    h.publish_run(30, &s2, &[from(&s2, 5)]);
+    failure(&mut d);
+    let (first, end) = s2.range.unwrap();
+    lose(&h, first, (first.0, first.1 + 4));
+    let mut waited = false;
+    loop {
+        let step = block_on(d.step(NOW));
+        let through = d.progress().backed_up_through;
+        if !sent(&h, |b| matches!(b, Body::LostRange(_))) {
+            assert_eq!(through, last(&s1), "{step:?}");
+            waited = true;
+        }
+        match step {
+            Step::Progress => {}
+            Step::Idle => break,
+            s => panic!("{s:?}"),
+        }
+    }
+    assert!(waited);
+    assert!(d.progress().backed_up_through >= Some(end));
+}
+
 #[test]
 fn a_held_segment_read_wrong_once_goes_up() {
     let mut h = Harness::new();
