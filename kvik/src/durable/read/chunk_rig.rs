@@ -44,7 +44,7 @@ pub(crate) struct ChunkRig {
 }
 
 /// Whether the emit wrote a batch to the log; one of only duplicates writes none. `clock` moves by `step` a poll.
-fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
+pub(crate) fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
     let ack = match e {
         Emitted::Ready(ack) => ack,
         Emitted::Queued(mut q) => {

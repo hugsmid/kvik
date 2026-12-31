@@ -40,7 +40,7 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<Lookup, ReaderError> {
         let mark = self.read_mark()?;
-        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        self.caches.keep_maps_under(&mark);
         let lease_kept = self.keep_alive().is_ok();
         let mut out = Lookup {
             facts: Vec::new(),
@@ -58,6 +58,7 @@ impl LogReader {
             listed: Vec::new(),
             released: None,
             vanished: 0,
+            hole: None,
         };
         let unbounded = super::lookup::Budget::new(u64::MAX);
         let mut probed = Probed::default();

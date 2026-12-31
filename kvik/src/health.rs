@@ -96,8 +96,8 @@ pub enum Reason {
         /// The segment.
         file_id: u64,
     },
-    /// A sealed segment that no manifest record lists fails its checks, so it cannot be listed or backed up; held
-    /// while the store runs and raised again at each start until repaired (Q-221 (c)). Also a listed segment the
+    /// A sealed segment that no manifest record lists fails its checks, so it is not backed up until it is
+    /// listed as it stands; held while the store runs and raised again at each start until then (Q-221 (c), Q-13842). Also a listed segment the
     /// scheduled check found damaged, until a quarantine record names it (`spec.md` §8 Hashes).
     SegmentDamaged {
         /// The segment.

@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode, Space};
 use kvik_log::name::SegmentName;
 use kvik_log::reader::{LogReader, ReadBatch, ReadEvent, ReaderError};
+use kvik_log::setaside::SetAside;
 use kvik_log::writer::Position;
 
 use super::rig::*;
@@ -180,12 +181,20 @@ fn a_start_from_a_position_in_a_segment_with_a_damaged_header_starts_below_it_an
     assert!(!s.start_from(first.last).unwrap());
 }
 
+/// Lists segment `n`, records its release and deletes it.
+fn release(r: &Rig, n: SegmentName, set_aside: &SetAside) {
+    let all = rest(reader(Arc::new(r.fs.clone()), set_aside, 9), usize::MAX);
+    let last = all.iter().rfind(|b| b.file_id == n.file_id).unwrap().last;
+    list_sealed(r, n);
+    record_released(&r.fs, &[(n, last.sequence)], true);
+    remove(r, n);
+}
+
 #[test]
 fn a_bounded_read_enters_the_released_start_of_the_next_generation_as_one_pass_does() {
     let (r, set_aside) = restored_log(0);
     let first = segments(&r, 1)[0];
-    list_sealed(&r, first);
-    remove(&r, first);
+    release(&r, first, &set_aside);
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
     let whole = rest(reader(fs.clone(), &set_aside, 1), usize::MAX);
     let new = whole.iter().find(|b| b.first.generation == 1).unwrap();
@@ -224,13 +233,12 @@ fn a_reader_caught_up_before_the_next_generation_began_is_told_its_start_was_rel
     let (u, more) = bounded.refresh_upto(usize::MAX, upto).unwrap();
     assert!(batches(u.events) == old && !more);
     let first = segments(&r, 1)[0];
-    list_sealed(&r, first);
-    remove(&r, first);
+    release(&r, first, &set_aside);
     // Asked again it answers the same: a refresh that fails leaves the next to find it.
     for s in [&mut whole, &mut parts, &mut bounded] {
         for part in [usize::MAX, 1] {
             match s.refresh_some(part) {
-                Err(ReaderError::SegmentMissing { file_id }) => assert_eq!(file_id, first.file_id),
+                Err(ReaderError::Released { file_id, .. }) => assert_eq!(file_id, first.file_id),
                 got => panic!("{got:?}"),
             }
         }

@@ -349,15 +349,18 @@ impl Rig {
     }
 
     pub fn reader(&mut self) -> LogReader {
+        LogReader::open(self.reader_cfg()).unwrap()
+    }
+
+    pub fn reader_cfg(&mut self) -> ReaderConfig {
         self.readers += 1;
-        LogReader::open(ReaderConfig::new(
+        ReaderConfig::new(
             dir(),
             Arc::new(self.fs.clone()),
             self.clock.clone(),
             Some([self.boot; 16]),
             [self.readers; 16],
-        ))
-        .unwrap()
+        )
     }
 
     /// What a new reader returns.

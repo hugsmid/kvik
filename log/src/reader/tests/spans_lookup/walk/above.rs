@@ -27,7 +27,21 @@ fn above_whole(h: &History, bound: Position) -> (u64, bool) {
         }
     }
     let lost = runs.contains(&(true, true));
-    (from, !lost && !ends.keys().any(hurt))
+    let untold = (0..h.generation).any(|g| released_twice_over(h, g, bound));
+    (from, !lost && !untold && !ends.keys().any(hurt))
+}
+
+/// Whether below the lowest segment there of `generation` some are lost and some released, with a position above
+/// `bound`, and a newer generation's are released as well: the end of the older prefix is then not known (Q-13453).
+fn released_twice_over(h: &History, generation: u32, bound: Position) -> bool {
+    let own = || h.facts.iter().filter(|f| f.at.generation == generation);
+    let low = own().map(|f| f.file_id).find(|id| !h.gone(id));
+    let gone = || own().filter(|f| low.is_none_or(|l| f.file_id < l));
+    let newer = |f: &Written| f.at.generation > generation && h.released.contains(&f.file_id);
+    gone().any(|f| h.lost.contains(&f.file_id))
+        && gone().any(|f| h.released.contains(&f.file_id))
+        && gone().any(|f| f.at > bound)
+        && h.facts.iter().any(newer)
 }
 
 /// One bound after another, against what was written above it: the walk begins at the same segment as the summary, so it
@@ -117,6 +131,36 @@ fn a_segment_cut_short_again_to_end_at_the_bound_is_the_floor_of_a_reader_that_k
     ];
     for ops in [&by_walk[..], &restored] {
         above_bounds(ops.iter().copied().map(up).collect(), (4 << 20, None)).unwrap();
+    }
+}
+
+/// A lost segment beside a prefix released in its own generation and in a newer one: what is below the lowest one there
+/// is explained until the second release, and then a hole.
+#[test]
+fn a_segment_lost_above_a_prefix_released_in_two_generations_leaves_a_hole_below_the_lowest() {
+    let ops = [
+        Op::Seal,
+        Op::Release(2),
+        Op::Lose(0),
+        Op::Restore,
+        Op::Seal,
+        Op::ReleaseOwn(1),
+    ];
+    let up = |op| (op, 0, None);
+    above_bounds(ops.into_iter().map(up).collect(), (4 << 20, None)).unwrap();
+    let mut h = History::new();
+    let wanted: Vec<_> = (0..4).map(all_of).collect();
+    for op in ops {
+        h = h.apply(op);
+        let within = Within {
+            above: Some(h.facts[0].at),
+            ..Within::default()
+        };
+        for mut l in [Lives::new(h.w.reader()), Lives::walks(h.w.reader())] {
+            let got = look(&h, &mut l, &wanted, within, None).unwrap();
+            let last = matches!(op, Op::ReleaseOwn(_));
+            assert_eq!((got.complete, got.hole.is_some()), (vec![!last; 4], last));
+        }
     }
 }
 

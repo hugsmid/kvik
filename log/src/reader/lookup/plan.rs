@@ -8,7 +8,6 @@ use super::seal::Sealed;
 use super::slots::{Seen, Step};
 use super::*;
 use crate::mark::MarkSlot;
-use crate::reader::missing_end::Held;
 use crate::reader::named::Met;
 
 /// How often a lookup plans a segment again that was replaced since its index was read: no more for a file that never
@@ -82,7 +81,7 @@ impl LogReader {
         within: Within,
     ) -> Result<(Lookup, Planned), ReaderError> {
         let mark = self.read_mark()?;
-        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        self.caches.keep_maps_under(&mark);
         // The lease's renewal is apart from the read: a failure to write it makes no range incomplete.
         let lease_kept = self.keep_alive().is_ok();
         let start = || {
@@ -108,6 +107,7 @@ impl LogReader {
                     listed: Vec::new(),
                     released: None,
                     vanished: 0,
+                    hole: None,
                 },
                 jobs: Vec::new(),
                 walked: false,
@@ -237,7 +237,9 @@ impl LogReader {
             self.extend_slots(&mark, &mut seen)
         };
         let gaps = match step {
-            Ok(Step::Stands) => self.judge_slots(&mark, p.lost, 0, above, &seen)?,
+            Ok(Step::Stands) => {
+                self.judge_slots(&mark, p.lost, 0, above, &seen, &mut p.out.hole)?
+            }
             Ok(Step::Again) => Gaps::Again,
             Ok(Step::GivenUp) => Gaps::GivenUp,
             Err(ReaderError::SegmentMissing { file_id }) => {
@@ -256,7 +258,8 @@ impl LogReader {
         let within = match self.plan_chosen(p, &seen)? {
             Chosen::Read { left } => {
                 if left
-                    && let gaps = self.judge_slots(&mark, p.lost, 0, above, &seen)?
+                    && let gaps =
+                        self.judge_slots(&mark, p.lost, 0, above, &seen, &mut p.out.hole)?
                     && let Some(made) = p.ends_at(gaps, anew)
                 {
                     return Ok(made);
@@ -270,6 +273,15 @@ impl LogReader {
         let floor = self.caches.slots.as_ref().and_then(|s| s.floor);
         p.from = floor.map_or(0, |f| f.file_id);
         let gaps = self.judge_range(&tail, p)?;
+        if let Some(made) = p.ends_at(gaps, anew) {
+            return Ok(made);
+        }
+        let gaps = self.judge_bottoms(&tail, p)?;
+        if let Some(made) = p.ends_at(gaps, anew) {
+            return Ok(made);
+        }
+        let ends = self.verified.all_scanned();
+        let gaps = self.judge_ends(&ends, &tail, p)?;
         if let Some(made) = p.ends_at(gaps, anew) {
             return Ok(made);
         }
@@ -404,7 +416,10 @@ impl LogReader {
                 }
                 Left::Forgotten => left = true,
                 Left::Below(next) => below = next,
-                Left::Stays => self.needs_slot(slot, n, p),
+                Left::Stays => {
+                    self.needs_slot(slot, n, p);
+                    self.name_gone(n.file_id, &seen.tail, above, p.lost, &mut p.out.hole)?;
+                }
                 Left::GivenUp => return Ok(Chosen::GivenUp),
             }
         }
@@ -430,36 +445,6 @@ impl LogReader {
             all.push(name);
         }
         Ok(all)
-    }
-
-    /// RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole between
-    /// two segments no recorded loss covers leaves every range incomplete, and so does the end of an earlier generation
-    /// in no segment (Q-13639). `all`: the segments listed, or those past the summary.
-    fn judge_range(&mut self, all: &[SegmentName], p: &Plan<'_>) -> Result<Gaps, ReaderError> {
-        let above = p.within.above;
-        let held = Held {
-            spans: self.caches.spans().filter(|_| !p.walked),
-            all,
-            from: p.from,
-        };
-        let missed = match self.range_hole(all, above, p.lost) {
-            Ok(None) => self.ends_missing(&held, &p.mark, above, p.lost),
-            hole => hole.map(|h| h.is_some()),
-        };
-        match missed {
-            Ok(false) => Ok(Gaps::Explained),
-            Ok(true) => Ok(Gaps::Stand),
-            Err(ReaderError::SegmentMissing { file_id }) => {
-                let there = |g| matches!(self.stands(file_id, g), Ok(true));
-                let lacks = !p.walked && !self.holds_slot(file_id, all);
-                if lacks && (0..=p.mark.generation).any(there) {
-                    return Ok(Gaps::Again);
-                }
-                self.unless_released(file_id, p.mark.generation)?;
-                Ok(Gaps::Stand)
-            }
-            Err(e) => Err(e),
-        }
     }
 
     /// Lists the segments and walks every index: the plan without a summary, and the oracle of the one with it.
@@ -504,6 +489,9 @@ impl LogReader {
                 p.out.listed = ids(&names);
             }
             p.out.complete.fill(false);
+            p.out.hole = self
+                .range_hole(&names, true, above, p.lost)?
+                .map(|s| s.hole);
             return Ok(());
         }
         let all = self.plan_tail(names, true, p)?;
@@ -606,7 +594,7 @@ impl LogReader {
             self.released_under(name, mark.segment())?;
         }
         if let Some(n) = read.moved
-            && !self.end_explained(n, mark.segment(), p.within.above, p.lost)?
+            && !self.end_explained(n, mark.segment(), p.within.above, p.lost, &mut p.out.hole)?
         {
             p.out.complete.fill(false);
         }

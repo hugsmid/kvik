@@ -234,7 +234,15 @@ impl LogReader {
                     // this one as one pass does (Q-13341).
                     let held = view.taken.max(view.floor).generation;
                     let placed = first != 0 && (view.caught_up || held == n.generation);
-                    pending = self.judge_gap(gap, n, prev, placed)?;
+                    pending = match self.judge_gap(gap, n, prev, placed) {
+                        // What lies below it is this part's; the next part fails.
+                        Err(ReaderError::SegmentMissing { .. })
+                            if budget.is_some() && !events.is_empty() =>
+                        {
+                            return Ok(End::Budget);
+                        }
+                        r => r?,
+                    };
                 }
                 prev = Some((n.generation, file_id));
                 // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).
@@ -259,6 +267,7 @@ impl LogReader {
                     // own offset.
                     Err(FormatError::ScanPoint { .. }) if whole => {
                         if n.generation == mark.generation
+                            && !self.cfg.ends_as_holes
                             && until.is_past(n)
                             && !(n.sealed && self.trailer_last(n)?.is_some())
                         {
@@ -422,7 +431,9 @@ impl LogReader {
                     && let Some(tail) = Unsealed::of(&s)
                 {
                     if n.generation == mark.generation {
-                        self.take_open_end(view, events, n, &tail, &until)?;
+                        if !self.cfg.ends_as_holes {
+                            self.take_open_end(view, events, n, &tail, &until)?;
+                        }
                     } else {
                         let names = self.listed(&mut listing, mark)?;
                         self.take_tail(view, events, n, &tail, names)?;

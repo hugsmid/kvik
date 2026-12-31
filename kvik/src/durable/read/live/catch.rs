@@ -2,10 +2,12 @@
 //! reader of the session's own, at most `max_rows` facts a batch, outside the shared tail and so outside its backlog
 //! limits, until a batch reaches its view's cut; the session then joins the shared tail at that view's round.
 
-use kvik_log::reader::{LogReader, ReaderError};
+use kvik_log::reader::{LogReader, ReadEvent, ReaderError};
 
+use super::super::chunks::Chunks;
 use super::super::hub::pieces_of;
 use super::*;
+use crate::durable::pass_missing::pass_missing;
 
 #[cfg(test)]
 thread_local! {
@@ -15,6 +17,8 @@ thread_local! {
 
 pub(in crate::durable::read) struct Catch {
     log: LogReader,
+    /// The last position read.
+    at: LogPos,
     /// What the log reader returned and no batch took yet, in log order.
     pending: Vec<Piece>,
     /// Lost ranges put among the pieces already.
@@ -49,6 +53,38 @@ struct Caught {
     done: bool,
     /// The log read was discarded: nothing is taken this turn (Q-11200).
     discarded: bool,
+}
+
+impl Catch {
+    fn log_chunks(&self, r: &DurableReader) -> Chunks {
+        r.chunks_now(&self.log)
+    }
+
+    /// Goes on above `t`, whose positions from the last one told on are the compacted files' (Q-8305, Q-13016).
+    fn lag_to(&mut self, r: &DurableReader, t: LogPos) -> Result<(), QueryError> {
+        self.log = reader_after(r, t)?;
+        self.finder = Default::default();
+        // A gap put already is named by the walk; the walk's list stops a second telling (Q-11201).
+        self.pending
+            .retain(|p| matches!(p, Piece::Gap(_, last) if *last > t));
+        (self.low, self.at) = (t, t);
+        self.released = Some(t);
+        Ok(())
+    }
+}
+
+fn reader_after(r: &DurableReader, t: LogPos) -> Result<LogReader, QueryError> {
+    let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
+    log.start_after(t).map_err(|e| r.log_error(e))?;
+    Ok(log)
+}
+
+/// The last hole among `events` that ends above `low`: the last segment gone and its last position.
+fn hole_above(events: &[ReadEvent], low: LogPos) -> Option<(u64, LogPos)> {
+    events.iter().rev().find_map(|e| match e {
+        ReadEvent::Hole { file_id, last, .. } if *last > low => Some((file_id - 1, *last)),
+        _ => None,
+    })
 }
 
 impl Session {
@@ -129,6 +165,7 @@ impl Session {
         }
         self.catch = Some(Catch {
             log,
+            at: released.unwrap_or(low),
             pending: Vec::new(),
             put: Vec::new(),
             finder: Default::default(),
@@ -182,6 +219,17 @@ impl Session {
                             discarded: true,
                         });
                     }
+                    if let Some((file_id, last)) = hole_above(&u.events, c.low) {
+                        if c.log_chunks(r).compacted(last) {
+                            c.lag_to(r, last)?;
+                            continue;
+                        }
+                        // Read again from below it until it is recorded or served.
+                        r.latch().note_holes(&u.events);
+                        c.log = reader_after(r, c.at)?;
+                        return Err(r.log_error(ReaderError::SegmentMissing { file_id }));
+                    }
+                    c.at = u.state.durable;
                     pieces_of(&u.events, |p| c.pending.push(p));
                     let found = c.finder.apply(&u.events, durable);
                     let found = found.iter().map(|f| f.closed).filter(|g| g.0 <= g.1);
@@ -200,20 +248,15 @@ impl Session {
                 // position, delivery going on above it (Q-8305, query design P4).
                 Err(ReaderError::Released {
                     through: Some(t), ..
-                }) if t > c.low => {
-                    let t = LogPos {
-                        generation: t.generation,
-                        sequence: t.sequence,
-                    };
-                    let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
-                    log.start_after(t).map_err(|e| r.log_error(e))?;
-                    c.log = log;
-                    c.finder = Default::default();
-                    // A gap put already is named by the walk; the walk's list stops a second telling (Q-11201).
-                    c.pending
-                        .retain(|p| matches!(p, Piece::Gap(_, last) if *last > t));
-                    c.low = t;
-                    c.released = Some(t);
+                }) if t > c.low => c.lag_to(r, t)?,
+                Err(ReaderError::SegmentMissing { file_id }) => {
+                    let mut probe = r.second_reader().map_err(|e| r.log_error(e))?;
+                    let chunks = r.chunks_now(&probe);
+                    let passed = pass_missing(&mut probe, file_id, &chunks, r.latch(), None);
+                    match passed.map_err(|e| r.log_error(e))? {
+                        Some(p) if p.served && p.run.last > c.low => c.lag_to(r, p.run.last)?,
+                        _ => return Err(r.log_error(ReaderError::SegmentMissing { file_id })),
+                    }
                 }
                 Err(e) => return Err(r.log_error(e)),
             }

@@ -292,8 +292,8 @@ fn a_lookup_with_a_lower_bound_or_none_builds_the_summary_lower_and_counts_nothi
 
 #[test]
 fn a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once() {
-    // One that leaves a gap, and every segment that would show one.
-    for (gone, answered) in [(6..7, false), (0..6, true)] {
+    // One that leaves a gap, and the lowest ones.
+    for gone in [6..7, 0..6] {
         let mut w = Timed::new();
         w.seal(8);
         let all = w.sealed();
@@ -302,7 +302,7 @@ fn a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once() {
         remove(&w, &all[gone]);
         for _ in 0..2 {
             let got = look(&mut r, &[all_of(9)]);
-            assert_eq!((whole(&got), got.vanished), (answered, 1));
+            assert_eq!((whole(&got), got.vanished), (false, 1));
         }
     }
 }

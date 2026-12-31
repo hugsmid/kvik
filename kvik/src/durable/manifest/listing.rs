@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
@@ -15,11 +15,11 @@ use kvik_log::fs::{DirEntry, Fs};
 use kvik_log::name::SegmentName;
 use kvik_log::segment::SealedFile;
 use kvik_log::writer::share::{Background, Next};
-use kvik_log::writer::{Clock, Watch};
+use kvik_log::writer::{Clock, Reason, Watch};
 
 use super::super::lock;
 use super::unlisted::Unlisted;
-use super::{Busy, DriveError, Slot};
+use super::{Busy, DriveError, Driver, Slot};
 use crate::durable::compact::job::Reports;
 
 /// Descriptions in one record at most: a record stays far below the block limit during a catch-up (Q-3641).
@@ -49,6 +49,76 @@ pub(crate) struct Ctx {
 
 /// Set once the log has started; the lister is idle until then.
 pub(crate) type Handle = Arc<OnceLock<Ctx>>;
+
+/// The damaged segments that hold back the listing, as `(generation, file_id)`: at most the lowest unlisted one of each
+/// generation, for the examination to describe as it stands (`docs/spec.md` §8 Corrupt block).
+#[derive(Debug, Default)]
+pub(crate) struct Blocks(Mutex<Blocked>);
+
+#[derive(Debug, Default)]
+struct Blocked {
+    named: BTreeSet<(u32, u64)>,
+    /// Segments taken out because a record lists them: a change wakes the lister.
+    listed: u64,
+}
+
+impl Blocks {
+    fn lock(&self) -> MutexGuard<'_, Blocked> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The segments named, ascending.
+    pub(crate) fn named(&self) -> Vec<(u32, u64)> {
+        self.lock().named.iter().copied().collect()
+    }
+
+    /// Replaces the segments named; call with the slot driven, so that none listed since is named again.
+    pub(crate) fn publish(&self, named: BTreeSet<(u32, u64)>) {
+        self.lock().named = named;
+    }
+
+    /// Takes out a segment that a record lists; call with the slot driven.
+    pub(crate) fn listed(&self, segment: (u32, u64)) {
+        let mut b = self.lock();
+        if b.named.remove(&segment) {
+            b.listed += 1;
+        }
+    }
+}
+
+/// What the lister last looked for a block with: only a change has it look again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Look {
+    /// The segments whose check failed, less those the writer has still to act on.
+    damaged: BTreeSet<u64>,
+    /// [`Blocked::listed`].
+    listed: u64,
+}
+
+/// The segments whose check failed. One that could not be read ([`Reason::SegmentUnreadable`]) is waited for and holds
+/// nothing back for good.
+fn failed(reasons: Vec<Reason>, way: impl FnOnce() -> BTreeSet<u64>) -> BTreeSet<u64> {
+    let of = |r| match r {
+        Reason::SegmentDamaged { file_id } => Some(file_id),
+        _ => None,
+    };
+    let mut damaged: BTreeSet<u64> = reasons.into_iter().filter_map(of).collect();
+    if !damaged.is_empty() {
+        let way = way();
+        damaged.retain(|f| !way.contains(f));
+    }
+    damaged
+}
+
+/// The first segment without a description in each generation, where it is one of `damaged` and nothing below it is
+/// unlisted: what lies above a segment still to be listed is not judged.
+fn blocked(u: &Unlisted, damaged: &BTreeSet<u64>) -> BTreeSet<(u32, u64)> {
+    let lowest = |g| u.files.range((g, 0)..).next();
+    let first = u.first.iter().map(|(&g, &(id, _))| (g, id));
+    first
+        .filter(|s| damaged.contains(&s.1) && lowest(s.0) == Some(s))
+        .collect()
+}
 
 /// The description a sealed-segment record carries for `f` (`format.md` A.14, kind 1).
 pub(crate) fn description(f: &SealedFile) -> FileDescription {
@@ -288,7 +358,7 @@ pub(crate) const READ_FAILURES: u32 = 64;
 enum Wait {
     /// Asked again at the next idle check: the slot was held, the mark was below, or the directory unreadable.
     Retry,
-    /// Until a new description arrives: a lower sealed segment in the same generation has none yet.
+    /// Until a new description arrives or a block changes: a lower sealed segment in the same generation has none yet.
     Description,
 }
 
@@ -314,6 +384,9 @@ pub(crate) struct Lister {
     failures: (u32, Option<String>),
     /// The strays the last good look found, until taken.
     strays: Option<BTreeSet<(u32, u64)>>,
+    /// Where the segments that hold the listing back are named.
+    blocks: Option<Arc<Blocks>>,
+    looked: Option<Look>,
 }
 
 impl Lister {
@@ -337,6 +410,8 @@ impl Lister {
             en_route: false,
             failures: (0, None),
             strays: None,
+            blocks: None,
+            looked: None,
         }
     }
 
@@ -345,23 +420,48 @@ impl Lister {
         self.report = Some(report);
     }
 
-    /// Publishes the sealed segments `catalogue` does not list; called while the slot is held, so that a copy made of
-    /// a segment just listed never meets it still counted here.
-    fn publish(&self, sealed: &BTreeSet<(u32, u64)>, catalogue: &Catalogue) {
-        let Some(report) = &self.report else {
-            return;
-        };
+    /// Publishes the sealed segments `d` does not list and, by what `sight` found damaged, those that hold back the
+    /// listing; called while the slot is held, so that a copy made of a segment just listed never meets it still counted
+    /// here.
+    fn publish(&mut self, sealed: &BTreeSet<(u32, u64)>, d: &Driver, sight: Option<Look>) {
+        let catalogue = d.appender().catalogue();
         let u = Unlisted::of(
             sealed,
             |id| is_listed(catalogue, id),
             |g, id| self.pending.get(&id).is_some_and(|d| d.generation == g),
         );
-        lock(report).unlisted = Arc::new(u);
+        if let (Some(blocks), Some(l)) = (&self.blocks, &sight) {
+            blocks.publish(blocked(&u, &l.damaged));
+            self.looked = sight;
+        }
+        if let Some(report) = &self.report {
+            lock(report).unlisted = Arc::new(u);
+        }
     }
 
     /// The strays the last good look at the log directory found, once.
     pub(crate) fn take_strays(&mut self) -> Option<BTreeSet<(u32, u64)>> {
         self.strays.take()
+    }
+
+    /// Names the damaged segments that hold back the listing in `blocks`.
+    pub(crate) fn name_blocks(&mut self, blocks: Arc<Blocks>) {
+        self.blocks = Some(blocks);
+    }
+
+    /// What a look for a block would go by now; `None` where none is named.
+    fn sight(&self, ctx: &Ctx) -> Option<Look> {
+        let listed = self.blocks.as_ref()?.lock().listed;
+        let damaged = failed(ctx.watch.reasons(), || (*ctx.watch.on_way()).clone());
+        Some(Look { damaged, listed })
+    }
+
+    /// Whether a segment's check failed, or a block was listed, since the last look.
+    fn unlooked(&self, now: Option<&Look>) -> bool {
+        now.is_some_and(|n| match &self.looked {
+            Some(l) => l != n,
+            None => !n.damaged.is_empty(),
+        })
     }
 
     /// Records appended in this process: a change means a segment newly listed.
@@ -398,6 +498,8 @@ impl Lister {
     }
 
     fn list(&mut self, ctx: &Ctx) -> Option<Wait> {
+        // Before the slot is driven: a change after this is seen by the next look.
+        let sight = self.sight(ctx);
         let sealed = match self.sealed() {
             Ok(s) => {
                 self.failures = (0, None);
@@ -420,12 +522,12 @@ impl Lister {
         let catalogue = d.appender().catalogue();
         let batch = appendable(&self.pending, &sealed, |id| is_listed(catalogue, id));
         if batch.is_empty() {
-            self.publish(&sealed, catalogue);
+            self.publish(&sealed, &d, sight);
             return Some(Wait::Description);
         }
         let ids: Vec<u64> = batch.iter().map(|d| d.file_id).collect();
         let r = d.append(Body::Sealed(batch), self.clock.wall());
-        self.publish(&sealed, d.appender().catalogue());
+        self.publish(&sealed, &d, sight.filter(|_| r.is_ok()));
         match r {
             Ok(_) => {
                 for id in ids {
@@ -450,12 +552,14 @@ impl Background for Lister {
         };
         self.en_route = ctx.watch.en_route();
         let new = ctx.watch.take_sealed();
-        if !new.is_empty() {
+        let sight = self.sight(ctx);
+        let look = self.unlooked(sight.as_ref());
+        if !new.is_empty() || (look && self.wait == Some(Wait::Description)) {
             self.wait = None;
         }
         self.pending
             .extend(new.iter().map(|f| (f.id.file_id, description(f))));
-        if self.pending.is_empty() {
+        if self.pending.is_empty() && !look {
             return Next::Idle;
         }
         match self.wait {

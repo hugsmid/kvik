@@ -212,6 +212,11 @@ impl Collector {
     /// Takes what a part of the refresh read, and the ranges its pass found lost.
     pub(crate) fn events(&mut self, events: &[ReadEvent], found: &[Find]) {
         self.taken |= !events.is_empty() || !found.is_empty();
+        // As for a segment that is missing, every session reads again what lies above its position (Q-13253).
+        if events.iter().any(|e| matches!(e, ReadEvent::Hole { .. })) {
+            self.other = true;
+            self.trim();
+        }
         pieces_of(events, |p| self.push(p));
         for f in found {
             self.gap(f.closed.0, f.closed.1);
@@ -228,10 +233,14 @@ impl Collector {
     /// The collector of a round whose reader seeds again, and so never reads the facts up to where the seed ends: not
     /// whole even if it took nothing, so that every session is told `Lagged` (Q-1203).
     pub(crate) fn skipped(mut self) -> Collector {
+        self.trim();
+        self
+    }
+
+    fn trim(&mut self) {
         self.whole = false;
         self.pieces.retain(Piece::kept_when_trimmed);
         (self.rows, self.bytes) = (0, 0);
-        self
     }
 
     /// Positions found lost by another read of the process (Q-938).

@@ -44,16 +44,16 @@ fn read(r: &Rig, at: LogPos, to: LogPos) -> (Result<Vec<LogPos>, Unread>, usize)
     let placed = log.start_from(before(at)).unwrap();
     assert!(placed, "a kept segment reaches down to {at:?}");
     let mut regions = 0;
+    let chunks = Chunks::of_ranges(&[(at.generation, u64::MAX)], &[], &[]);
     let got = read_positions(
-        &mut parts(&mut log),
-        at,
-        to,
+        &mut log,
+        (at, to),
         placed,
-        &|_| true,
+        (&chunks, &Latch::default()),
         &mut |_, _, _| regions += 1,
     );
     log.close().unwrap();
-    let positions = got.map(|s| s.facts.iter().map(|f| f.position).collect());
+    let positions = got.map(|(s, _)| s.facts.iter().map(|f| f.position).collect());
     (positions, regions)
 }
 
@@ -110,16 +110,15 @@ fn an_unplaced_read_of_one_position_reads_no_more_than_one_of_the_whole_log() {
         let mut log = crate::durable::start::log_reader(Path::new(DIR), &env).unwrap();
         let from = bytes.read.load(Relaxed);
         let got = read_positions(
-            &mut parts(&mut log),
-            at,
-            to,
+            &mut log,
+            (at, to),
             false,
-            &|_| false,
+            (&Chunks::default(), &Latch::default()),
             &mut |_, _, _| {},
         );
         let read = bytes.read.load(Relaxed) - from;
         log.close().unwrap();
-        (got.unwrap().facts.len(), read)
+        (got.unwrap().0.facts.len(), read)
     };
     let last = batches
         .iter()

@@ -421,3 +421,169 @@ fn a_segment_back_beside_one_found_lost_while_the_segments_are_read_is_read_in_t
         (Op::Return(0), Some(Ask { above, ..ALL })),
     ]);
 }
+
+/// A segment gone just above one that was zeroed.
+#[test]
+fn a_segment_gone_above_a_zeroed_one_is_missed_by_a_reader_that_had_both() {
+    let all = |times| Ask {
+        series: 1,
+        times,
+        above: None,
+        upto: None,
+    };
+    history(vec![
+        (Op::Write(3, 42, 0), Some(all(None))),
+        (Op::Seal, Some(all(None))),
+        (Op::Remove(9043), None),
+        (Op::Damage(23708, Part::Body, 0), None),
+        (Op::Write(3, 91, 0), Some(all(Some((26988, 0))))),
+    ]);
+}
+
+/// The lowest segment is gone with no record, and those above it, the last of their generation, are then released: no
+/// hole is named below one of them (Q-13248).
+#[test]
+fn a_lowest_segment_gone_below_a_released_generation_leaves_no_hole() {
+    let of = |times| Ask {
+        series: 1,
+        times,
+        above: None,
+        upto: None,
+    };
+    history(vec![
+        (Op::Restore, Some(of(Some((22351, 35329))))),
+        (Op::Remove(56097), None),
+        (Op::Seal, None),
+        (Op::Write(1, 1, 0), None),
+        (Op::Write(1, 52, 0), Some(of(None))),
+        (Op::Release(2), Some(of(Some((7495, 1441))))),
+    ]);
+    // One of them leaves before the restore.
+    history(vec![
+        (Op::Remove(23038), None),
+        (Op::Release(1), None),
+        (Op::Seal, None),
+        (Op::Restore, Some(of(None))),
+        (Op::Release(2), Some(of(Some((14420, 11536))))),
+    ]);
+}
+
+/// Those above a released one are gone with no record, the last of them after the reader last looked (Q-13248).
+#[test]
+fn segments_gone_with_no_record_above_a_released_one_leave_no_hole() {
+    let of = |times| Ask {
+        series: 1,
+        times,
+        above: None,
+        upto: None,
+    };
+    history(vec![
+        (Op::Remove(32701), None),
+        (Op::Restore, None),
+        (Op::Release(1), Some(of(Some((2163, 8652))))),
+        (Op::Remove(0), None),
+        (Op::Write(3, 11, 0), Some(of(Some((6588, 2196))))),
+    ]);
+}
+
+/// Q-7517: a gap is not judged below a segment whose header does not read, so only a reader that holds the zeroed one's
+/// trailer knows of its positions.
+#[test]
+fn a_zeroed_segment_below_one_with_a_damaged_header_is_told_by_its_trailer_alone() {
+    let mut h = History::new();
+    for _ in 0..3 {
+        h.seal();
+    }
+    h = h
+        .apply(Op::Release(2))
+        .apply(Op::Damage(3, Part::Header, 51));
+    let mut lives = [Lives::new(h.w.reader()), Lives::walks(h.w.reader())];
+    let ask = Ask { series: 1, ..ALL };
+    check(&mut h, &mut lives, ask).unwrap();
+    let zeroed = h.w.sealed()[2].file_id;
+    h = h.apply(Op::Damage(2, Part::Body, 0));
+    let last = h
+        .facts
+        .iter()
+        .rfind(|f| f.file_id == zeroed)
+        .copied()
+        .unwrap();
+    let held = find(&mut lives[0], last.committed).unwrap();
+    let fresh = h.w.reader().position_at(last.committed, &NONE).unwrap();
+    assert_eq!((held.position, held.complete), (Some(last.at), true));
+    assert!(fresh.position < held.position && !fresh.complete);
+    check_as_of(&mut h, &mut lives, last.committed).unwrap();
+}
+
+/// The lowest is gone, and lost but for a position, so that it stays: the gap past the released one is not let go too,
+/// noted or, where that one's trailer did not read, not.
+#[test]
+fn a_segment_gone_above_a_released_one_leaves_a_hole_to_a_reader_that_holds_one_gone_below_it() {
+    let one = |series| Some(Ask { series, ..ALL });
+    history(vec![
+        (Op::Remove(953), one(1)),
+        (Op::Seal, None),
+        (Op::LosePart(11_082, false), None),
+        (
+            Op::Release(1),
+            Some(Ask {
+                series: 4,
+                times: Some((721, 49_026)),
+                ..ALL
+            }),
+        ),
+    ]);
+    history(vec![
+        (Op::Damage(19_666, Part::Trailer, 0), None),
+        (Op::Write(1, 2, 0), one(1)),
+        (Op::LosePart(7_244, false), one(1)),
+        (Op::LosePart(8_876, false), None),
+        (
+            Op::Release(1),
+            Some(Ask {
+                series: 2,
+                above: Some(16_505),
+                ..ALL
+            }),
+        ),
+    ]);
+}
+
+/// Recorded lost but for its end, then back, cut short and gone: the records together cover all of it.
+#[test]
+fn a_segment_recorded_lost_in_parts_before_and_after_it_was_back_is_no_hole() {
+    history(vec![
+        (Op::Remove(10_427), None),
+        (Op::Seal, None),
+        (Op::Tell(0, false), None),
+        (Op::Return(0), Some(ALL)),
+        (Op::Drop(11_742), None),
+        (Op::LosePart(53_730, false), Some(ALL)),
+    ]);
+}
+
+/// Beside a segment whose seal is cut off, one that left and is back since is no hole.
+#[test]
+fn a_reader_that_found_a_segment_gone_beside_a_damaged_one_is_whole_once_it_is_back() {
+    let one = Some(Ask { series: 1, ..ALL });
+    let mut ops = vec![
+        (Op::Damage(48_450, Part::Cut, 1_983), None),
+        (Op::Remove(44_440), one),
+        (Op::Return(0), None),
+    ];
+    let as_of = ops.iter().cloned().map(|(op, ask)| (op, ask, vec![]));
+    through_as_of(as_of.collect(), (4 << 20, None)).unwrap();
+    ops[2].1 = one;
+    history(ops);
+}
+
+/// The one back is not in the summary, and what decides was cut from it since: the listing says so.
+#[test]
+fn a_time_in_a_segment_that_is_back_and_cut_since_is_answered_as_a_new_reader_does() {
+    let ops = vec![
+        (Op::Remove(3_287), Some(Ask { series: 1, ..ALL }), vec![]),
+        (Op::Return(0), None, vec![]),
+        (Op::Damage(42_964, Part::Cut, 0), None, vec![(32_984, 0)]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
+}

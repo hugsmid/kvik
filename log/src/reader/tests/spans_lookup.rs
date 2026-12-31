@@ -21,6 +21,7 @@ use crate::writer::{
 };
 
 mod floor;
+mod recorded;
 pub(super) mod replaced;
 mod summary;
 mod vanished;
@@ -162,8 +163,11 @@ fn restore(w: Timed, generation: u32) -> (Timed, SetAside) {
     let Timed { w, clock, .. } = w;
     let end = w
         .sealed()
-        .last()
-        .map_or((generation - 1, 0), |&n| (n.generation, w.sequences(n).1));
+        .iter()
+        .rev()
+        .map(|&n| (n.generation, w.sequences(n).1))
+        .find(|end| end.1 > 0)
+        .unwrap_or((generation - 1, 0));
     let World {
         fs,
         log,

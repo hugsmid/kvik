@@ -710,6 +710,12 @@ impl Model {
             }
         }
         let stamp = self.stamp_in_force();
+        let known = self.disk.lost_ranges();
+        let new: Vec<(Position, Position)> = runs
+            .iter()
+            .filter(|r| !known.iter().any(|k| k.0 <= r.0 && r.1 <= k.1))
+            .copied()
+            .collect();
         for (from, to) in runs {
             let identity = self
                 .disk
@@ -733,5 +739,6 @@ impl Model {
             });
         }
         self.raise_floors();
+        self.resync_past(&new);
     }
 }

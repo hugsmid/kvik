@@ -131,7 +131,9 @@ impl Deliverer {
         let mut span = BACK_WINDOW;
         loop {
             let mut facts: Vec<(LogPos, i64, FactRow)> = Vec::new();
+            let mut hole = LogPos::default();
             let whole = read_window((ctx.dir, ctx.env), through, span, |events| {
+                self.latch.note_holes(events);
                 for e in events {
                     match e {
                         ReadEvent::Batch(b) => {
@@ -151,13 +153,17 @@ impl Deliverer {
                             }
                         }
                         ReadEvent::Void { above, .. } => facts.retain(|(p, _, _)| p <= above),
-                        ReadEvent::Hole { .. } => {}
+                        ReadEvent::Hole { last, .. } => hole = hole.max(*last),
                         ReadEvent::Corruption { .. } => {}
                     }
                 }
             })
             .ok_or(Unreadable)?;
             for (position, received_at, row) in facts.iter().rev() {
+                // A later one may have been in the hole: not known, as for keys that do not read.
+                if *position < hole {
+                    return Err(Unreadable);
+                }
                 let Some(c) = row.changed_at else {
                     return Ok(Some(*received_at));
                 };

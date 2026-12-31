@@ -352,6 +352,22 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12979 | `format.md` A.5, A.6, A.15; `format-chunk.md` C.11 | Undefined one-byte codes refused, a defined encoding on another column invalid (provisional, lead) |
 | Q-12980 | §5.4; Q-16 | A future fact that falls due after a restart is aged from its receipt (provisional, lead) |
 | Q-12981 | §5.4, §6; Q-16, Q-140 | An observed series reads fresh while the system clock is behind its receipt (provisional, lead) |
+| Q-13016 | §4 Overflow, Resync; `api.md` | What a consumer gets at a hole the compacted files serve (lead's default, open) |
+| Q-13017 | §4 Resync; `api.md` | How long a consumer waits at a hole that cannot be settled (lead's default, open) |
+| Q-13018 | §8 Corrupt block; Q-221, Q-951 | Whether the positions of an unlisted segment are a recorded loss (lead's default, open) |
+| Q-13019 | `format.md` A.14 `0x23` | The fields of the lost range of a file that is gone (lead's default, open) |
+| Q-13020 | §7 Readers; Q-7092, Q-7517 | History over positions that nothing holds and nothing explains (lead's default, open) |
+| Q-13021 | §3 Recovery; Q-7770 | An unseeded open over a listed segment that is gone (lead's default, open) |
+| Q-13246 | §8 Corrupt block; Q-221 | Which segments are never examined for a hole (lead's default, open) |
+| Q-13247 | `format.md` A.14 `0x23`; Q-13019 | When the loss of a file that is gone counts as recorded (lead's default, open) |
+| Q-13248 | §7 Readers; Q-13020 | Tests that pinned a hole at the bottom of the log as none, and what a generation's lowest segment tells once it left (lead's default, open) |
+| Q-13249 | §4 Resync | What the deliverer drops after its reader starts again (lead's default, open) |
+| Q-13250 | §3 Recovery; Q-937, Q-12742 | A damaged region past a segment's last batch that held no position (lead's default, open) |
+| Q-13251 | §3 Recovery; Q-12742 | Tests that pinned a loss at a segment's end as reported to the mark (lead's default, open) |
+| Q-13252 | §8 Corrupt block; Q-12736, Q-13018 | A test of the check on a store without the chunk job (lead's default, open) |
+| Q-13253 | §4 Overflow; `api.md` Live sessions | What live consumers and sessions do at a hole below the head (lead's default, open) |
+| Q-13254 | §7 Readers; Q-951, Q-1066, Q-12696 | A reader that took a fact from a segment that is then gone and recorded lost (ruled by the lead's default) |
+| Q-13255 | §7 Readers; Q-12937, Q-13248 | A segment recorded released that a reader cannot let go (lead's default, open) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -442,6 +458,10 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13804 | §6 Gates, Transitions; Q-13449 | The starts still judged under the writer's lock (provisional, lead) |
 | Q-13805 | §7 Readers; Q-13449 | The log reader of a gate's start (provisional, lead) |
 | Q-13806 | §6 Gates, Resume; Q-8153; Q-13449 | What a take after a long time away still costs (provisional, lead) |
+| Q-13841 | §8 Corrupt block; `format.md` A.14 `0x22`; Q-221 | The range of a damaged segment described as it stands (lead's default, open) |
+| Q-13842 | §11 Health; Q-221 | `SegmentDamaged` once a damaged segment is listed as it stands (lead's default, open) |
+| Q-13843 | §7 Release; Q-7101, Q-7102, Q-13248 | A released segment that is there below a released one that is gone (lead's default, open) |
+| Q-13844 | §7 Readers; Q-13254 | A gone segment recorded lost whose end nothing there tells (lead's default, open) |
 | Q-13856 | §5.6; Q-13773, Q-13775 | A query's lookup that returns facts of a recorded region reads its range once more (provisional, lead) |
 | Q-13857 | §5.6; Q-13776, Q-13579 | A reader process and a root over a loss it has not met (provisional, lead) |
 | Q-13858 | `format-tree.md` T.12 | Thirty-one bits for what a root leaves out (provisional, lead) |
@@ -1438,8 +1458,10 @@ its next file operation (a read is at most 1 MiB), so neither a start nor a shut
 the read under way; one not described when the writer stops is found again at the next start (the owner's ruling at
 the review of roadmap 6.3b; scenario: a stop in the first minutes of a run, with every sealed segment still queued,
 waited for a whole segment's read). (c) No description
-(`DescribeError`): the segment stays unnamed, nothing is written and no fault is set; a damaged file's hash is never
-taken as the hash at seal. A failure to open or read it (`DescribeError::Io`: a sharing violation, a descriptor limit,
+(`DescribeError`): the writer leaves the segment unnamed, writes nothing and sets no fault; a damaged file's hash is
+taken for its description only by the examination of a segment that holds back the listing, after its losses are
+recorded, and then says "these bytes, damaged as recorded" (Q-13841; before, such a segment was never listed, and with
+it none above). A failure to open or read it (`DescribeError::Io`: a sharing violation, a descriptor limit,
 a permission, an I/O error that may clear) is retried within the run, 10 s after the first failure and then twice as
 long each time up to 10 minutes (`DESCRIBE_RETRY_INTERVAL`, `DESCRIBE_RETRY_MAX`), at the writer's timer, so never
 in a busy loop: a retry time counts for the writer's next turn only while it could be handed out (none in flight, no
@@ -1447,7 +1469,7 @@ seal ready or running), and what closes that gate wakes the writer when it ends 
 roadmap 6.3b: a retry due while another description was reading spun the writer loop); the segment stays unlisted meanwhile, and health names it once the wait reaches its cap (Q-640). Only a failed check
 (`NotSealed`, `Invalid`: header, trailer, end marker, `file_crc32c`) is damage: health is degraded by
 `Reason::SegmentDamaged { file_id }` (`api.md` Health; `spec.md` §8 Corrupt block, §11) while the writer runs, and
-raised again at each start until a description succeeds: a damaged unlisted segment is damaged data, held degraded
+raised again at each start until a record lists the segment: a damaged unlisted segment is damaged data, held degraded
 like a `data_lost` (Q-124 (a)) but ended by repair, not by an acknowledgement (the owner's rulings on (c), at the
 review of roadmap 6.3b; scenario for the retry: an open refused for a sharing error was reported as a damaged segment
 for the rest of the run, while the same error on a seal is `SealBlocked` and retried, A.13). `log/tests/seal_hash.rs`:
@@ -1474,7 +1496,8 @@ lead's ruling at the re-check of roadmap 6.3b; scenario: a reason added to the l
 otherwise be dropped silently). `kvik/src/durable/mod.rs`
 `a_log_reason_the_mapping_does_not_name_stays_in_health_with_its_name`, through the `kvik-log` feature
 `unmapped-reason`, which only `kvik`'s tests enable.
-**Needed.** The damaged case handed to §8 Corrupt block (scrub, copy from deep, quarantine), with backup.
+**Needed.** The damaged case handed to §8 Corrupt block (scrub, copy from deep, quarantine), with backup. Its lost
+positions are recorded since Q-13018, and it is listed as it stands since Q-13841.
 
 ## Q-243 — `repair_done` under manual acknowledgement, across a restart
 Recorded by roadmap 8.5a.
@@ -9526,7 +9549,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-952 | A series directory and a loss found at or below its `through` | A.18: a derived file is a function of the kept log only while nothing at or below its `through` is lost. The writer's fold (`SeriesFold`) watches the latch: on a closed range the latch takes that starts at or below what the fold has taken (folded or waiting) it stops, the run writes no further series directory, and the writer removes the series directories on disk (`SealHook::series_void`), so no file through the loss stays the newest. A store opening whose start found a loss that no lost range of the manifest holds continues no kept series directory and writes none in that run: it removes the family (Q-1002). The manifest's ranges are exempt for the rebuild's cost only: a file `kept_series` keeps was folded with every recorded range already lost, so continuing it gives the same entries. The latch hands on a region's closed range once, when the region is first met (`Latch::note`): a region met again holds no fact any reader still took, and a re-find after a restart's rebuild no longer stops the fold. Tests: `kvik/tests/derived.rs` `a_fact_found_lost_while_open_is_never_counted_by_a_series_directory_of_the_run`, `a_series_directory_counting_a_fact_found_lost_is_removed_while_the_store_idles`, `a_run_over_a_region_the_start_meets_and_no_lost_range_records_writes_no_series_directory`, `a_query_meeting_a_region_the_start_met_adds_no_loss_and_the_run_writes_no_series_directory`; `kvik/src/durable/derived/tests.rs` `a_loss_found_ahead_of_the_fold_leaves_it_whole_and_one_behind_it_stops_it`; `kvik/src/durable/loss/tests.rs` `closed_ranges_are_handed_out_once_per_reader_and_an_empty_one_or_a_region_met_again_never` |
 | Q-925 | `late` when the lateness reference cannot be read | §2.2 `late`, §11 Health; `api.md` Health (settled by the owner's ruling of 2026-11-18, option (a), as built). Scenario: after a loss found while open, a series has no newer reference fact; the read of older facts (Q-924) meets damage no scanning reader has reported, or cannot read the log, and finds no reference fact, so the first clause of `late` cannot be decided: the facts that would decide it are neither in memory nor readable. Ruling: the reading is not late by that clause, so the fact may lack a `late` flag the durable fixes would have set, and it is counted in `LocalDataUnreadable { readings }` (`Plan::reference_unread`), once whichever checks went unmade; that field's meaning widens from "duplicate check unmade" to "a check unmade for want of local data" (spec §2.2, `api.md` Health). `kvik/src/durable/ingest/tests/losses.rs` `a_reading_whose_reference_cannot_be_read_is_not_late_and_is_counted`, `a_reference_fact_an_incomplete_read_finds_proves_lateness_and_none_found_is_not_late_and_counted`; `kvik/tests/durable_losses_open.rs` `a_reading_with_its_key_and_reference_unreadable_is_counted_once` |
 | Q-928 | Damage to a batch of the kept log that the store's own reader finds at a query | §3 Recovery rule 2, §11 Health (Q-200) (settled by the owner's ruling of 2026-11-18, as built). Scenario: a store is opened again and a batch its start read (the kept log) is damaged; the durable fixes kept every fact the start read, so the store went on showing the fact, reported no loss and dropped a replay until the next start; bounded memory cannot show a fact whose bytes are gone. Ruling: a query reads the batch with the store's own reader, which finds the damage as any scanning reader does, and the latch takes it like any other find: `DataLost`, not yet recorded, the fact no longer shown and a replay recorded (Q-200's main rule, sooner). With no query the store does not read the batch again: `losses()` does not find it, and a replay of a fact whose key is in the recent window is dropped until the next start records the loss; outside the window its lookup meets the damage and it is recorded unchecked (Q-750). Q-200's limit says so. `kvik/tests/durable_losses.rs` `damage_to_the_kept_log_is_found_by_the_stores_first_read_of_it`, `a_replay_of_a_fact_of_the_damaged_kept_log_is_dropped_while_its_key_is_in_the_window`; the `Kept` place of `kvik/tests/durable_losses_open.rs` `a_loss_found_while_open_decides_as_a_restart_over_it_does`; `kvik/tests/slow_path.rs` `a_region_a_consumer_met_first_is_no_longer_counted_once_the_process_reports_it`, whose process reports the region by a query of the kept log |
-| Q-951 | A sealed segment missing with no record naming its removal | `api.md` Health; `log/src/reader/pass.rs` `check_recent` (settled by the owner's ruling of 2026-11-18: the limit stands until roadmap 6.3b). Scenario: sealed segments A, B and C; B holds acknowledged facts; B disappears and no manifest record names its removal, which today is a fault, since nothing in the tree removes a sealed segment yet. Ruling: option (a), as built. A caught-up reader whose newest returned batch lies in B checks that batch at its next call, and B gone under either extension is `SegmentMissing`; it lasts for that reader until the store, or the reader process, is restarted, as the reader keeps that batch as its newest, so every later call fails: `LossesUnknown` for the loss watch at every poll, `NotAvailable` for every query. Sound because recovery deletes only segments holding no batch in use, and a seal only renames. A fresh reader, a reader that never stood in B and the next start stay silent, passing over B as over a segment recovery deleted (Q-852), until the removal records of roadmap 6.3b exist, since only they separate a removal from a fault; a lost range over the gap in positions (option (b)) would ask for acknowledgement of what a later version calls a retirement. The same fault is therefore reported or not by where each reader stood. Edge: after a removed segment a reader passed over, a damaged region at the head of the next segment takes its first position from the last batch read before it (`loss::Finder`), so its report and closed range take in B's positions, and with no batch after it in its segment the report runs to the mark read (Q-937): too wide, never too narrow; the closed range ends at the next batch, which a query still shows. `log/tests/reader.rs` `a_caught_up_reader_whose_newest_batch_segment_is_gone_reports_it_missing`, `a_reader_that_found_its_newest_batch_segment_gone_fails_every_later_call_until_reopened`; `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`, `a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_found`, `a_region_after_a_removed_segment_is_reported_from_the_removed_positions` |
+| Q-951 | A sealed segment missing with no record naming its removal | `api.md` Health; `log/src/reader/pass.rs` `check_recent` (settled by the owner's ruling of 2026-11-18: the limit stands until roadmap 6.3b). Scenario: sealed segments A, B and C; B holds acknowledged facts; B disappears and no manifest record names its removal, which today is a fault, since nothing in the tree removes a sealed segment yet. Ruling: option (a), as built. A caught-up reader whose newest returned batch lies in B checks that batch at its next call, and B gone under either extension is `SegmentMissing`; it lasts for that reader until the store, or the reader process, is restarted, as the reader keeps that batch as its newest, so every later call fails: `LossesUnknown` for the loss watch at every poll, `NotAvailable` for every query. Sound because recovery deletes only segments holding no batch in use, and a seal only renames. A fresh reader, a reader that never stood in B and the next start stay silent, passing over B as over a segment recovery deleted (Q-852), until the removal records of roadmap 6.3b exist, since only they separate a removal from a fault; a lost range over the gap in positions (option (b)) would ask for acknowledgement of what a later version calls a retirement. The same fault is therefore reported or not by where each reader stood. Edge: after a removed segment a reader passed over, a damaged region at the head of the next segment takes its first position from the last batch read before it (`loss::Finder`), so its report and closed range take in B's positions, and with no batch after it in its segment the report runs to the mark read (Q-937): too wide, never too narrow; the closed range ends at the next batch, which a query still shows. `log/tests/reader.rs` `a_caught_up_reader_whose_newest_batch_segment_is_gone_reports_it_missing`, `a_reader_that_found_its_newest_batch_segment_gone_fails_every_later_call_until_reopened`; `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`, `a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_found`, `a_region_after_a_removed_segment_is_reported_from_the_removed_positions` Changed since: a reader that meets the gap notes it, and the positions become a recorded loss once the examination has looked twice (Q-13018); history over them fails until then (Q-13020). |
 | Q-810 | What the manifest's layout of a compacted file may repeat from the file | `docs/format-compacted.md` B.1 Description (settled by the lead at the review of roadmap 6.2a1: description field 10, positions per generation, verified by the writer and checked by the reader at open; field 13, `complete`; both in `Layout`) |
 | Q-797 | The layout of a compacted segment | `docs/format-compacted.md` B.1, B.2 (decided by the lead for the compaction track, applied by roadmap 6.2a1: a chunk's directory follows its blocks; at most 64 blocks a chunk; the chunk index at the file's tail; the chunk index object an extraction carrying the segment's length and hash, with the ranged read of the segment's tail as fall-back. Reason: the writer streams, and one local file per segment halves small files, syncs and crash states on a card) |
 | Q-802 | A chunk's value bounds | `docs/format-compacted.md` B.1 Bounds (decided by the lead for the compaction track, applied by roadmap 6.2a1: IEEE 754 total order without NaN and a `has_nan` flag; decimals at the chunk's highest stored scale; no bounds rather than saturated ones. `chunk/src/file/stats.rs`) |
@@ -10401,10 +10424,18 @@ repair.
 **Settled.** `fill` probes the missing id under the two neighbours' generations, then under each generation between them (Q-7537).
 
 ## Q-7515 — What the store does with a log reader's `Hole`
-Lead, durability. Open.
+Lead, durability. Settled (Q-13016 to Q-13018).
 The log reader now reports an unexplained hole between segments as `ReadEvent::Hole` (RC-8). The store's loss latch does not take it yet: tests pin that a removed segment with no record is passed over with no loss (Q-951), and that stays until removal records exist.
 **Provisional default (recommended).** Every store consumer ignores `Hole`; the latch takes it once removals are recorded.
-**Settle by.** The removal records of the roadmap (6.3b).
+**Measured with every consumer ignoring it.** Segment 2 of four, harmed while the store was closed. Its body zeroed, no
+compaction: history lacks its fact without an error, no loss, a consumer catching up skips the fact untold. Its body
+zeroed, compacted: history is whole, health `Ok`, the consumer skips the fact untold. The file gone, no compaction:
+history is `NotAvailable` for good, health `Ok`, no loss, the consumer skips it untold. The file gone, compacted: history
+is whole, health `SegmentUnreadable`, and the consumer gets nothing, live facts included.
+**Settled.** Every reader of the store that meets a hole notes it in the latch, apart from the losses, and the
+examination decides what it is (Q-13018, Q-13246); a lookup names the hole it met. The deliverer
+takes one that the compacted files serve as a released prefix (Q-13016) and has a consumer wait at any other (Q-13017).
+**Settle by.** Settled.
 
 ## Q-7516 — Continuity across a generation change (answers Q-7462)
 Lead, durability. Settled (Q-7536, Q-7537).
@@ -10414,17 +10445,25 @@ The `base_sequence` check runs within a generation only (Q-7004). A missing one-
 **Settled.** A generation a restore record claims starts at 1 (its reset stamp, `format.md` Restore), and the reader's `set_aside` ends name it, so a restored generation's first segment is checked against 1 as generation 0's is (Q-7536); the missing generation is found by `fill` (Q-7462).
 
 ## Q-7517 — Which segment pairs a range read judges
-Lead, durability. Open.
+Lead, durability. Settled (Q-13020).
 A range read does not scan every segment, so it judges a pair only when the lower one is sealed with a valid trailer (its last sequence) and the upper one's header is valid. A segment opened by a recovery entry is not told by its header; its gap is explained by the lost range the start records for the entry.
 **Provisional default (recommended).** As built; a pair without a trailer is not judged (the pass still judges it).
 A region the caller holds lost at the upper segment's head suppresses the judgement of the whole gap before it, whatever its size: a damaged head with a missing segment before it reads as complete. Narrow, accepted until RC8a compares the region's positions.
-**Settle by.** Release review (RC8a).
+**Settled.** A segment without a trailer is scanned by every lookup that may need it, and its end is then that of its
+good batches, or the position before its base with none; so a truncated segment is whole but for its lost tail, and one
+with only its trailer bad is whole. The gap below the lowest segment is judged as a pair's is, from the end of the
+released prefix. A segment not read to its end, or whose upper neighbour's header does not read, is still not judged, nor
+is the end of an older generation. A region beside a gap that the caller holds lost keeps the read complete, and the
+lookup names the gap as a hole all the same.
 
 ## Q-7545 — A tailing reader's `Hole` and the loss latch (Q-7535)
-Lead, durability. Settled for RC4b (Q-7535).
+Lead, durability. Settled for RC4b (Q-7535); the latch takes holes since (Q-7515).
 RC-8 says a standing hole met by the tailing pass is reported to the loss latch; the reader reports `ReadEvent::Hole` and every store consumer drops it (Q-7515), because two tests pin no loss and `Health::Ok` after an unrecorded removal (Q-951). At the store a hole under a tailing reader is therefore still silent; range reads notice (incomplete, then `NotAvailable`).
 **Provisional default (recommended).** Accepted for RC4b. RC8a takes `Hole` into the latch in `loss/finder.rs`, where removals gain records, and changes those two tests on purpose. Set-aside batches no longer raise holes, which that step needs.
-**Settle by.** RC8a.
+**Settled.** Every reader that meets a hole notes it, and its positions are a recorded loss once two looks agree
+(Q-13018). The two tests are changed on purpose: `a_removed_segment_no_reader_stands_in_becomes_a_loss_and_later_damage_is_still_found`
+and `a_region_after_a_removed_segment_is_reported_from_the_removed_positions`, whose loss now ends below the next batch
+(Q-12742).
 
 ## Q-7546 — What `Verified` and `Gone` keep
 Lead, durability. Open.
@@ -15799,7 +15838,11 @@ later batch is read, the lost range is closed at the mark's last position, not a
 it are reported lost and leave queries of that run until the loss is recorded and the store opened again. Older than
 the recording of lost ranges, which names only the described positions. **Provisional default (recommended).** The scan
 stays as it is here; the range should be closed at the segment's described end, or at the next segment's base, in a
-change of its own with a test that damages the last batch. **Settle by.** The next change to the start's scan.
+change of its own with a test that damages the last batch. **Settled.** It was so for a scan that reads to the mark too:
+a batch 4 damaged at a segment's end, with 5 to 7 sound above it, was reported as 4 to 7, where the reader's own hole
+says 4 to 4. The next batch or hole that a read returns after the region ends the loss, in its report as well as in the
+range closed; a region still open where the scan stops ends there, and one wholly above that is left to the start's pass.
+Pinned as `a_damaged_last_batch_ends_at_the_next_segments_base`.
 
 The same scan's count of regions (`LocalDataUnreadable`) is not lowered when a region is recorded or found whole later
 in that run, nor is the delivery reader's: health names it until the next start. Kept as it is. Pinned for the first by
@@ -16997,6 +17040,47 @@ compares lists of segments, and such a read still ends; it is safe to make again
 such a lookup too passes over what lies at or below its lower bound.
 **Settle by.** Settled.
 
+## Q-13016 — What a consumer gets at a hole the compacted files serve (lead)
+Lead, API. A consumer's next position lies in a hole of the log that ends at or below what the compacted files cover.
+**Provisional default (recommended).** One `resync`, `CursorBehindLog`, at the head, and live facts go on, as for a
+released prefix; its facts are not replayed from the compacted files.
+**Settle by.** A consumer that needs the replay.
+
+## Q-13017 — How long a consumer waits at a hole that cannot be settled (lead)
+Lead, API. A copy that may come, an I/O error or a cache that cannot be dropped can hold the examination up without end.
+**Provisional default (recommended).** One hour, the wait for a copy, counted from the record of the finding, or from the
+first note in this run without one; then the `resync` of Q-13016.
+**Settle by.** The copy fetched from a backup.
+
+## Q-13018 — Whether the positions of an unlisted segment are a recorded loss (lead)
+Lead, durability. A sealed segment that no manifest record names is gone, or lacks positions (Q-221 (c), Q-951).
+**Provisional default (recommended).** Yes, once two looks at least 10 s apart agree, for a sealed segment that is not the
+mark's and has no seal or description on its way (Q-13246). This ends the silence of Q-951, and gives the damaged
+unlisted segment of Q-221 (c) its lost range; where the store lists its segments it is then described (Q-13841).
+The store's readers take the damaged end of a segment before the mark's for such a hole and not for a region
+(`ReaderConfig::ends_as_holes`), since a region is said lost at the first look.
+**Settle by.** Review.
+
+## Q-13019 — The fields of the lost range of a file that is gone (lead)
+Lead, format. A lost range names a file, an offset, a length and a cause.
+**Provisional default (recommended).** The lowest file id between the neighbours, offset and length 0, and the cause
+corruption. A cause of its own would be refused by the parsers already released.
+**Settle by.** The next change of the format.
+
+## Q-13020 — History over positions that nothing holds and nothing explains (lead)
+Lead, API. A lookup meets a hole: between two segments, after a segment without a trailer, or below the lowest one.
+**Provisional default (recommended).** Every range of the lookup is incomplete until the positions are recorded lost,
+released or served by the caller: nobody knows which series and times they held. A listed segment gone from the bottom
+of the log counts as released only by its residence record (Q-7092). It costs every read that reaches the log, for as
+long as the hole is not settled. A position as of a time is judged alike over the segments it read.
+**Settle by.** The wait for a copy, once a backup can say that it has none.
+
+## Q-13021 — An unseeded open over a listed segment that is gone (lead)
+Lead, durability. Such an open is refused where a segment lies below the gone one, or a definition went with it, and
+nothing offers a way on.
+**Provisional default (recommended).** It stays refused, with the segment named in the error.
+**Settle by.** A store met in that state.
+
 ## Q-13723 — A summary of sealed segments that begins at a lower bound (lead)
 Lead, reads. A read of the facts the compacted files do not cover yet asks the log only above the positions they
 cover. A new reader's first such lookup read the index of every kept segment, about 2 s warm at a year of seals
@@ -17067,6 +17151,10 @@ A read of a range no longer meets damage below what the compacted files cover, a
 lookup of `latest`, which asked the log with no bound, take the damage as lost. Those lookups ask above C(g) too
 (Q-4046), so they are whole whether a read came first or not. Pinned as
 `damage_in_a_compacted_log_segment_leaves_chunk_reads_and_lookups_whole`.
+A new reader is incomplete above a bound below the lowest segment of a generation, too, where a segment there is lost
+beside a prefix released in that generation and then in a newer one: the older prefix's end is no longer known
+(Q-13453), and what is below that segment is a hole. Pinned as
+`a_segment_lost_above_a_prefix_released_in_two_generations_leaves_a_hole_below_the_lowest`.
 **Settle by.** With Q-13723.
 
 ## Q-13725 — An estimate over a summary that begins at a lower bound (lead)
@@ -18005,8 +18093,8 @@ under the segment's sealed name has changed, or when Q-13452 says so, and maps i
 elsewhere than the reader knew: whatever read met it, the reader forgets the old last sequence, the gaps it had found
 covered after it and the segment's index, and a range lookup judges the gap up to the next segment again. One that
 recorded losses do not cover leaves every range incomplete, at that call and at each later one, as in a new reader
-(RC-8). Where the new file's trailer or the next segment's header does not read, the gap is not judged, as in a new
-reader (Q-7517). Damage in the new file leaves incomplete, in that call too, only the ranges that the new file's index
+(RC-8). Where the next segment's header does not read, the gap is not judged, as in a new reader; where the new file's
+trailer does not, its end is the one the lookup's scan found (Q-7517). Damage in the new file leaves incomplete, in that call too, only the ranges that the new file's index
 says it may touch. A lookup of a store in which nothing changed opens and reads the same as before. Pinned, completeness
 included, as `a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks`,
 `a_lookup_that_mapped_a_live_segment_finds_the_same_facts_once_a_start_seals_it_shorter`,
@@ -18015,6 +18103,159 @@ included, as `a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_ins
 `a_range_beside_the_damage_of_a_replaced_segment_is_complete_at_once` and
 `a_lookup_of_an_unchanged_store_opens_and_reads_the_same_the_second_time`.
 **Settle by.** Settled.
+
+## Q-13246 — Which segments are never examined for a hole (lead)
+Lead, durability. The writer may still act on a segment that looks damaged or gone.
+**Provisional default (recommended).** Those whose seal waits, runs or is blocked, those whose description waits, runs or
+is to be tried again, and those of the mark and in use. A segment described and not yet taken is examined: without a
+compaction nobody takes the descriptions. So is one whose description found no file: it is tried again for ever.
+**Settle by.** Review.
+
+## Q-13247 — When the loss of a file that is gone counts as recorded (lead)
+Lead, durability. Regions are recorded once a lost range holds their bytes, and a file that is gone has none.
+**Provisional default (recommended).** A hole is recorded once lost ranges of the log hold its positions, whatever file
+and bytes they name; a loss of a compacted file does not count.
+**Settle by.** Review.
+
+## Q-13248 — Tests that pinned a hole at the bottom of the log as none (lead)
+Lead, reads. Three tests of the log's reader held that a lookup is complete though the lowest segment is gone with no
+record: `a_listed_prefix_that_is_gone_is_released_with_or_without_its_record`,
+`a_listing_that_missed_the_lowest_segment_is_taken_again` and
+`a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over`.
+**Provisional default (recommended).** Changed with Q-13020: the first is now `the_lowest_listed_segment_gone_is_a_hole`,
+the last `a_vanished_segment_nothing_was_taken_from_is_a_gap_in_the_middle_and_at_the_bottom`. Two of the store's that
+pinned the same are changed with them: `a_lowest_segment_a_read_took_nothing_from_is_not_available_once_removed` and
+`a_read_of_several_passes_ends_when_a_segment_vanishes_between_them`.
+
+What a living reader makes of the lowest segment it holds of a generation, against the walk and a new reader:
+
+| The lowest segment | New reader | Living reader |
+|---|---|---|
+| is there | names the hole below it, if its header reads | the same |
+| left, and one of its generation is there above it | judges by that one | the same |
+| left with none of its generation there, recorded released | whole, and says the release | `Released` once (Q-12937), then the same |
+| the same, but it cannot be let go (Q-13255) | whole, and says the release | the hole, incomplete |
+| was let go in the same lookup, with a released one, while an earlier generation's stays | judges by the lowest that is there | the same, by the lowest it still holds |
+| left with none there and no record, no fact taken from it | whole, no hole | the same |
+| the same, a fact taken from it | whole, no hole | the hole, incomplete: it knows that facts stood there (Q-1066) |
+
+So a segment that left tells a living reader no more than a new one is told, unless a fact was taken from it. Pinned as
+`a_lowest_segment_gone_below_a_released_generation_leaves_no_hole`,
+`a_hole_below_a_released_generation_stands_until_its_segments_leave`,
+`segments_gone_with_no_record_above_a_released_one_leave_no_hole`,
+`a_released_segment_that_cannot_be_let_go_is_not_said_at_every_lookup`,
+`a_released_segment_let_go_beside_one_that_stays_is_said_once`,
+`a_segment_let_go_while_one_that_stays_is_judged_leaves_its_generation_to_the_next` and
+`the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_from_it`.
+**Settle by.** Review.
+
+## Q-13249 — What the deliverer drops after its reader starts again (lead)
+Lead, durability. To pass a segment that is gone, the deliverer replaces its log reader with one started after it, which
+may return batches that were taken before.
+**Provisional default (recommended).** Batches that end at or below the last position read are dropped, with the voids
+and the damaged regions counted before; the first batch above it ends that.
+**Settle by.** Review.
+
+## Q-13250 — A damaged region past a segment's last batch that held no position (lead)
+Lead, durability. A segment without a trailer ends in bytes that do not read, and the next segment begins at the position
+after its last batch: the region lost nothing. The read learns that only at the next batch, once the region is a find.
+**Provisional default (recommended).** The report keeps the end it was found with, the mark's last position, as before; its
+closed range is empty, so no fact is taken from an index. Dropping the find would leave the region in no report, and a
+lookup over it `NotAvailable` with nothing to say why.
+**Settle by.** The next change to how a read hands on its regions.
+
+## Q-13251 — Tests that pinned a loss at a segment's end as reported to the mark (lead)
+Lead, durability. `damage_inside_a_loss_reported_too_wide_reaches_the_stores_reader_and_its_replay_is_recorded` built its
+wide report from a damaged last batch of a sealed segment, which now ends below the next batch (Q-12742).
+**Provisional default (recommended).** It is `damage_above_a_loss_at_a_segments_end_reaches_the_stores_reader_and_its_replay_is_recorded`,
+with both losses at their own ends; the wide report is still held by a test of the latch.
+**Settle by.** Review.
+
+## Q-13252 — A test of the check on a store without the chunk job (lead)
+Lead, durability. `a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file` damages a listed segment
+that compacted files hold, on a store whose chunk job does not run. Nothing examined such a segment, so health named it
+for as long as the store ran. The examination now runs there too, decides, and health without a backup names no covered
+segment (Q-12736).
+**Provisional default (recommended).** The test attaches a backup, with which health names the segment before the
+decision and after it; its other assertions stand.
+**Settle by.** Review.
+
+## Q-13253 — What live consumers and sessions do at a hole below the head (lead)
+Lead, API. A hole that the writer's own reads pass lies below batches already at hand for the consumers and sessions that
+are live.
+**Provisional default (recommended).** A live consumer turns to catch-up from the hole's first position, and so waits
+there or passes it as any other does (Q-13016, Q-13017). A live session on the tail shared by the sessions of a reader is
+told that it lagged, goes on above the hole, and is told of the gap when the loss is recorded; one that reads the log for
+itself ends its round with the error until the loss is recorded, or lags over a hole the compacted files serve. A session
+that waited would hold up a tail that others share, and it has the lag to go by, where a consumer has only its position.
+**Settle by.** Review.
+
+## Q-13254 — A reader that took a fact from a segment that is then gone and recorded lost (lead)
+Lead, reads. Once a lookup has taken a fact from a segment, a later one that needs it stays incomplete while it is gone
+(Q-1066, Q-12696), also after its positions are recorded lost: in the running store too, the series it held are
+`NotAvailable` until the reader is opened again. A segment damaged in place reads again once its loss is recorded.
+**Ruled (lead's default).** The reader lets the segment go once recorded losses hold every position it can have held:
+from its first, or where that is not known from the end of what is there below it, up to the next segment there. That is
+the rule by which a pass goes on (Q-13146). While one position is unrecorded, or either end cannot be told, it stays
+missed as before, and so does the mark's own segment. The next call answers without the facts that are gone, and the
+loss is named by the reports; a read of several passes that was under way ends (Q-12936). Pinned as
+`a_series_read_from_a_gone_segment_answers_again_once_its_loss_is_recorded`,
+`a_series_read_from_a_gone_segment_stays_unavailable_while_a_position_is_unrecorded` and
+`a_vanished_segment_facts_were_taken_from_is_forgotten_once_its_loss_is_recorded`.
+**Settle by.** Settled.
+
+## Q-13255 — A segment recorded released that a reader cannot let go (lead)
+Lead, reads. A reader keeps a segment that is recorded released and gone while one beside it is gone with no record and
+had a fact taken from it, or while what stands beside them does not read. With a hole below that segment, every lookup
+of this reader is incomplete where a new reader's is whole and says the release.
+**Provisional default.** As it stands, until the reader is opened again: the reader still counts the segment as held, so
+a whole answer would leave the release unsaid.
+**Settle by.** The next change to how a reader forgets segments that are gone.
+
+## Q-13841 — The range of a damaged segment described as it stands (lead)
+Lead, durability. A damaged segment that no record lists is described after its losses (`spec.md` §8 Corrupt block).
+Its range may come from its neighbours alone, or from its own blocks where they read. Scenario: a recovery entry left out
+the positions between two segments, which are a possible loss with no lost range; the range by the neighbours would
+record them as `data_lost` of the damaged segment.
+**Provisional default (recommended).** Its own header's first position and its trailer's last; where the header does
+not read, the trailer's first, else the end described below it plus one, or 1 in generation 0; where the trailer does
+not read, the position before what follows: the next readable header above, or the first verified batch of a segment
+whose header does not read. With no batch above, the lower segment takes every position up to the next header and the
+upper one has no range. Where neither its header nor its trailer reads and another segment may have been between it
+and the one described below it (their file ids are not neighbours), the positions below its first verified batch are
+recorded lost with no bytes: a recovery gap cannot be told there from a segment that is gone, whose positions the
+range would otherwise claim in silence. Positions that live undamaged compacted files serve are not recorded lost.
+Where nothing says the first position (a restored generation with nothing described below, no header, trailer or
+batch), it stays unlisted.
+**Settle by.** Review.
+
+## Q-13842 — `SegmentDamaged` once a damaged segment is listed as it stands (lead)
+Lead, API. The log writer raises the reason when its description fails and never looks again.
+**Provisional default (recommended).** It stays until the writer stops: the segment is damaged still. The next start
+describes no listed segment, so it is not raised again; the recorded loss speaks for the positions that are gone.
+**Settle by.** The rebuild of a damaged segment from its verified batches.
+
+## Q-13843 — A released segment that is there below a released one that is gone (lead)
+Lead, reads. Two neighbours of an older generation are recorded released, the upper one is gone and the lower one is
+there. A new reader that is given every restored end answers `Released` at every lookup: it says the release for the gap
+above the lower one, and lets nothing go by it.
+**Provisional default (recommended).** As it stands; no store leaves this state. A release records the
+lowest sealed segments of the current generation, up to 256 in one record (Q-12875), then removes them from the lowest
+up, and syncs the directory after each before it removes the next. A failed
+removal is tried again on the same segment, and after a failed sync that process releases nothing more (Q-7101). A start
+syncs the directory before it reads it, and a segment that a power loss brings back is the lowest again and is removed
+again (Q-7102). A restore writes a manifest that names no segment released. That leaves removal by hand, or a device
+that loses a removal after it reported a later sync of the directory done; in the current generation the next release
+then removes the lower one. Pinned as `no_crash_of_a_release_leaves_a_released_segment_below_one_that_is_gone`,
+`no_second_crash_after_a_removal_not_synced_leaves_one_below_one_that_is_gone` and
+`a_restored_stores_manifest_names_no_released_segment`.
+**Settle by.** Review.
+
+## Q-13844 — A gone segment recorded lost whose end nothing there tells (lead)
+Lead, reads. Q-13254 judges a gone segment by the next one there. The last segment of an older generation has none of its
+generation above it, and one whose name a copy of another segment took is not absent.
+**Provisional default (recommended).** The reader goes on missing it until it is opened again, as before Q-13254.
+**Settle by.** The first loss recorded of such a segment.
 
 ## Q-13452 — What counts as a changed end for a map taken before its segment was sealed (lead)
 Lead, reads. Q-13152 compares the length at which a lookup reached a segment's end. A map taken while the mark was in the

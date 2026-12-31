@@ -411,6 +411,7 @@ fn a_failed_residence_write_becomes_the_stores_write_failure() {
     let fault = Arc::new(Mutex::new(None));
     let published = Published::default();
     let mut m = StoreManifest {
+        latch: Arc::default(),
         appender: appender(&r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),
@@ -482,6 +483,7 @@ fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
     let fault = Arc::new(Mutex::new(None));
     let published = Published::default();
     let mut m = StoreManifest {
+        latch: Arc::default(),
         appender: appender(&r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),

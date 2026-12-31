@@ -9,6 +9,7 @@ use kvik_log::writer::Position as LogPos;
 
 use super::{Deliverer, before, next};
 use crate::durable::loss::ServedRanges;
+use crate::durable::manifest::log_pos;
 use crate::durable::read::chunks::Chunks;
 use crate::durable::saved::describes;
 use crate::env::Env;
@@ -20,11 +21,7 @@ use crate::env::Env;
 pub(super) struct GateLosses(Box<[(LogPos, LogPos)]>);
 
 fn bounds(l: &LostRange) -> (LogPos, LogPos) {
-    let pos = |(generation, sequence)| LogPos {
-        generation,
-        sequence,
-    };
-    (pos(l.first), pos(l.last))
+    (log_pos(l.first), log_pos(l.last))
 }
 
 impl GateLosses {
@@ -74,6 +71,7 @@ impl Deliverer {
             Some(s) => s.first_unserved(first, last),
             None => Some(first),
         });
+        self.told_at_start(&lost.iter().map(bounds).collect::<Vec<_>>());
         for l in lost {
             let (first, last) = bounds(l);
             let described = self

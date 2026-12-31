@@ -18,6 +18,7 @@ use kvik_log::store::MANIFEST;
 use kvik_log::writer::Position as LogPos;
 
 use super::pmap::PMap;
+use crate::durable::manifest::segment_findings;
 
 mod held;
 mod live;
@@ -49,6 +50,8 @@ pub(crate) struct Chunks {
     withheld: Arc<[(LogPos, LogPos)]>,
     /// Ranges of the compacted files recorded lost and listed again since, retired or not (Q-13257).
     back: Arc<[(LogPos, LogPos)]>,
+    /// The ranges of log segments with an uncleared finding of damage, each with the wall time of its record.
+    findings: Arc<[((LogPos, LogPos), i64)]>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -114,7 +117,10 @@ impl Chunks {
         through: Option<BTreeMap<u32, u64>>,
     ) -> Result<Self, Unreadable> {
         let Some(through) = through else {
-            return Ok(Self::origin(epoch));
+            return Ok(Chunks {
+                findings: segment_findings(c).into(),
+                ..Self::origin(epoch)
+            });
         };
         // A live file a file-scoped loss names reads as retired, for every user.
         let lost: BTreeSet<FileRef> = c.lost_files().map(|l| l.file).collect();
@@ -140,6 +146,7 @@ impl Chunks {
             through,
             withheld: withheld_of(c),
             back: back_of(c),
+            findings: segment_findings(c).into(),
             witness: None,
         })
     }
@@ -300,6 +307,15 @@ impl Chunks {
         &self.back
     }
 
+    /// When the first record that a segment holding a position of `first..=last` is damaged or gone was written.
+    pub(crate) fn found_at(&self, first: LogPos, last: LogPos) -> Option<i64> {
+        self.findings
+            .iter()
+            .filter(|((a, z), _)| *a <= last && first <= *z)
+            .map(|(_, at)| *at)
+            .min()
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
@@ -310,11 +326,6 @@ impl Chunks {
     /// Whether log segment `file_id` lies wholly at or below C(g): live compacted files serve its positions.
     pub(crate) fn below(&self, file_id: u64) -> bool {
         self.below.get(&file_id).is_some()
-    }
-
-    /// The generation of log segment `file_id` when it lies wholly at or below C(g).
-    pub(crate) fn below_in(&self, file_id: u64) -> Option<u32> {
-        self.below.get(&file_id).copied()
     }
 
     /// The spans of positions above `above` and at or below `upto` that are above C(g), each as an exclusive lower

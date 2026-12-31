@@ -4,7 +4,9 @@
 
 mod finder;
 mod held;
+mod holes;
 mod in_parts;
+mod recorded;
 mod regions;
 pub(crate) mod reports;
 mod served;
@@ -19,8 +21,9 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, TAIL};
 use kvik_log::writer::Position as LogPos;
 
-pub(crate) use finder::{Find, Finder};
+pub(crate) use finder::{Ended, Find, Finder};
 pub(crate) use held::Served;
+pub(crate) use holes::Hole;
 pub(crate) use in_parts::InParts;
 pub(crate) use regions::{Regions, recorded_holds};
 pub(crate) use reports::{Reported, Reports, StepError};
@@ -71,6 +74,8 @@ struct State {
     bell: Option<Arc<Bell>>,
     /// Times the marks; without one they are of time zero.
     clock: Option<Arc<dyn Clock>>,
+    holes: holes::Holes,
+    recorded: recorded::Recorded,
 }
 
 impl State {
@@ -163,6 +168,18 @@ impl Latch {
                 s.standing.changed();
             }
             hold(&mut s.found, l);
+        }
+    }
+
+    /// Ends losses that a part of a read left open where the next part of it found their end; one that has grown since
+    /// keeps its own (Q-12742).
+    pub(crate) fn narrow(&self, ended: &[Ended]) {
+        let mut s = self.lock();
+        for e in ended {
+            let own = |l: &&mut LossReport| l.first == Some(e.first) && l.last == Some(e.was);
+            if let Some(l) = s.found.iter_mut().find(own) {
+                l.last = Some(e.last);
+            }
         }
     }
 
@@ -272,6 +289,13 @@ impl Latch {
     /// The segments a read found a region in.
     pub(crate) fn found_segments(&self) -> Vec<u64> {
         self.lock().regions.segments().collect()
+    }
+
+    /// The spans of the regions found in segment `file_id`.
+    pub(crate) fn found_spans(&self, file_id: u64) -> Vec<(u64, u64)> {
+        let s = self.lock();
+        let of = s.regions.spans().filter(|r| r.0 == file_id);
+        of.map(|(_, a, z)| (a, z)).collect()
     }
 
     /// Forgets the regions and losses found in segment `file_id`, for this latch and, through [`Finder::follow`],
@@ -639,6 +663,8 @@ pub(crate) fn merge(
     into.sort_by_key(|l| (l.identity, l.kind == LossKind::PossibleLoss));
 }
 
+#[cfg(test)]
+mod end_tests;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]

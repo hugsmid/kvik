@@ -167,7 +167,7 @@ impl Deliverer {
         loop {
             let rt = self.consumers.get(name)?;
             let mut at = rt.behind?;
-            if rt.paused || rt.dormant {
+            if rt.paused || rt.dormant || rt.owed.is_some_and(|t| ctx.mono < t) {
                 return None;
             }
             let limit = rt.resume.unwrap_or(self.head);
@@ -179,7 +179,7 @@ impl Deliverer {
                 Ok(Catch::Wait) => return None,
                 Ok(Catch::Read(_)) if waits && just_failed(failed) => return None,
                 Ok(Catch::Read(job)) => return Some(job),
-                Err(Unread::Failed) => {
+                Err(Unread::Failed(_)) => {
                     let rt = self.consumers.get_mut(name).expect("looked up above");
                     rt.read_failed = Some(Instant::now());
                     return None;
@@ -188,9 +188,17 @@ impl Deliverer {
                     self.behind_log(name, ctx);
                     return None;
                 }
+                Err(Unread::Owed { last, found_at }) => {
+                    if self.wait_over(last, found_at, ctx) {
+                        self.behind_log(name, ctx);
+                    } else {
+                        self.wait_at_hole(name, ctx);
+                    }
+                    return None;
+                }
             };
             let rt = self.consumers.get_mut(name).expect("looked up above");
-            rt.read_failed = None;
+            (rt.read_failed, rt.owed) = (None, None);
             let mut view = match rt.view.take() {
                 Some((p, v)) if p == at => v,
                 _ => self.view_before(at),
@@ -318,8 +326,8 @@ impl Deliverer {
         }
     }
 
-    /// A consumer whose position is in a released segment: a resync at the head with the state now, never a replay
-    /// from a later position (chunk track design §6.2 C3e1, X-7).
+    /// A consumer whose position only the compacted files hold, or that waited long enough at a hole (Q-13016,
+    /// Q-13017): a resync at the head with the state now, never a replay from a later position (X-7).
     fn behind_log(&mut self, name: &str, ctx: &Ctx<'_>) {
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
@@ -329,6 +337,7 @@ impl Deliverer {
             .behind
             .and_then(|b| self.resets.range(b..).map(|(_, f)| *f).min());
         rt.behind = None;
+        rt.owed = None;
         rt.view = None;
         rt.reset_open = false;
         let at = self.head;

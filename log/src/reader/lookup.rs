@@ -19,6 +19,7 @@
 use std::collections::BTreeMap;
 
 use super::files::read_at_full;
+use super::hole::{LookupHole, Scanned};
 use super::lost_tail::{ToMark, Unsealed, Until};
 use super::{LogReader, ReaderError};
 use crate::batch::{BatchRead, Refusal, SegmentIdentity, read_batch_in, read_batch_in_unjudged};
@@ -111,6 +112,9 @@ pub struct Lookup {
     /// How many segments this reader has found gone with no record of it, or may have passed over
     /// ([`LogReader::lookup_within`] only): two lookups that answer one read must agree on it (Q-12936).
     pub vanished: u64,
+    /// A hole met in the log, for the caller to have it examined; it is told also where `complete` holds, as the caller
+    /// holds its positions lost.
+    pub hole: Option<LookupHole>,
 }
 
 /// What the facts of one lookup may take: the records the facts' vector has room for and each kept text, so that
@@ -396,7 +400,9 @@ impl LogReader {
         };
         let first = facts.len();
         let mut map = self.caches.take_map(file_id);
-        let before_mark = query.mark_file == 0 || file_id < query.mark_file;
+        // No segment of an older generation is written, whatever its id (a restored store).
+        let before_mark =
+            query.mark_file == 0 || file_id < query.mark_file || n.generation < query.generation;
         let settled = matches!(limit, ScanLimit::End) && before_mark;
         let key = Ended {
             len,
@@ -495,12 +501,22 @@ impl LogReader {
             // Another lookup may have mapped it afresh since, or its index be gone (Q-13455).
             moved |= query.planned_end.is_some_and(elsewhere);
         }
+        let held = |(f, a, z)| (query.lost)(f, a, z) || (query.lost)(f, a, TAIL);
+        let sealed_at_end = || {
+            let index = self.caches.index.get(&file_id);
+            !moved && index.is_some_and(|c| c.value.is_some())
+                || n.sealed && trailer_of(&*f).is_some()
+        };
+        if ended && (map.end.is_some() || !sealed_at_end()) {
+            let own = map.batches.iter().rfind(|b| b.generation == n.generation);
+            let region = map.regions.last().copied();
+            let region = region.filter(|r| own.is_none_or(|b| r.0 >= b.end));
+            let tail = lost_ends[0].or(region.map(|(a, z)| (file_id, a, z)));
+            self.note_end(n, &*f, &map, tail.is_some_and(held));
+        }
         let moved = Some(n).filter(|n| moved && settled && n.sealed);
         let whole = read.is_some()
-            && lost_ends
-                .iter()
-                .flatten()
-                .all(|&(f, a, z)| (query.lost)(f, a, z) || (query.lost)(f, a, TAIL))
+            && lost_ends.iter().flatten().all(|&l| held(l))
             && map.regions.iter().all(|&(a, z)| {
                 (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
             });
@@ -515,6 +531,7 @@ impl LogReader {
 mod append;
 mod as_of;
 mod caches;
+mod ends;
 mod estimate;
 mod floor;
 mod gaps;

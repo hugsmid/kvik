@@ -80,6 +80,7 @@ fn a_broken_reader_drops_what_it_found_when_a_later_loss_takes_it() {
         file_id: sealed_names(&r).last().unwrap().file_id,
         span: (0, u64::MAX - 1),
         closed: (log_pos(taken), log_pos(taken)),
+        open: false,
     }]);
     reader.refresh().unwrap();
     assert_eq!(value(&live(&reader, ids[0])), note(0, "QUIET-0"));

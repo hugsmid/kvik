@@ -61,6 +61,7 @@ mod low_mark_tests;
 #[cfg_attr(not(test), allow(dead_code))]
 mod manifest;
 mod open;
+mod pass_missing;
 #[cfg(test)]
 mod pause;
 #[cfg(test)]

@@ -679,6 +679,7 @@ pub(in crate::durable) fn a_find(g: u32, first: u64, last: u64) -> crate::durabl
         file_id: 1,
         span: (0, 1),
         closed: (at(first), at(last)),
+        open: false,
     }
 }
 

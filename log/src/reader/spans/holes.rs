@@ -105,6 +105,19 @@ impl SealedSpans {
         (below, above)
     }
 
+    /// The lowest slot present of each generation.
+    pub(in crate::reader) fn lowest_of_each(&self) -> Vec<u32> {
+        let mut out: Vec<(u32, u32)> = Vec::new();
+        for e in &self.extents {
+            if out.iter().all(|&(g, _)| g != e.generation)
+                && let Some(slot) = (e.slot..e.slot + e.count).find(|&k| self.is_present(k))
+            {
+                out.push((e.generation, slot));
+            }
+        }
+        out.into_iter().map(|(_, slot)| slot).collect()
+    }
+
     /// The slots whose index does not read.
     pub(in crate::reader) fn opaque(&self) -> Vec<u32> {
         self.opaque.keys().copied().collect()
@@ -205,6 +218,39 @@ impl SealedSpans {
             Some(n) => self.note(&end, n.generation, n.file_id, above.unwrap_or(0)),
         }
         self.settle(room)
+    }
+
+    /// Forgets a slot whose segment was released though the one below it is gone and stays. What a release passed is no
+    /// gap; the gap after the released segment is then the one after the slot below, of its generation, which may hold
+    /// a segment missing with no record.
+    pub(in crate::reader) fn let_go(
+        &mut self,
+        slot: u32,
+        room: &mut dyn FnMut(usize) -> bool,
+    ) -> Pushed {
+        let Some(n) = self.name(slot).filter(|_| self.is_present(slot)) else {
+            return Pushed::Taken;
+        };
+        let below = self.neighbours(slot).0.and_then(|k| self.name(k));
+        let Some(below) = below.filter(|b| b.generation == n.generation) else {
+            return self.forget(slot, (None, None), room);
+        };
+        let after = self.holes.iter().find(|h| h.prev == n.file_id).copied();
+        let end = self.end.filter(|e| e.file_id == n.file_id);
+        let pushed = self.forget(slot, (None, None), room);
+        if matches!(pushed, Pushed::Full) {
+            return pushed;
+        }
+        let prev = below.file_id;
+        if let Some(h) = after {
+            let at = self.holes.partition_point(|o| o.file_id < h.file_id);
+            self.holes.insert(at, Hole { prev, ..h });
+        }
+        if let Some(e) = end {
+            let file_id = prev;
+            self.end = Some(End { file_id, ..e });
+        }
+        pushed
     }
 
     /// Forgets a slot whose segment is gone with no record of it. The gap is then between its neighbours: from past

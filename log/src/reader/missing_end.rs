@@ -259,7 +259,7 @@ impl LogReader {
                 continue;
             }
             if let Some(n) = held.newest(g)
-                && self.sealed_last(n)?.is_some_and(|last| end <= last)
+                && self.trailer_end(n)?.is_some_and(|last| end <= last)
             {
                 continue;
             }

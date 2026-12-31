@@ -151,7 +151,8 @@ impl Sources {
                 c.start_unreadable.clone(),
             )
         };
-        for file_id in unreadable {
+        // Holes, until the records speak for them (Q-13018).
+        for file_id in unreadable.into_iter().chain(r.latch.unreadable_holes()) {
             let u = Reason::SegmentUnreadable { file_id };
             if !out.contains(&u) {
                 out.push(u);

@@ -29,6 +29,8 @@ enum Op {
     Lose(u16),
     /// The same with a loss that is short by its first position or, if set, its last.
     LosePart(u16, bool),
+    /// Records the positions of a removed segment lost: all, or all but the last, or what an earlier such record left.
+    Tell(u16, bool),
     /// Replaces a sealed segment by one without its last batch, recorded lost.
     Drop(u16),
     /// Damages a byte of a sealed segment, in the part of it given.
@@ -46,6 +48,10 @@ enum Part {
     Batches,
     Index,
     Trailer,
+    /// Everything past the header, zeroed.
+    Body,
+    /// The file ends early.
+    Cut,
 }
 
 /// The series, by bit, and the facts whose event times and positions bound a lookup.
@@ -63,6 +69,8 @@ fn op() -> impl Strategy<Value = Op> {
         3 => Just(Part::Batches),
         2 => Just(Part::Index),
         1 => Just(Part::Trailer),
+        1 => Just(Part::Body),
+        1 => Just(Part::Cut),
     ];
     prop_oneof![
         3 => (1u8..4, 1u8..100, prop_oneof![3 => Just(0u16), 1 => 0u16..2_000])
@@ -74,6 +82,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => any::<u16>().prop_map(Op::Return),
         3 => any::<u16>().prop_map(Op::Lose),
         1 => (any::<u16>(), any::<bool>()).prop_map(|(n, last)| Op::LosePart(n, last)),
+        1 => (any::<u16>(), prop::bool::weighted(0.8)).prop_map(|(n, all)| Op::Tell(n, all)),
         2 => any::<u16>().prop_map(Op::Drop),
         2 => (any::<u16>(), part, any::<u16>()).prop_map(|(n, p, at)| Op::Damage(n, p, at)),
         1 => Just(Op::Restore),
@@ -118,6 +127,10 @@ struct History {
     returned: BTreeSet<u64>,
     /// Removed with all of it recorded lost.
     lost: BTreeSet<u64>,
+    /// Of the removed ones, the first and last position that a record of their loss left out.
+    short: BTreeMap<u64, (u64, u64)>,
+    /// What the manifest records lost of each segment; it stays so when the segment is back.
+    recorded: BTreeMap<u64, Vec<(u64, u64)>>,
     /// The positions of batches a segment was replaced without.
     cut: BTreeSet<Position>,
     damaged: BTreeSet<u64>,
@@ -136,6 +149,8 @@ impl History {
             away: BTreeMap::new(),
             returned: BTreeSet::new(),
             lost: BTreeSet::new(),
+            short: BTreeMap::new(),
+            recorded: BTreeMap::new(),
             cut: BTreeSet::new(),
             damaged: BTreeSet::new(),
             dropped: BTreeSet::new(),
@@ -219,7 +234,6 @@ impl History {
     }
 
     fn apply(mut self, op: Op) -> History {
-        self.settle();
         let sealed = self.w.sealed();
         match op {
             Op::Write(calls, facts, late) => {
@@ -258,6 +272,7 @@ impl History {
                     self.away.insert(n.file_id, (n, bytes));
                     remove(&self.w, &[n]);
                     self.removed.insert(n.file_id);
+                    self.short.remove(&n.file_id);
                     self.returned.remove(&n.file_id);
                 }
             }
@@ -278,17 +293,30 @@ impl History {
                     let of = of.filter(|f| !self.cut.contains(&f.at));
                     let of: Vec<u64> = of.map(|f| f.at.sequence).collect();
                     let (first, last) = (of[0], of[of.len() - 1]);
-                    let (range, into) = match op {
-                        Op::LosePart(_, true) => ((first, last - 1), &mut self.removed),
-                        Op::LosePart(..) => ((first + 1, last), &mut self.removed),
-                        _ => ((first, last), &mut self.lost),
+                    let (range, left) = match op {
+                        Op::LosePart(_, true) => ((first, last - 1), Some(last)),
+                        Op::LosePart(..) => ((first + 1, last), Some(first)),
+                        _ => ((first, last), None),
                     };
                     if range.0 <= range.1 {
-                        record_lost_in(&self.w.fs, n.generation, n.file_id, range);
+                        self.record(n.generation, n.file_id, range);
                     }
+                    let into = match left {
+                        Some(at) => {
+                            self.short.insert(n.file_id, (at, at));
+                            &mut self.removed
+                        }
+                        None => &mut self.lost,
+                    };
                     into.insert(n.file_id);
                     self.returned.remove(&n.file_id);
                     remove(&self.w, &[n]);
+                }
+            }
+            Op::Tell(k, all) => {
+                let gone: Vec<u64> = self.removed.iter().copied().collect();
+                if !gone.is_empty() {
+                    self.tell(*pick(k, &gone), all);
                 }
             }
             Op::Drop(k) => {
@@ -331,7 +359,38 @@ impl History {
                 self.facts = facts;
             }
         }
+        // A write may have filled a segment: two readers compared must not meet it before and after its seal.
+        self.settle();
         self
+    }
+
+    fn tell(&mut self, id: u64, all: bool) {
+        let of = self.facts.iter().filter(|f| f.file_id == id);
+        let of: Vec<Position> = of.map(|f| f.at).filter(|p| !self.cut.contains(p)).collect();
+        let (first, last) = (of[0], of[of.len() - 1]);
+        let held = self.short.remove(&id);
+        let mut span = held.unwrap_or((first.sequence, last.sequence));
+        if !all && span.0 < span.1 {
+            self.short.insert(id, (span.1, span.1));
+            span.1 -= 1;
+        } else {
+            self.removed.remove(&id);
+            self.away.remove(&id);
+            self.lost.insert(id);
+        }
+        self.record(first.generation, id, span);
+    }
+
+    fn record(&mut self, generation: u32, id: u64, span: (u64, u64)) {
+        record_lost_in(&self.w.fs, generation, id, span);
+        self.recorded.entry(id).or_default().push(span);
+    }
+
+    /// Whether the fact's segment is gone and the manifest records its position lost.
+    fn known_lost(&self, f: &Written) -> bool {
+        let of = self.recorded.get(&f.file_id).into_iter().flatten();
+        let mut of = of.filter(|(a, z)| (*a..=*z).contains(&f.at.sequence));
+        self.gone(&f.file_id) && of.next().is_some()
     }
 
     fn damage(&self, n: SegmentName, part: Part, at: u16) {
@@ -342,6 +401,16 @@ impl History {
             Part::Batches => crate::header::HEADER_LEN..index,
             Part::Index => index..index + len as usize,
             Part::Trailer => bytes.len() - END_MARKER_LEN - 40..bytes.len(),
+            Part::Body => {
+                let zeros = vec![0; bytes.len() - crate::header::HEADER_LEN];
+                return self.w.fs.poke(&path, crate::header::HEADER_LEN, &zeros);
+            }
+            Part::Cut => {
+                let room = bytes.len() - crate::header::HEADER_LEN;
+                let len = crate::header::HEADER_LEN + usize::from(at) * 8 % room;
+                let f = self.w.fs.open(&path, crate::fs::OpenMode::ReadWrite);
+                return f.unwrap().set_len(len as u64).unwrap();
+            }
         };
         let at = range.start + usize::from(at) % range.len();
         self.w.fs.poke(&path, at, &[!bytes[at]]);
@@ -380,18 +449,17 @@ impl History {
             || below.is_some_and(|id| self.damaged.contains(&id))
     }
 
-    /// Whether nothing could tell that `file_id` is missing: no segment lies below it, or its neighbours' positions do
-    /// not say that there was one between them.
-    fn untold(&self, file_id: u64) -> bool {
+    /// Whether nothing could tell that positions of `file_id`, of `generation`, are missing: the segment above is of
+    /// another generation, its header may not read, a release above took what was below as well, or it was the lowest of
+    /// a generation whose restore these readers are not told of.
+    fn untold(&self, file_id: u64, generation: u32) -> bool {
         let sealed = self.w.sealed();
-        let below = sealed.iter().rev().find(|n| n.file_id < file_id);
         let above = sealed.iter().find(|n| n.file_id > file_id);
-        let of = |n: Option<&SegmentName>| n.map_or(self.generation, |n| n.generation);
-        let hurt = |n: &SegmentName| self.damaged.contains(&n.file_id);
-        below.is_none()
-            || of(below) != of(above)
-            || below.is_some_and(hurt)
-            || above.is_some_and(hurt)
+        let first = !(sealed.iter()).any(|n| n.file_id < file_id && n.generation == generation);
+        above.map_or(self.generation, |n| n.generation) != generation
+            || (first && generation > 0)
+            || above.is_some_and(|n| self.damaged.contains(&n.file_id))
+            || (first && self.released.iter().any(|&id| id > file_id))
     }
 }
 
@@ -504,11 +572,13 @@ fn look(
                 );
                 continue;
             }
-            if h.lost.contains(&id) || h.cut.contains(&f.at) {
+            if h.lost.contains(&id) || h.cut.contains(&f.at) || h.known_lost(f) {
                 continue;
             }
             let passed = walked.is_some_and(|c| c.complete[i]);
-            let missed = h.removed.contains(&id) && !took(&id) && (h.untold(id) || passed);
+            let untold = h.untold(id, f.at.generation);
+            let missed = (h.removed.contains(&id) && !took(&id) && (untold || passed))
+                || (h.damaged.contains(&id) && untold);
             prop_assert!(
                 missed || unmet(&id),
                 "{f:?} is missing from the complete range {w:?}"
@@ -579,7 +649,8 @@ fn check(h: &mut History, lives: &mut [Lives; 2], ask: Ask) -> Result<(), TestCa
             }
             if walked.complete[i] && !got.complete[i] {
                 let stood = l.took.iter().any(|id| h.held_back(id));
-                let hurt = !h.damaged.is_empty() && !(h.removed.is_empty() && h.lost.is_empty());
+                let hurt =
+                    !h.damaged.is_empty() && h.damaged.len() + h.removed.len() + h.lost.len() > 1;
                 // The new readers begin above the damage below the bound, where a summary that begins lower reads it.
                 let under = |id| within.above.is_some_and(|a| h.end_of(id) <= Some(a));
                 // The walk of one that stood begins lower too where it holds the end of a segment since cut short.
@@ -610,6 +681,16 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
     let want = h.w.reader().position_at(at, &NONE).unwrap();
     // Q-13453: a summary cannot note the gap a lost segment leaves beside one that no longer reads.
     let beside = h.lost.iter().any(|id| h.beside_untold(*id));
+    let sealed = h.w.sealed();
+    // A reader that holds the trailer of one zeroed since goes by it.
+    let own = |id: &u64| {
+        let of = sealed.iter().find(|n| n.file_id == *id);
+        of.map(|n| n.generation)
+    };
+    let ends = |id: &u64| {
+        (0..h.generation).any(|g| h.untold(*id, g)) || own(id).is_some_and(|g| h.untold(*id, g))
+    };
+    let told_apart = !h.damaged.iter().any(ends);
     for (k, l) in lives.iter_mut().enumerate() {
         let stood = l.took.iter().any(|id| h.held_back(id));
         let got = match find(l, at) {
@@ -617,14 +698,14 @@ fn check_as_of(h: &mut History, lives: &mut [Lives; 2], at: i64) -> Result<(), T
             Err(ReaderError::Released { .. }) if stood => continue,
             Err(e) => return Err(TestCaseError::fail(format!("{e:?}"))),
         };
-        if got.complete && want.complete && !l.unmet(h) {
+        if got.complete && want.complete && told_apart && !l.unmet(h) {
             prop_assert_eq!(got.position, want.position, "at {}", at);
             // A release below the answer may be the later record, which only the new reader has read.
             prop_assert_eq!(got.released.is_some(), want.released.is_some(), "at {}", at);
             prop_assert!(got.released <= want.released, "at {}", at);
         }
         // A gap above the answer, which a listing passes over.
-        let told = !h.removed.is_empty() || stood || (k == 0 && beside);
+        let told = !h.removed.is_empty() || stood || h.damaged.len() > 1 || (k == 0 && beside);
         prop_assert!(got.complete || !want.complete || told, "at {}", at);
     }
     Ok(())

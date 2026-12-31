@@ -10,7 +10,7 @@ use common::block_on;
 use common::durable::note;
 use common::world::World;
 use kvik::env::Fs;
-use kvik::{DeliveryKind, Funnel, Kind, Position, Select, SeriesSpec, Start, Store};
+use kvik::{DeliveryKind, Funnel, Kind, Position, ResyncCause, Select, SeriesSpec, Start, Store};
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::name::SegmentName;
 use kvik_log::scan::ScanLimit;
@@ -160,16 +160,26 @@ fn history(harm: Harm) -> Run {
     let at_start = registry_files(&w);
     let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
     let mut got = Vec::new();
-    while let Some(d) = c.try_next().unwrap() {
-        match &d.kind {
-            DeliveryKind::Fact(f) => got.push(Got::Fact(f.position, format!("{:?}", f.value))),
-            DeliveryKind::Resync(r) => got.push(Got::Resync {
-                at: d.position,
-                forget_above: r.forget_above,
-            }),
-            _ => {}
+    // At positions that are gone the consumer waits until their loss is recorded.
+    let mut resumed = false;
+    for _ in 0..4_000 {
+        while let Some(d) = c.try_next().unwrap() {
+            resumed |= matches!(&d.kind, DeliveryKind::Resync(r) if r.cause == ResyncCause::Resume);
+            match &d.kind {
+                DeliveryKind::Fact(f) => got.push(Got::Fact(f.position, format!("{:?}", f.value))),
+                DeliveryKind::Resync(r) => got.push(Got::Resync {
+                    at: d.position,
+                    forget_above: r.forget_above,
+                }),
+                _ => {}
+            }
+            block_on(c.confirm(d.id)).unwrap();
         }
-        block_on(c.confirm(d.id)).unwrap();
+        if resumed {
+            break;
+        }
+        w.clock.advance(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(3));
     }
     block_on(s.shutdown()).unwrap();
     drop(s);

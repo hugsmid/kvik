@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use kvik_log::content::Item;
 use kvik_log::manifest::LostRange;
-use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig as LogReaderConfig, ReaderError};
+use kvik_log::reader::{LogReader, ReadEvent, ReaderError};
 
 use super::LogClock;
 use super::by_id::ById;
@@ -25,6 +25,8 @@ use super::index::Index;
 use super::ingest::Decider;
 use super::keys::{LocalFacts, LogFacts};
 use super::loss::{Finder, Latch, Regions, Watch, recorded_holds};
+use super::pass_missing::{chunks_now, pass_missing};
+use super::reader::log_config;
 use super::seed::Seed;
 use crate::env::Env;
 use crate::health::SeriesStats;
@@ -59,17 +61,9 @@ pub(crate) struct Origin {
 
 /// A log reader of this process, its lease renewed at least every 30 minutes.
 pub(crate) fn log_reader(dir: &Path, env: &Env) -> Result<LogReader, ReaderError> {
-    let mut id = [0u8; 16];
-    env.entropy.fill(&mut id);
-    let mut cfg = LogReaderConfig::new(
-        dir,
-        env.fs.clone(),
-        Arc::new(LogClock::new(env.clock.clone())),
-        env.boot.current(),
-        id,
-    );
+    let clock = Arc::new(LogClock::new(env.clock.clone()));
+    let mut cfg = log_config(dir, env, clock);
     cfg.lease_refresh = Duration::from_secs(30 * 60);
-    cfg.set_aside = (*env.set_aside).clone();
     LogReader::open(cfg)
 }
 
@@ -125,12 +119,14 @@ pub(crate) fn read_origin(
             None => log_reader(dir, env)?,
         };
         if let Some(&(generation, file_id)) = past.last() {
-            through = reader.start_past(generation, file_id)?;
-            if through.is_none() {
+            let chunks = chunks_now(dir, env, &reader);
+            let Some(p) = pass_missing(&mut reader, file_id, &chunks, latch, None)? else {
                 return Err(ReaderError::SegmentMissing {
                     file_id: file_id + 1,
                 });
-            }
+            };
+            past.extend((file_id + 1..=p.run.file_id).map(|f| (generation, f)));
+            through = Some(p.run.last);
         }
         let generation = reader.state().generation;
         let last = past.last().copied();
@@ -204,6 +200,8 @@ pub(crate) fn read_kept(
     loop {
         let (u, more) = reader.refresh_some(part)?;
         let found = finder.apply(&u.events, u.state.durable);
+        latch.narrow(&finder.take_ended());
+        latch.note_holes(&u.events);
         if !found.is_empty() {
             latch.note(&found);
         }
@@ -262,6 +260,8 @@ pub(crate) fn read_whole(
     let events = update.events;
     let mut finder = Finder::default();
     let found = finder.apply(&events, update.state.durable);
+    latch.narrow(&finder.take_ended());
+    latch.note_holes(&events);
     if !found.is_empty() {
         latch.note(&found);
     }
@@ -408,6 +408,8 @@ impl Tail {
             return Err(GiveWay::Void);
         }
         let found = self.finder.apply(events, durable);
+        latch.narrow(&self.finder.take_ended());
+        latch.note_holes(events);
         let through = Position::new(self.through.generation, self.through.sequence);
         // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.
         if found

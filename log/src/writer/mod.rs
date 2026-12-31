@@ -44,6 +44,7 @@ pub mod fit;
 mod gather;
 mod generation;
 mod maint;
+mod on_way;
 mod options;
 mod pacing;
 mod queue;
@@ -654,7 +655,8 @@ pub struct LogWriter {
     seals: Vec<SealJob>,
     blocked: Vec<(SealJob, Duration)>,
     seal_blocked: BTreeSet<u64>,
-    sealing: usize,
+    /// The segments whose seals run.
+    sealing: BTreeSet<u64>,
     /// Sealed segments no manifest record listed at the start, described one at a time (Q-221 (b)).
     unlisted: VecDeque<SegmentIdentity>,
     /// The segment being described, with the wait that preceded this try (zero for the first).
@@ -665,6 +667,8 @@ pub struct LogWriter {
     damaged: BTreeSet<u64>,
     /// Unlisted segments whose retry wait has reached its cap without a read succeeding (Q-640).
     unreadable: BTreeSet<u64>,
+    /// Of the segments to describe, those whose file the last try did not find.
+    absent: BTreeSet<u64>,
     described: Vec<SealedFile>,
     disk: Disk,
     waiting: Option<Wait>,
@@ -803,12 +807,13 @@ impl LogWriter {
             seals: r.seals,
             blocked: Vec::new(),
             seal_blocked: BTreeSet::new(),
-            sealing: 0,
+            sealing: BTreeSet::new(),
             unlisted: r.unlisted.into(),
             describing: None,
             describe_retry: Vec::new(),
             damaged: BTreeSet::new(),
             unreadable: BTreeSet::new(),
+            absent: BTreeSet::new(),
             described: Vec::new(),
             disk: Disk::default(),
             waiting: None,
@@ -1044,7 +1049,7 @@ impl LogWriter {
             .partition(|(_, at)| *at <= now);
         self.blocked = wait;
         out.extend(due.into_iter().map(|(j, _)| j));
-        self.sealing += out.len();
+        self.sealing.extend(out.iter().map(SealJob::file_id));
         out
     }
 
@@ -1077,14 +1082,21 @@ impl LogWriter {
     /// The result of describing a segment [`LogWriter::take_unlisted`] handed out (Q-221 (c)). A failure to open or
     /// read it is tried again after [`DESCRIBE_RETRY_INTERVAL`], doubled at each further failure up to
     /// [`DESCRIBE_RETRY_MAX`]; once the wait reaches that cap health is degraded as [`Reason::SegmentUnreadable`]
-    /// until a read succeeds (Q-640). A segment that fails its checks stays unlisted, sets no fault and degrades
-    /// health as [`Reason::SegmentDamaged`] until the writer stops; the next start tries it again.
+    /// until a read succeeds (Q-640). A segment that fails its checks gets no description here, sets no fault and
+    /// degrades health as [`Reason::SegmentDamaged`] until the writer stops, also if it is listed as it stands
+    /// meanwhile (Q-13842); the next start tries it again if no record lists it.
     pub fn unlisted_done(&mut self, result: Result<SealedFile, DescribeError>, now: Duration) {
         let Some((id, waited)) = self.describing.take() else {
             return;
         };
         if !matches!(result, Err(DescribeError::Io(_))) {
             self.unreadable.remove(&id.file_id);
+        }
+        if matches!(&result, Err(DescribeError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            self.absent.insert(id.file_id);
+        } else {
+            self.absent.remove(&id.file_id);
         }
         match result {
             Ok(f) => self.described.push(f),
@@ -1118,7 +1130,7 @@ impl LogWriter {
         result: Result<SealedFile, SealError>,
         now: Duration,
     ) {
-        self.sealing = self.sealing.saturating_sub(1);
+        self.sealing.remove(&job.file_id());
         match result {
             Ok(f) => {
                 self.seal_blocked.remove(&job.file_id());
@@ -1153,7 +1165,7 @@ impl LogWriter {
 
     /// Whether seal jobs are ready to run or running; blocked seals waiting for their retry are not counted.
     pub fn seals_running(&self) -> bool {
-        !self.seals.is_empty() || self.sealing > 0
+        !self.seals.is_empty() || !self.sealing.is_empty()
     }
 
     fn check_disk(&mut self, now: Duration) {

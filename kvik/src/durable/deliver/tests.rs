@@ -61,7 +61,7 @@ fn a_reader_at_the_writers_durable_position_only_renews_its_lease_when_due() {
     };
     log.submit(alias(1)).unwrap().wait().unwrap();
     let clock = Arc::new(Manual::default());
-    let mut cfg = LogReaderConfig::new(
+    let mut cfg = kvik_log::reader::ReaderConfig::new(
         "s",
         Arc::new(fs.clone()),
         clock.clone(),

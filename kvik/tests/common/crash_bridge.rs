@@ -54,15 +54,16 @@ pub struct Told {
 
 impl Pair {
     pub fn new(name: &str) -> Pair {
-        Pair::with_records(name, None)
+        Pair::with_records(name, None, LogConfig::default().seal_interval)
     }
 
-    /// A pair whose durable side holds `records` for delivery (`World::delivery_records`).
-    pub fn with_records(name: &str, records: Option<usize>) -> Pair {
+    /// A pair whose durable side holds `records` for delivery (`World::delivery_records`) and seals after `seal`.
+    pub fn with_records(name: &str, records: Option<usize>, seal: Duration) -> Pair {
         // Q-10551: the mark is synced only where it must be on both sides, so a power loss can take batches.
         let mut w = World::quiet(&format!("bridge-{name}"));
         w.mark_sync = MarkSync::Interval(DAY);
         w.delivery_records = records;
+        w.seal_interval = seal;
         let m_clock = ManualClock::new(start());
         let mut env = Env::test(m_clock.clone());
         env.background_timers = false;
@@ -175,6 +176,58 @@ impl Pair {
             lost,
             reset,
         }
+    }
+
+    /// Waits until the durable log has sealed all it holds.
+    pub fn sealed(&self) {
+        let header = kvik_log::header::HEADER_LEN;
+        self.until("a seal", |p| {
+            let mut paths = p.w.fs.paths().into_iter();
+            paths.all(|f| {
+                f.extension().is_none_or(|e| e != "open")
+                    || p.w
+                        .fs
+                        .read(&f)
+                        .is_none_or(|b| b[header..].iter().all(|x| *x == 0))
+            })
+        });
+    }
+
+    /// The newest sealed segment but one, which holds only facts, is zeroed while the store runs. The model is told of
+    /// the loss once the durable store has recorded it.
+    pub fn lose(&self, ids: &[SeriesId]) {
+        let (d, m) = (positions(self.d(), ids), positions(self.m(), ids));
+        let losses = self.d().losses().len();
+        let path = newest_sealed_but_one(&self.w);
+        let header = kvik_log::header::HEADER_LEN;
+        let len = self.w.fs.read(&path).unwrap().len();
+        self.w.fs.poke(&path, header, &vec![0; len - header]);
+        self.until("the loss is recorded", |p| {
+            let read = |id: &SeriesId| {
+                let all = at(-1_000_000)..at(1_000_000);
+                let facts = p.d().reader().facts(*id, all, View::History);
+                facts.is_ok_and(|mut f| f.all(|f| f.is_ok()))
+            };
+            let whole = ids.iter().all(read);
+            whole && p.d().losses().get(losses).is_some_and(|l| l.recorded)
+        });
+        let l = self.d().losses().pop().unwrap();
+        let (first, last) = (l.first.unwrap(), l.last.unwrap());
+        let from = d.partition_point(|p| *p < first);
+        let to = d.partition_point(|p| *p <= last);
+        assert!(from < to, "the segment holds facts");
+        assert!(kvik::model_loses(&self.m_config.dir, m[from], m[to - 1]));
+    }
+
+    fn until(&self, what: &str, f: impl Fn(&Pair) -> bool) {
+        for _ in 0..4_000 {
+            if f(self) {
+                return;
+            }
+            self.advance(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        panic!("{what}");
     }
 
     fn fault_model(&mut self, fault: ModelFault) {
@@ -306,6 +359,13 @@ fn last_position(w: &World, store_id: [u8; 16], n: &SegmentName) -> Position {
         generation: n.generation,
         sequence: file.sequences.unwrap().1,
     }
+}
+
+fn newest_sealed_but_one(w: &World) -> std::path::PathBuf {
+    let sealed = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "kvl");
+    let mut all: Vec<_> = w.fs.paths().into_iter().filter(sealed).collect();
+    all.sort();
+    all.swap_remove(all.len() - 2)
 }
 
 /// Q-10552: the log's maintenance thread creates the segment ahead of use (a zero fill, its sync, a directory sync)

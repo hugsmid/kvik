@@ -946,6 +946,7 @@ mod alerts;
 mod bucket_check;
 mod bucket_objects;
 mod copy_source;
+mod damaged_listing;
 mod drill;
 mod gauge;
 mod quarantine;

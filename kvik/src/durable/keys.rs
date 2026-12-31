@@ -89,7 +89,11 @@ impl OnLog<'_> {
         let (lost, latch) = (self.lost, self.latch);
         let mark = latch.followed_by(self.reader);
         let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, mark, (f, a, z));
-        self.reader.lookup_within(wanted, &skipped, within)
+        let l = self.reader.lookup_within(wanted, &skipped, within)?;
+        if let Some(h) = l.hole {
+            latch.note_hole(h.into());
+        }
+        Ok(l)
     }
 
     fn skip(lost: &Regions, latch: &Latch, mark: usize, (f, a, z): (u64, u64, u64)) -> bool {

@@ -28,7 +28,7 @@ impl LogReader {
         met: &dyn Fn(u64, u64, u64),
     ) -> Result<Vec<WholeBatch>, ReaderError> {
         let mark = self.read_mark()?;
-        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        self.caches.keep_maps_under(&mark);
         if file_id > mark.file_id {
             return Ok(Vec::new());
         }

@@ -208,12 +208,8 @@ impl Caches {
     /// Drops the segment maps and the summary when the mark's reset stamp or generation differs from the last lookup's:
     /// a map taken under a mark whose update was later lost may pass over batches that are now different (Q-250,
     /// Q-1320), and a summary, segments that are.
-    pub(in crate::reader) fn keep_maps_under(
-        &mut self,
-        stamp: crate::mark::ResetStamp,
-        generation: u32,
-    ) {
-        let now = Some((stamp, generation));
+    pub(in crate::reader) fn keep_maps_under(&mut self, mark: &crate::mark::MarkSlot) {
+        let now = Some((mark.stamp, mark.generation));
         if self.under != now {
             let freed: usize = self.maps.values().map(|c| c.bytes).sum();
             self.maps.clear();

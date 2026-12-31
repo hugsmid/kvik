@@ -57,7 +57,7 @@ impl LogReader {
     }
 
     /// The first position past the segment present before `file_id` in its generation, as it ends now, or past the
-    /// released prefix below it; the generation's first where neither is.
+    /// released prefix below it or where the reader started; the generation's first where none is.
     fn first_after_below(
         &self,
         file_id: u64,
@@ -70,6 +70,9 @@ impl LogReader {
                 // An unsealed one has no last sequence.
                 let seal = self.read_seal(n, false).ok().flatten();
                 return Ok(seal.and_then(|s| s.last).map(past));
+            }
+            if self.past == Some((generation, id)) {
+                return Ok(Some(past(self.past_through)));
             }
             if released.segments.contains(&(generation, id)) {
                 let through = released.through.filter(|_| !released.unranged);

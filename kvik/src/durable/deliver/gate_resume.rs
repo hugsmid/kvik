@@ -381,10 +381,11 @@ impl Deliverer {
         if facts > self.gate_config.facts || until.saturating_sub(k.now) > self.gate_config.span {
             return Err(NoReplay::Bound);
         }
-        self.restore_items(from, ctx).map_err(|e| match e {
-            Unread::Below => NoReplay::Bound,
-            Unread::Failed => NoReplay::Unusable,
-        })?;
+        match self.restore_items(from, ctx) {
+            Ok(true) => {}
+            Err(Unread::Below) => return Err(NoReplay::Bound),
+            _ => return Err(NoReplay::Unusable),
+        }
         debug_assert!(self.items_from <= from);
         let mut view = self.view_before(from);
         let defs: BTreeMap<ConditionId, Gate> = view

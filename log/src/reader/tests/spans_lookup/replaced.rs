@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use super::summary::{look, whole};
 use super::*;
 use crate::batch::SegmentIdentity;
-use crate::reader::continuity::Judged;
 use crate::reader::tests::continuity::record_lost;
 use crate::reseal::plan;
 
@@ -132,10 +131,8 @@ fn the_end_of_a_replaced_segment_is_judged_again_without_a_summary() {
         for _ in 0..2 {
             assert!(whole(&look(&mut warm, &wanted)));
         }
-        assert!(matches!(
-            warm.range_hole(&w.sealed(), None, &NONE),
-            Ok(None::<Judged>)
-        ));
+        let hole = warm.range_hole(&w.sealed(), false, None, &NONE);
+        assert!(hole.unwrap().is_none());
     }
 }
 

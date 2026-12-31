@@ -6,6 +6,7 @@ use crate::durable::release_executor::Did;
 
 fn store_manifest(r: &Rig, fault: &Arc<Mutex<Option<kvik_log::writer::Fault>>>) -> StoreManifest {
     StoreManifest {
+        latch: Arc::default(),
         appender: appender(r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),

@@ -145,6 +145,10 @@ pub struct ReaderConfig {
     pub writer: Option<Watch>,
     /// The epoch the writer of this process announces after each manifest sync (Q-4511).
     pub published: Option<Published>,
+    /// Whether a pass gives the lost end of a segment before the mark's, in the mark's generation, as the
+    /// [`ReadEvent::Hole`] before the next segment, for a caller that looks at the files again before it takes the
+    /// positions as lost, and not as a [`ReadEvent::Corruption`].
+    pub ends_as_holes: bool,
 }
 
 impl ReaderConfig {
@@ -167,6 +171,7 @@ impl ReaderConfig {
             cut_max_age: LEASE_REFRESH,
             writer: None,
             published: None,
+            ends_as_holes: false,
         }
     }
 }
@@ -358,8 +363,8 @@ pub enum ReadEvent {
         /// of an unsealed segment before the mark's, else `None`.
         through: Option<u64>,
     },
-    /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8). Never those a
-    /// [`ReadEvent::Corruption`] at the end of a segment reports.
+    /// Positions between two segments, or below the lowest, that no segment present holds and nothing explains (RC-8).
+    /// Never those a [`ReadEvent::Corruption`] at the end of a segment reports ([`ReaderConfig::ends_as_holes`]).
     Hole {
         /// The segment after the hole.
         file_id: u64,
@@ -468,6 +473,8 @@ pub struct LogReader {
     view: View,
     /// The segment [`LogReader::start_past`] passed over, with every one before it; lookups pass over them too.
     past: Option<(u32, u64)>,
+    /// The sequence of the last position passed over with it.
+    past_through: u64,
     lost: Vec<LostRange>,
     scratch: Scratch,
     /// The manifest's lost ranges changed since [`LogReader::lost_ranges`] last took them.
@@ -538,6 +545,7 @@ impl LogReader {
             },
             view: View::default(),
             past: None,
+            past_through: 0,
             lost: Vec::new(),
             scratch: Scratch::default(),
             lost_stale: false,
@@ -686,56 +694,6 @@ impl LogReader {
             return Ok(true);
         }
         Ok(false)
-    }
-
-    /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
-    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645), for its
-    /// lookups too (Q-11700); returns the last position passed over. `None`, changing nothing, when that is not the
-    /// mark's generation, there is no later segment, one the manifest lists is absent before it (an id never used is
-    /// none) or its header cannot be read.
-    pub fn start_past(
-        &mut self,
-        generation: u32,
-        file_id: u64,
-    ) -> Result<Option<Position>, ReaderError> {
-        if self.view.generation.is_some() || self.view.taken != Position::default() {
-            return Ok(None);
-        }
-        let mark = self.read_mark()?;
-        if generation != mark.generation || file_id >= mark.file_id {
-            return Ok(None);
-        }
-        let Some((found, f)) = self.next_present(file_id, &mark)? else {
-            return Ok(None);
-        };
-        let next = found.file_id;
-        if next > file_id + 1 {
-            let (bytes, m) = self.manifest_now()?;
-            let listed = crate::manifest::listed_segments(&bytes, &m);
-            let absent = (generation, file_id + 1)..(generation, next);
-            if listed.range(absent).next().is_some() {
-                return Ok(None);
-            }
-        }
-        // An invalid header answers `None` here, as documented, not the search's error (Q-10842).
-        let Some(base) = self.segment_base(found, &*f)? else {
-            return Ok(None);
-        };
-        let after = Position {
-            generation: mark.generation,
-            sequence: base - 1,
-        };
-        self.view = View {
-            generation: Some(mark.generation),
-            file_id: next,
-            segment_generation: mark.generation,
-            taken: after,
-            floor: after,
-            ..View::default()
-        };
-        self.past = Some((generation, file_id));
-        self.caches.drop_slots();
-        Ok(Some(after))
     }
 
     /// Reads the mark and the manifest again before the first refresh, so that what a caller judges against
@@ -956,6 +914,7 @@ mod ahead;
 mod commits;
 mod continuity;
 mod files;
+mod hole;
 mod lease;
 mod lookup;
 mod lookup_at;
@@ -965,6 +924,7 @@ mod manifest;
 mod missing_end;
 mod named;
 mod pass;
+mod past;
 mod released;
 mod segments;
 mod spans;
@@ -974,9 +934,11 @@ mod tests;
 
 pub use ahead::sealed_past;
 pub use commits::CommitFind;
+pub use hole::LookupHole;
 pub use lookup::{
     FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, TAIL, Wanted, WholeBatch, Within,
 };
 pub use lookup_at::WantedAt;
 pub use manifest::{ManifestWitness, manifest_moved};
+pub use past::GoneRun;
 pub(crate) use segments::MAX_PROBES;

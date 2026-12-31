@@ -303,6 +303,22 @@ pub(crate) fn layered_at(log: &mut dyn LocalFacts, chunks: &ChunkFacts, keys: &[
     merge(log, chunks.at_on(view.as_ref(), keys))
 }
 
+/// As [`layered_at`], the facts of a series with `t` in `from..=to`, and whether every place that may hold one was read.
+pub(crate) fn layered_between(
+    log: &mut dyn LocalFacts,
+    chunks: &ChunkFacts,
+    series: u32,
+    (from, to): (i64, i64),
+) -> (Vec<FoundFact>, bool) {
+    let view = chunks.chunks();
+    let (a, ca) = match &view {
+        Some(c) => log.read_between_above(series, from, to, c),
+        None => log.read_between(series, from, to),
+    };
+    let (b, cb) = chunks.read_between_on(view.as_ref(), series, from, to);
+    (union(a, b), ca && cb)
+}
+
 /// The log body and the chunk body as one: facts by position, each once; unreadable in either is unreadable.
 #[derive(Debug)]
 pub(crate) struct Layered {
@@ -334,13 +350,7 @@ impl LocalFacts for Layered {
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
-        let view = self.chunks.chunks();
-        let (a, ca) = match &view {
-            Some(c) => self.log.read_between_above(series, from, to, c),
-            None => self.log.read_between(series, from, to),
-        };
-        let (b, cb) = self.chunks.read_between_on(view.as_ref(), series, from, to);
-        (union(a, b), ca && cb)
+        layered_between(&mut *self.log, &self.chunks, series, (from, to))
     }
 
     #[cfg(test)]
