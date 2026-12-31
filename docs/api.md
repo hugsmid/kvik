@@ -130,7 +130,8 @@ after it was recorded by default; under `Manual` by `acknowledge_losses`) or `ac
 corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592,
 Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep
 retired compacted files; `Stray`: a file under a released segment's name that is not that segment cannot be moved aside
-(Q-13690); `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
+(Q-13690), or is met at the unlink; `hash: <error>`: the segment's file cannot be read for the hash its release names;
+`NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -512,7 +513,8 @@ enum Live { Value(Fact), None, Unknown }
   rests on could not be read during this run, spec §2.4, Q-750) and the times needed to judge its age.
 - `start` gives the position before the start (spec §4 Resync): the last position for `Start::Now`, the position
   before the first fact at or after T for `Start::Time(T)` (over a released prefix, read from the compacted files'
-  commit times; `ConsumerError::NotAvailable` if one cannot be read), and for `Start::Position(point)`, which takes a
+  commit times; `ConsumerError::NotAvailable` if one cannot be read, or if the batch may lie in log positions that are
+  missing or damaged and not recorded lost), and for `Start::Position(point)`, which takes a
   `SavedPoint { position, stamp }` (spec §7 Readers, Reset stamp and saved points), the position, or the lower
   position it is void above; an unknown point refuses the registration with `ConsumerError::UnknownPoint`. A new
   consumer receives no resync and starts after that position, unless that position is below the kept log or in a hole
