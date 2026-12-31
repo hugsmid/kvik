@@ -22,6 +22,7 @@ in a shared 4-core virtual machine and are indicative only. The budgets are in
 | [chunks-step2-reads.md](chunks-step2-reads.md) | Reads over newly compacted files, before merges |
 | [chunks-step3-release.md](chunks-step3-release.md) | Store size a day with compacted log segments released |
 | [chunks-step4-merges.md](chunks-step4-merges.md) | The reads of step 2 with hour and day merges on |
+| [commit-times.md](commit-times.md) | The heap of a running store over 16 hours of batches |
 | [fanout.md](fanout.md) | The cost of push delivery as subscribers are added |
 | [fast-path.md](fast-path.md) | Provisional streams: scaling and reaction time before the sync |
 | [gate-seed-cost.md](gate-seed-cost.md) | How long a gate's start holds an emit back, by window, cadence and hold |

@@ -139,13 +139,19 @@ yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each, up 
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
 latest time and lateness reference, and the slow path's caches (8 MiB per reader for
 sealed segments' indexes and the maps of their batches, also during one lookup; a batch read again, or appended
-since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). Of a fixed size: the commit times of the newest 16,384 batches, about 0.4 MiB in each place that
-holds them (Q-13912): the deliverer, and a reader's index of facts once it has one. An older one, for the age of a
-consumer far behind or a start at a time, is read from the log. **Outside every bound:** the records kept for a consumer taken in this run from
-its cursor to the last position, which grow for as long as it is down or behind and are freed as it confirms; none
-are kept for one not taken in this run, whose take reads the log again (Q-1201). A start reads the whole log once, a part at a time (Q-752); the public
-`Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader, opened by the first
-`facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
+since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). Of a fixed
+size: the commit times of the newest 16,384 batches (up to 1,024 more between two trims), about 0.4 MiB in each place
+that holds them (Q-13912): the deliverer, and a reader's index of facts once it has one. An older one, for the age of a
+consumer far behind or a start at a time, is read from the log (`docs/measurements/commit-times.md`). Within
+`limits.delivery_memory`, however long a consumer is down or behind: the records kept for the consumers taken in this
+run, from the lowest cursor to the last position, the oldest leaving first and read from the log again when needed
+(Q-12516); they are freed as the consumers confirm, and none are kept for one not taken in this run, whose take reads
+the log again (Q-1201). They are counted at 224 bytes each; with one reading a batch they take up to a quarter more
+than the limit. Kept for as long as the process runs and growing with a store's changes and files, not with its
+batches: every registry and routing entry, the reset points and losses, one or a few per start, and a name and
+positions per log segment and compacted file. A start reads the whole log once, a part at a time (Q-752). **Outside
+every bound:** the public `Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader,
+opened by the first `facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
 routing change and at a clean shutdown are answered from the deliverer's held state (registry and per-series
 summaries) once it has taken every batch acknowledged when the call began; otherwise, as when the log cannot be read,
 the store's own reader answers, with its error. `losses` and `health` move the loss watch, a log reader of the
