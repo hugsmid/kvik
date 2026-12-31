@@ -139,19 +139,20 @@ impl Drop for Site {
 }
 
 impl Site {
-    fn config(&self) -> StoreConfig {
+    fn config(&self, seal_interval: Duration) -> StoreConfig {
         let mut env = Env::default();
         env.clock = Arc::new(self.clock.clone());
         let mut c = StoreConfig::new(&self.dir, "Etc/UTC")
             .create_if_missing(true)
             .env(env);
         c.log.segment_size = 16 << 20;
-        c.log.seal_interval = Duration::from_millis(50);
+        c.log.seal_interval = seal_interval;
         c
     }
 
+    /// The open store, which seals no segment by itself.
     fn open(&self) -> Store {
-        block_on(Store::open(self.config())).unwrap()
+        block_on(Store::open(self.config(Duration::from_secs(3_600)))).unwrap()
     }
 
     fn emit(&self, s: &Store, id: SeriesId, values: std::ops::Range<i64>) {
@@ -160,13 +161,18 @@ impl Site {
         }
     }
 
-    fn seal(&self, s: &Store) {
-        let sealed = s.stats().log.sealed_segments;
+    /// Seals what `s` wrote, and nothing less: the interval runs by the machine's clock, so it is short only in a run
+    /// that writes nothing.
+    fn seal(&self, s: Store) -> Store {
+        block_on(s.shutdown()).unwrap();
+        let sealer = self.config(Duration::from_millis(1));
+        let sealer = block_on(Store::open(sealer)).unwrap();
         until("no segment was sealed", || {
-            self.clock.advance(Duration::from_secs(1));
-            s.tick().unwrap();
-            s.stats().log.sealed_segments > sealed
+            sealer.stats().log.sealed_segments > 0
         });
+        block_on(sealer.shutdown()).unwrap();
+        self.clock.advance(Duration::from_secs(1));
+        self.open()
     }
 
     /// A closed store of four segments: `a` 0 and 1; `a` 2 and 3; `b` and `a` 4 and 5; `c` and `a` 6 and 7. The bucket
@@ -178,17 +184,17 @@ impl Site {
         let clock = ManualClock::new(start());
         let sink = Arc::new(MemSink::new());
         let site = Site { dir, clock, sink };
-        let s = site.open();
+        let mut s = site.open();
         let a = block_on(s.define_series(gauge(NAMES[0]))).unwrap();
         site.emit(&s, a, 0..2);
-        site.seal(&s);
+        s = site.seal(s);
         site.emit(&s, a, 2..4);
-        site.seal(&s);
+        s = site.seal(s);
         for (k, name) in (4..).step_by(2).zip(&NAMES[1..]) {
             let id = block_on(s.define_series(gauge(name))).unwrap();
             site.emit(&s, id, k..k + 2);
             site.emit(&s, a, k..k + 2);
-            site.seal(&s);
+            s = site.seal(s);
         }
         let id = s.reader().store_id();
         block_on(s.shutdown()).unwrap();
@@ -281,7 +287,7 @@ impl Site {
                 std::fs::remove_file(&p).unwrap();
             }
         }
-        let env = self.config().env;
+        let env = self.config(Duration::from_secs(3_600)).env;
         let restored = Store::restore_in(&self.dir, self.sink.clone(), KEY, RestoreMode::Full, env);
         let got = block_on(restored).unwrap();
         assert_eq!(got.restored_end.sequence, 3, "{got:?}");
