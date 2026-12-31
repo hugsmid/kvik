@@ -174,7 +174,7 @@ fn damage_in_the_restored_log_is_reported_where_it_is() {
 
 /// How the page cache of a running store is lost (`spec.md` §3 Recovery rules 1 and 3).
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Kill {
+enum Kill {
     /// A power loss: the next start has another boot identity.
     Reboot,
     /// The file system is remounted within the boot: rule 1's accepted limit is the last batch acknowledged.

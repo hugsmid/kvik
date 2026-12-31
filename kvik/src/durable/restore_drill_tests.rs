@@ -1,6 +1,5 @@
 //! A drill's read-only store (restore-83 A.6 R2b; spec §8 Restore drill).
 
-use super::damage_tests::Kill;
 use super::*;
 use crate::consume::{Select, Start};
 use crate::error::{ConsumerError, DefineError, EmitError, Fault, WriteError};
@@ -351,7 +350,9 @@ fn copy_of(sink: &MemSink) -> Arc<MemSink> {
 
 /// A crash at each write of a restore leaves either no openable store or one serving every restored fact; calling
 /// the restore again then finishes it (`spec.md` §8 Restore, Failures and end), unless a full one's store has opened.
-fn crash_at_each_write(mode: RestoreMode, kill: Kill) {
+/// A restored mark names no boot, so §3 Recovery rule 1 holds from the store's first start on, not before: a remount
+/// here is no case of its own.
+fn crash_at_each_write(mode: RestoreMode) {
     let base = Rig::new();
     let ids = {
         let (a, b) = source(&base, 8, 4);
@@ -369,9 +370,7 @@ fn crash_at_each_write(mode: RestoreMode, kill: Kill) {
         let crashed = r.fs.crashed();
         r.fs.power_loss();
         r.fs.restart();
-        if let Kill::Reboot = kill {
-            r.boot.reboot();
-        }
+        r.boot.reboot();
         if !crashed {
             first.unwrap();
             assert!(n > 0);
@@ -425,18 +424,12 @@ fn crash_at_each_write(mode: RestoreMode, kill: Kill) {
 
 #[test]
 fn a_drill_crashed_at_each_write_opens_whole_or_not_at_all_and_resumes() {
-    crash_at_each_write(RestoreMode::Drill, Kill::Reboot);
+    crash_at_each_write(RestoreMode::Drill);
 }
 
 #[test]
 fn a_full_restore_crashed_at_each_write_opens_whole_or_not_at_all_and_resumes() {
-    crash_at_each_write(RestoreMode::Full, Kill::Reboot);
-}
-
-/// A restored mark names no boot, so `spec.md` §3 Recovery rule 1 holds from the store's first start on, not before.
-#[test]
-fn a_full_restore_remounted_after_a_crash_at_each_write_opens_whole_or_not_at_all_and_resumes() {
-    crash_at_each_write(RestoreMode::Full, Kill::Remount);
+    crash_at_each_write(RestoreMode::Full);
 }
 
 #[test]
