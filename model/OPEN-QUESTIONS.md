@@ -18719,6 +18719,20 @@ note on a row that stays `ok`; a part above the mark stays an error. Pinned as
 **Reason.** Neither can be put right in a released binary, and no byte a store writes changes.
 **Settle by.** Decided for 1.0.
 
+## Q-13217 — How much CPU a reading may cost at 1.0 (owner)
+Owner, limits. The comparison benchmark asked for the lowest CPU a reading of all engines. kvik keeps a typed log, gates and
+deliveries that a key-value store does not, so the lowest is not a fair line.
+**Settled.** The callers' and the engine's CPU a reading is at most 2.0 times that of the best durable peer, by the medians of
+five rounds, at a home's rate (W0) and at twice that (W0x2). Measured: 189 µs a reading and 1.80 times at W0, 187 µs and 1.77
+times at W0x2; no round reached 2.0.
+
+## Q-13218 — How much memory a running store may hold at 1.0 (owner)
+Owner, limits. The whole resident size counts the binary's pages and the benchmark's own records, neither of them the store's
+use, and one figure says nothing of growth.
+**Settled.** Anonymous memory without the benchmark's own records is at most 64 MiB at a home's rate and 96 MiB at twice that,
+at the end of the long run, and grows by at most 1 MiB an hour over the second half of it. Measured after an hour, before
+the commit times were bounded (Q-13912): 48 and 87 MiB, still growing. The run on a store that bounds them is still to come.
+
 ## Q-13226 — Which reasons raise the status file's level (lead)
 Lead, format. Two reasons are information only: a restore's set-aside positions, and a disk filling below its warning.
 **Ruled (22 December).** Those that need attention (`Reason::needs_attention`); the others are codes and leave the
@@ -20216,6 +20230,13 @@ look-back does. A reseed has neither cost; the first catch-up after it, which ev
 for about as long.
 **Settle by.** The 1.0 release; internal, so it can change after it.
 
+## Q-13424 — How far apart two batches of a lookup are read together (lead)
+Lead, performance. A lookup reads batches of a sealed segment that are less than 4 KiB apart in one call, whatever is
+between them. Batches in the compact form are smaller than those with commit blocks, so a fixed gap joins more of them.
+**Settled.** 4 KiB stays. Cold reads of one day of a home on the target machine, medians of five, compact against commit
+blocks: one series 408 and 1,086 ms; 37 series in one call 3,176 and 3,458 ms; a dashboard of 37 calls 865 and 5,776 ms;
+three dashboards 1,067 and 8,863 ms; every reading 2,647 and 3,486 ms. The compact form reads fewer bytes in each.
+
 ## Q-13478 — What a check of one record may answer
 Lead, code. Open.
 The writer checked the whole catalogue against the rule for compacted files at every seal and twice at every publish:
@@ -21134,7 +21155,9 @@ The measured runs of Q-985 (4.65 to 4.79 ms) are one set of phases.
 **Provisional default (recommended).** Keep eight: every further sync of burst loosens the window bound for every load
 (Q-985). The test pins the run of sets (median, the sets above 0.1 and the worst), not one set. The alternative is ten,
 8 KiB more in any window, which leaves no set above 5.5 ms.
-**Settle by.** Roadmap 10.1, on the holds the target run reports.
+**Settled.** Eight stays. On the target machine, 24 sets of phases with each burst: write p99 1.64 ms with eight and with ten, no
+holds, as no set met a slow device. Three other runs with eight did: 0.13 holds a second and a p99 of 4.89 to 5.28 ms, under
+5.5 ms.
 
 ## Q-13704 — How many batch syncs run closely after a stall begins (lead)
 Lead, wording. Spec §3 Group commit says that up to sixteen batch syncs (the burst and eight) start at the fast interval
