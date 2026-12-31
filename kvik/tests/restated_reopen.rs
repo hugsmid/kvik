@@ -161,7 +161,7 @@ fn appender(fs: &MemFs) -> Appender {
     }
 }
 
-/// Every batch a reader started now, on boot `boot`, gives, as `(file_id, first, last)`, and its lost ranges' identities.
+/// Every batch a reader started now on boot `boot` gives, as `(file_id, first, last)`, and the lost ranges' identities.
 type Read = (Vec<(u64, u64, u64)>, Vec<(u32, u64)>);
 
 fn read(fs: &MemFs, boot: u8) -> Read {
