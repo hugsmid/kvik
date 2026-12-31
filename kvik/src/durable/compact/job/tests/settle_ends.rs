@@ -7,6 +7,9 @@ use kvik_log::fs::{Fs, OpenMode};
 
 use super::*;
 
+/// Far past what a settle takes on a loaded machine; its ends are set by other threads, not by a count of steps.
+const SETTLES_WITHIN: Duration = Duration::from_secs(120);
+
 /// Another thread holds the slot when the settle begins.
 #[test]
 fn settle_fails_naming_a_target_segment_that_can_never_be_listed() {
@@ -175,13 +178,15 @@ fn a_settle_checks_its_target_only_when_the_manifest_epoch_moves() {
     let mut target = Target::new(job.sealed_now().unwrap());
     let mut epochs = BTreeSet::new();
     let mut steps = 0u64;
+    let end = Instant::now() + SETTLES_WITHIN;
     loop {
         epochs.insert(slot.last_epoch());
         steps += 1;
-        assert!(steps < 10_000, "the settle does not end");
+        assert!(Instant::now() < end, "the settle does not end");
         match job.settle_step(&mut target) {
             SettleStep::Reached => break,
-            SettleStep::More | SettleStep::Idle => {}
+            SettleStep::More => {}
+            SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
             SettleStep::Failed(e) => panic!("{e}"),
         }
     }
@@ -201,15 +206,19 @@ fn two_settles_with_different_targets_each_reach_their_own() {
     let mut never = sealed.clone();
     never.push((1, 999));
     let (mut own, mut never) = (Target::new(sealed), Target::new(never));
-    let mut reached = false;
-    for _ in 0..10_000 {
+    let end = Instant::now() + SETTLES_WITHIN;
+    loop {
+        assert!(
+            Instant::now() < end,
+            "the settle of the listed segments never ended"
+        );
         assert_ne!(job.settle_step(&mut never), SettleStep::Reached);
-        if job.settle_step(&mut own) == SettleStep::Reached {
-            reached = true;
-            break;
+        match job.settle_step(&mut own) {
+            SettleStep::Reached => break,
+            SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
+            _ => {}
         }
     }
-    assert!(reached, "the settle of the listed segments never ended");
     assert_ne!(job.settle_step(&mut never), SettleStep::Reached);
     w.shutdown().unwrap();
 }

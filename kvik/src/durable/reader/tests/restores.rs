@@ -341,9 +341,25 @@ fn a_view_of_before_a_restore_neither_releases_a_cut_nor_keeps_a_read_after_it()
 fn losses_found_before_a_restore_are_not_told_of_the_restored_store() {
     let r = Rig::new();
     let sink = backed_up_then_more(&r);
-    let first = sealed(image(&r)).remove(0);
-    let at = first.1.len() / 3;
-    r.fs.poke(&first.0, at, &[first.1[at] ^ 0x5A]);
+    // With compaction off, so that the facts are read from the log and the damage in it is met.
+    let mut config = r.config(SRC);
+    config.chunk_job = false;
+    let s = block_on(Store::open(config)).unwrap();
+    for i in 8..12 {
+        emit(&s, SeriesId(1), i, 100.0 + i as f64);
+    }
+    let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
+    r.clock.advance(Duration::from_secs(1));
+    s.tick().unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !r.sealed_through(SRC, target) {
+        assert!(std::time::Instant::now() < end, "never sealed");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    shut(s);
+    let newest = sealed(image(&r)).pop().unwrap();
+    let at = newest.1.len() / 3;
+    r.fs.poke(&newest.0, at, &[newest.1[at] ^ 0x5A]);
     let kept = reader(&r);
     let (mut live, _, t) = watch(&kept, Start::Now, 100);
     let mut held = BTreeMap::new();
