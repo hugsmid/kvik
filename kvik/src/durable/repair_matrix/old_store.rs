@@ -2,7 +2,7 @@
 //! before a file took the identity of the loss it meets (Q-13109).
 
 use super::*;
-use crate::env::{Fs as _, OpenMode};
+use crate::env::OpenMode;
 
 /// The clock when the stores stopped; `old_store/README.md` says how they were made.
 const WALL: Timestamp = Timestamp(1_767_679_209_766_000_000);

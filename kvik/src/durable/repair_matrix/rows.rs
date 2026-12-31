@@ -3,6 +3,7 @@
 use super::base::{LOWER, ONE, SEGMENT, TWO, UPPER};
 use super::restarts::{FIRST, ROW_3, SECOND, row_12};
 use super::seen::Raised;
+use super::segments::By;
 use super::*;
 use crate::durable::LOG_ON_ENV_CLOCK;
 use crate::durable::reader::facts::facts;
@@ -18,7 +19,7 @@ use std::time::Instant;
 
 #[test]
 fn the_twin_and_the_store_agree_before_any_fault() {
-    for base in [Base::Kept, Base::Released, Base::Copied] {
+    for base in [Base::Kept, Base::Released, Base::Copied, Base::Sealed] {
         let mut p = Pair::new(base, quiet());
         let seen = p.seen();
         assert_eq!((seen.level, seen.reasons.len()), (Level::Ok, 0));
@@ -42,6 +43,12 @@ fn the_twin_and_the_store_agree_before_any_fault() {
             p.tasks.job_turn();
             p.compare();
         }
+        for k in 0..p.twin.segments.len() {
+            p.find_segment(k, By::Check);
+            p.tasks.examine_turn();
+            assert_eq!((p.quarantines(k), p.lost_ranges(k).len()), (0, 0));
+            p.compare();
+        }
     }
 }
 
@@ -50,7 +57,7 @@ fn the_twin_and_the_store_agree_before_any_fault() {
 fn the_projection_refuses_a_reason_it_does_not_know() {
     let p = Pair::new(Base::Released, quiet());
     let reasons = vec![Reason::SealBlocked { file_id: 6 }];
-    projected(&Health::Degraded { reasons }, &p.twin);
+    p.projected(&Health::Degraded { reasons });
 }
 
 /// The file made again: compacted from the inputs of `old`, over its range.
@@ -96,7 +103,7 @@ pub(super) fn repaired_without_loss(p: &mut Pair) {
     assert!(matches!(p.w.health(), Health::Ok));
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
-    p.tasks = Tasks::new(&p.w, &p.config);
+    p.tasks = Tasks::new(&p.w, &p.config, p.base);
     p.tasks.job_turn();
     assert!(lossless(p) && matches!(p.w.health(), Health::Ok));
     assert_eq!(alerts(p), [(true, None)]);
@@ -114,7 +121,7 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
     let before = base::live_files(&p.fs, &p.w.store_id);
     let old = p.file(ONE);
     p.tasks.check(old.file_id);
-    let (_, raised) = projected(&p.w.health(), &p.twin);
+    let (_, raised) = p.projected(&p.w.health());
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
     made_again_by_the_mark(&mut p);
     made_again(&p, &before, old);
@@ -130,11 +137,7 @@ pub(super) fn power(r: &Arc<DurableReader>) -> Result<Vec<Fact>, QueryError> {
 #[test]
 fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss() {
     let mut p = Pair::new(Base::Kept, quiet());
-    let hour = Duration::from_secs(3_600);
-    let ages = (hour, hour);
-    let (clocks, latch) = (p.w.clocks.clone(), p.w.latch.clone());
-    let r = DurableReader::open_with(Path::new(DIR), &p.config.env, ages, clocks, latch, None);
-    let follower = Arc::new(r.unwrap());
+    let follower = Arc::new(p.beside().unwrap());
     let whole = power(&follower).unwrap();
     assert!(!whole.is_empty());
     p.damage(TWO);
@@ -145,7 +148,7 @@ fn row_2_a_file_a_read_finds_damaged_is_made_again_from_its_inputs_with_no_loss(
     };
     let path = final_path(Path::new(DIR), old.generation, old.file_id);
     assert_eq!(file, path);
-    let (_, raised) = projected(&p.w.health(), &p.twin);
+    let (_, raised) = p.projected(&p.w.health());
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(TWO)]));
     made_again_by_the_mark(&mut p);
     made_again(&p, &before, old);
@@ -178,7 +181,8 @@ fn a_file_recorded_lost_twice_is_one_loss() {
     let mut p = Pair::new(Base::Released, quiet());
     let lost = p.lose(ONE);
     let before = p.w.losses();
-    assert_eq!(p.record_lost(ONE), lost);
+    p.record_lost(ONE);
+    assert_eq!(p.loss_of(ONE), lost);
     assert_eq!(p.w.losses(), before);
 }
 
@@ -253,9 +257,9 @@ fn a_new_reader_beside_a_damaged_file_reads_from_the_next_series_directory_of_th
     // No merge replaces the damaged files as the clock moves.
     p.config.compaction.enabled = false;
     LOG_ON_ENV_CLOCK.set(true);
-    p.w = Writer::open(&p.config).unwrap();
+    p.w = base::open_unlisted(&p.config).unwrap();
     LOG_ON_ENV_CLOCK.set(false);
-    p.tasks = Tasks::new(&p.w, &p.config);
+    p.tasks = Tasks::new(&p.w, &p.config, p.base);
     let directories = |p: &Pair| -> BTreeSet<PathBuf> {
         let all = p.fs.paths().into_iter();
         all.filter(|f| f.extension().is_some_and(|e| e == "sdir"))
@@ -297,8 +301,8 @@ fn a_new_reader_beside_a_damaged_file_reads_from_the_next_series_directory_of_th
     assert_eq!(p.reader().unwrap().attention(), p.w.attention());
     p.w.shutdown().unwrap();
     p.w = base::open(&p.config);
-    // The start writes none while the file cannot be read (Q-13621).
-    assert!(read(&p).is_err());
+    // The start takes that directory away and writes none while the file cannot be read (Q-13621).
+    until("no directory after the start", &|| read(&p).is_err());
     p.w.record_file_lost(p.call(TWO)).unwrap();
     until("a read once both are lost", &|| {
         p.reader().unwrap().losses().is_ok()
@@ -367,13 +371,13 @@ fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_pla
             p.w = base::open(&p.config);
         }
         WHOLE.set(false);
-        p.tasks = Tasks::new(&p.w, &p.config);
+        p.tasks = Tasks::new(&p.w, &p.config, p.base);
         p.w.tick();
         p.tasks.repair_turn();
         assert_eq!(p.alerting(), 1);
         assert_eq!(lock(&p.w.counters).start_seeded, !whole);
         let named = BTreeSet::from([Raised::Damaged(ONE)]);
-        let (_, raised) = projected(&p.w.health(), &p.twin);
+        let (_, raised) = p.projected(&p.w.health());
         assert_eq!(
             raised,
             if whole {
@@ -383,7 +387,7 @@ fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_pla
             }
         );
         p.tasks.job_turn();
-        let (_, raised) = projected(&p.w.health(), &p.twin);
+        let (_, raised) = p.projected(&p.w.health());
         assert_eq!(raised, named);
     }
 }

@@ -3,7 +3,7 @@
 //! files, so that the log is not counted as heap; their syncs are left out for time. Alone in its binary, so that the
 //! allocator counts these tests only, one at a time.
 //!
-//! The default is a run of 4 hours, judged from the first. The whole size is `KVIK_COMMIT_TIMES_HOURS=16`, in a
+//! The default is a run of 12 hours, judged from the third. The whole size is `KVIK_COMMIT_TIMES_HOURS=16`, in a
 //! release build with `--include-ignored --nocapture`, judged from the fourth; it also starts the store again and takes
 //! twice the rate. `KVIK_COMMIT_TIMES_DIR` is a scratch directory for the stores (default the temporary one).
 
@@ -148,7 +148,7 @@ impl Rig {
     fn new(shape: Shape, scale: u64) -> Self {
         let var = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
         let root = var("KVIK_COMMIT_TIMES_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-        let hours = var("KVIK_COMMIT_TIMES_HOURS").map_or(4.0, |h| h.parse().expect("hours"));
+        let hours = var("KVIK_COMMIT_TIMES_HOURS").map_or(12.0, |h| h.parse().expect("hours"));
         let name = format!("kvik-commit-times-{shape:?}-{scale}-{}", std::process::id());
         let dir = root.join(name);
         let _ = std::fs::remove_dir_all(&dir);
@@ -327,7 +327,7 @@ fn level(shape: Shape, scale: u64) {
     assert!(g < GROWTH, "{shape:?}, x{scale}: {:.2} MiB an hour", mib(g));
 }
 
-/// The least the default run judges: three hours, a reading every 15 seconds.
+/// The least the default run judges: nine hours, a reading every 15 seconds.
 #[test]
 fn growth_is_seen_and_one_low_reading_is_not() {
     let heap = |an_hour: f64| {

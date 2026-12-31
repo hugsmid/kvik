@@ -2,8 +2,8 @@
 //! and on a twin model, a fault put on the files, every maintenance turn stepped by hand, and the two compared after
 //! every step.
 //!
-//! No thread of the store's own checks, compacts or repairs: the scheduled check, the chunk job and the repair turn
-//! here are the store's types over its manifest slot and damage marks.
+//! No thread of the store's own checks, compacts or repairs: the scheduled check, the examination of a damaged segment,
+//! the chunk job and the repair turn here are the store's types over its manifest slot and damage marks.
 //!
 //! [`seen`] says where the two may differ.
 
@@ -17,9 +17,11 @@ mod grown;
 mod histories;
 mod objects;
 mod old_store;
+mod reader;
 mod restarts;
 mod rows;
 mod seen;
+mod segments;
 mod table;
 mod twin;
 
@@ -30,6 +32,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use kvik_files::desc::{FileRef, kind};
+use kvik_log::fs::Fs;
+use kvik_log::manifest::LostRange;
 use kvik_log::setaside::SetAside;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::{Background, Next};
@@ -43,13 +47,15 @@ use kvik_model::types::Position as P;
 
 use self::base::{Base, Built, DIR};
 use self::bucket::{Bucket, Copies};
-use self::seen::{SeenLoss, projected, seen_loss};
+use self::reader::{Met, settled};
 use self::twin::{Twin, Twinned};
 use super::compact::final_path;
 use super::compact::job::{Compactor, Parts as JobParts, Settings};
 use super::manifest::listing::{Ctx, Handle as Listing, Lister};
 use super::read::latest;
 use super::reader::DurableReader;
+use super::repair::segment::loss::Recorder;
+use super::repair::segment::{Examine, Parts as ExamineParts, SlotSegments};
 use super::repair::turn::{ReportsCell, Turn};
 use super::repair_copy::CopyStep;
 use super::scrub::{Handle, Parts as ScrubParts, Scrub, SlotSource};
@@ -89,15 +95,24 @@ fn disk_gone() -> Fault {
 struct Tasks {
     handle: Arc<Handle>,
     scrub: Scrub,
+    examine: Examine,
     job: Compactor,
     turn: Turn,
+    /// Whether the start holds the manifest: one that ends read-only does not.
+    writes: bool,
 }
 
 impl Tasks {
-    fn new(w: &Writer, config: &StoreConfig) -> Self {
-        let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    fn new(w: &Writer, config: &StoreConfig, base: Base) -> Self {
+        let slot = w.manifest.as_ref().and_then(|m| m.slot.clone());
+        let writes = slot.is_some();
         let source = SlotSource::default();
-        assert!(source.0.set(slot.clone()).is_ok());
+        let ctx = Listing::default();
+        if let Some(slot) = slot {
+            assert!(source.0.set(slot.clone()).is_ok());
+            let watch = w.log().as_ref().unwrap().watch();
+            assert!(ctx.set(Ctx { slot, watch }).is_ok());
+        }
         let fs = config.env.fs.clone();
         let handle = Arc::<Handle>::default();
         let scrub = Scrub::new(ScrubParts {
@@ -110,9 +125,25 @@ impl Tasks {
             latch: w.latch.clone(),
             handle: handle.clone(),
         });
-        let ctx = Listing::default();
-        let watch = w.log().as_ref().unwrap().watch();
-        assert!(ctx.set(Ctx { slot, watch }).is_ok());
+        let examine = Examine::new(ExamineParts {
+            fs: fs.clone(),
+            dir: w.dir.clone(),
+            store_id: w.store_id,
+            clock: config.env.clock.clone(),
+            segments: Box::new(SlotSegments {
+                slot: source.clone(),
+                attached: w.backup.gauge.clone(),
+                latch: w.latch.clone(),
+                by: Recorder {
+                    boot_id: config.env.boot.current().unwrap(),
+                    stamp: Some(Default::default()),
+                },
+                driver: w.driver.clone(),
+            }),
+            latch: w.latch.clone(),
+            check: Some(handle.clone()),
+            rebuild: None,
+        });
         let clock = Arc::new(LogClock::new(config.env.clock.clone()));
         let on = CompactionConfig::default().enabled(true);
         let mut settings = StoreConfig::default().compaction(on);
@@ -133,7 +164,8 @@ impl Tasks {
             clock,
             engine: config.env.clock.clone(),
             set_aside: Arc::new(SetAside::new(vec![])),
-            settings: Settings::of(&settings, false, 0),
+            // A run would cover the segments a case damages for having none (Q-13116).
+            settings: Settings::of(&settings, base == Base::Sealed, 0),
             env_clock: config.env.clock.clone(),
             boot_id: config.env.boot.current().unwrap(),
             latch: w.latch.clone(),
@@ -144,15 +176,24 @@ impl Tasks {
         Self {
             handle,
             scrub,
+            examine,
             job,
             turn: Turn::new(source, cell),
+            writes,
         }
     }
 
-    /// The chunk job from a plan to its next wait.
+    /// The chunk job from a plan to its next wait, where the start left it a manifest. A plan that meets the manifest
+    /// held by a thread of the store takes no mark in, so it is made again.
     fn job_turn(&mut self) {
-        self.job.replan();
-        self.job_runs();
+        if !self.writes {
+            return;
+        }
+        until_free(|| {
+            self.job.replan();
+            self.job_runs();
+            !self.job.met_it_held()
+        });
     }
 
     /// The chunk job, as its thread asks it, to its next wait.
@@ -168,26 +209,58 @@ impl Tasks {
 
     /// One look of the repair turn, and its step when something is due.
     fn repair_turn(&mut self) {
-        if self.turn.next() != Next::Idle {
+        until_free(|| {
+            let put_off = self.turn.met_it_held();
+            if self.turn.next() == Next::Idle {
+                return !put_off;
+            }
             self.turn.step();
-        }
+            !self.turn.met_it_held()
+        });
+    }
+
+    /// The examination until it has nothing to do now. Where the start was never given the manifest, its first rest.
+    fn examine_turn(&mut self) {
+        until_free(|| {
+            let put_off = self.writes && self.examine.met_it_held();
+            if self.examine.next() == Next::Idle {
+                return !put_off;
+            }
+            self.examine.step();
+            false
+        });
     }
 
     /// Reads compacted file `file_id` again, as after a read elsewhere found it damaged.
     fn check(&mut self, file_id: u64) {
-        self.handle.suspect(kind::COMPACTED, file_id);
-        for _ in 0..1_000 {
+        self.suspect(kind::COMPACTED, file_id);
+    }
+
+    fn suspect(&mut self, kind: u8, file_id: u64) {
+        self.handle.suspect(kind, file_id);
+        until_free(|| {
+            let put_off = self.writes && self.scrub.met_it_held();
             if self.scrub.next() == Next::Idle {
-                return;
+                return !put_off;
             }
             self.scrub.step();
-        }
-        panic!("the check never waits");
+            false
+        });
+    }
+}
+
+/// Runs `turn` until it says that it is done: a thread of the store may hold the manifest between two of them.
+fn until_free(mut turn: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !turn() {
+        assert!(Instant::now() < deadline, "the turn never ends");
+        std::thread::sleep(Duration::from_micros(50));
     }
 }
 
 /// A store and its twin model.
 struct Pair {
+    base: Base,
     fs: MemFs,
     clock: ManualClock,
     config: StoreConfig,
@@ -213,34 +286,43 @@ struct Pair {
     /// The case wrote a lost range by hand in this run, which no directory of the run counts.
     by_hand: bool,
     met: Met,
-}
-
-/// What the new readers of a case met.
-#[derive(Clone, Debug, Default)]
-struct Met {
-    /// Reads of a reader that continued a directory, beside a loss and another file damaged.
-    beside: Cell<usize>,
-    /// Refusals.
-    refused: Cell<usize>,
-    /// Series whose newest fact was in a lost file.
-    older: Cell<usize>,
+    /// The segments damaged, and those of them nothing has found since.
+    hurt: BTreeSet<usize>,
+    unfound: BTreeSet<usize>,
+    /// The positions damaged in the open segment.
+    cut: BTreeSet<Position>,
 }
 
 impl Pair {
     /// With a backup attached on [`Base::Copied`] only.
     fn new(base: Base, repair: RepairConfig) -> Self {
+        Self::over(base, repair, |fs| Arc::new(fs))
+    }
+
+    /// As [`Pair::new`], the store reading and writing through what `wrap` makes of its files.
+    fn over(base: Base, repair: RepairConfig, wrap: impl FnOnce(MemFs) -> Arc<dyn Fs>) -> Self {
         let bucket = (base == Base::Copied).then(|| Bucket::holding(&Built::get().objects));
-        Self::with(base, repair, bucket)
+        Self::made(base, repair, bucket, wrap)
     }
 
     fn with(base: Base, repair: RepairConfig, bucket: Option<Bucket>) -> Self {
-        let built = Built::get();
-        let (fs, twin) = built.copy(base);
-        let clock = ManualClock::new(built.wall);
-        let config = base::config(&fs, &clock, repair);
+        Self::made(base, repair, bucket, |fs| Arc::new(fs))
+    }
+
+    fn made(
+        base: Base,
+        repair: RepairConfig,
+        bucket: Option<Bucket>,
+        wrap: impl FnOnce(MemFs) -> Arc<dyn Fs>,
+    ) -> Self {
+        let (fs, twin, wall) = Built::get().copy(base);
+        let clock = ManualClock::new(wall);
+        let mut config = base::config(&fs, &clock, repair);
+        config.env.fs = wrap(fs.clone());
         let w = base::open(&config);
-        let tasks = Tasks::new(&w, &config);
+        let tasks = Tasks::new(&w, &config, base);
         let mut p = Pair {
+            base,
             fs,
             clock,
             config,
@@ -257,6 +339,9 @@ impl Pair {
             kept: base == Base::Kept,
             by_hand: false,
             met: Met::default(),
+            hurt: BTreeSet::new(),
+            unfound: BTreeSet::new(),
+            cut: BTreeSet::new(),
         };
         p.attach();
         p.opened();
@@ -284,17 +369,43 @@ impl Pair {
             ..kvik_model::engine::RepairConfig::default()
         };
         self.twin.forget_the_run();
-        self.twin.model.restart();
-        if self.copies.is_some() {
-            // The step of the open had no backup to answer for the files it guards.
-            self.w.tick();
+        // The start's scan has a thread of its own, and what it met is in health and the losses.
+        self.w.wait_scan();
+        if self.tasks.writes {
+            self.twin.model.restart();
+            if self.copies.is_some() {
+                // The step of the open had no backup to answer for the files it guards.
+                self.w.tick();
+            }
+            self.twin.model.repair().unwrap();
+        } else {
+            self.twin.model.restart_with(true);
         }
-        self.twin.model.repair().unwrap();
         // A start reads a damaged file under a loss's range (Q-11334), and every file when it has no seed (Q-7857).
-        let (under, clear): (Vec<usize>, Vec<usize>) =
-            self.damaged.iter().partition(|r| self.joins(**r));
-        self.twin.unread = self.unread_losses();
         let seeded = lock(&self.w.counters).start_seeded;
+        let compacted = |l: &LostRange| self.twin.files.iter().any(|f| f.file_id == l.file_id);
+        let of_segments = self.recorded_lost();
+        let of_segments = of_segments.iter().filter(|l| !compacted(&l.0));
+        let mut ranges: Vec<_> = of_segments.map(|l| (l.1, l.2)).collect();
+        if !seeded {
+            let finds = self.w.latch.found();
+            ranges.extend(finds.iter().map(|l| (l.first.unwrap(), l.last.unwrap())));
+        }
+        let holds = |r: usize, l: &(Position, Position)| {
+            let (a, z) = self.range(r);
+            l.0 <= z && a <= l.1
+        };
+        let (under, clear): (Vec<usize>, Vec<usize>) = (self.damaged.iter())
+            .partition(|r| self.joins(**r) || ranges.iter().any(|l| holds(**r, l)));
+        ranges.retain(|l| under.iter().any(|r| holds(*r, l)));
+        // The start closes no loss that a find of an examination still owed hides (Q-13122).
+        let hid = !self.hidden(&self.w.losses()).is_empty();
+        // A start that cannot write counts each damaged batch of the open segment too.
+        let met = ranges.len() + self.unrecorded_cuts();
+        self.twin.unread = self.unread_losses() + met as u64 + self.segments_opened();
+        if hid {
+            self.w.drive_repair();
+        }
         self.whole = self.kept || seeded;
         self.bounded &= seeded;
         self.by_hand = false;
@@ -336,7 +447,7 @@ impl Pair {
     /// Opens the stopped store.
     fn start(&mut self) {
         self.w = base::open(&self.config);
-        self.tasks = Tasks::new(&self.w, &self.config);
+        self.tasks = Tasks::new(&self.w, &self.config, self.base);
         self.attach();
         self.opened();
     }
@@ -390,12 +501,16 @@ impl Pair {
         }
     }
 
-    /// Records the file of `role` lost; returns the loss's identity.
-    fn record_lost(&mut self, role: usize) -> Position {
+    /// Records the file of `role` lost.
+    fn record_lost(&mut self, role: usize) {
         let (f, call) = (self.file(role), self.call(role));
         let (first, last) = self.range(role);
-        let lost = self.w.record_file_lost(call).unwrap().report;
-        assert!(lost.recorded && lost.first <= Some(first) && Some(last) <= lost.last);
+        let over = self.found_over(role);
+        let lost = self.w.record_file_lost(call);
+        let lost = lost.unwrap().report;
+        // Under a find, the report is the find's (Q-13122).
+        assert_eq!(lost.recorded, !over, "{lost:?}");
+        assert!(lost.first <= Some(first) && Some(last) <= lost.last);
         assert!(self.w.losses().contains(&lost), "{lost:?}");
         if self.twin.judged.contains(&f.twin) {
             // The loss is by the local file's own finding, which the model takes the bucket's for.
@@ -412,7 +527,6 @@ impl Pair {
         self.damaged.remove(&role);
         self.bounded |= !self.damaged.is_empty();
         self.compare();
-        lost.identity
     }
 
     /// The first and last positions of the file of `role`.
@@ -430,14 +544,32 @@ impl Pair {
     /// Whether the file of `role` meets the range of a recorded loss.
     fn joins(&self, role: usize) -> bool {
         let (a, z) = self.range(role);
+        let meets = |(_, first, last): &(_, Position, Position)| *first <= z && a <= *last;
+        self.recorded_lost().iter().any(meets)
+    }
+
+    /// Whether a find of a damaged segment runs over the file of `role`: its loss becomes part of that report.
+    fn found_over(&self, role: usize) -> bool {
+        let (a, z) = self.range(role);
         let meets = |l: &LossReport| l.first <= Some(z) && Some(a) <= l.last;
-        self.w.losses().iter().any(|l| l.recorded && meets(l))
+        let finds = self.w.latch.found();
+        let shown = |l: &LossReport| self.runs_on(l) && self.stands(l);
+        finds.iter().any(|l| meets(l) && shown(l))
     }
 
     fn lose(&mut self, role: usize) -> Position {
         self.damage(role);
         self.check(role);
-        self.record_lost(role)
+        self.record_lost(role);
+        self.loss_of(role)
+    }
+
+    /// The identity of the recorded loss that holds the file of `role`.
+    fn loss_of(&self, role: usize) -> Position {
+        let at = self.range(role).0;
+        let losses = self.w.losses();
+        let holds = |l: &&LossReport| l.recorded && l.first <= Some(at) && Some(at) <= l.last;
+        losses.iter().find(holds).unwrap().identity
     }
 
     fn repair_turn(&mut self) {
@@ -472,16 +604,21 @@ impl Pair {
     /// Names every finding of the file of `role` seen.
     fn acknowledge_corruptions(&mut self, role: usize) {
         let f = self.file(role);
+        self.acknowledge_file(kind::COMPACTED, f.file_id, f.twin);
+    }
+
+    /// Names every finding of the store's file `file_id` and of the model's `twin` seen.
+    fn acknowledge_file(&mut self, kind: u8, file_id: u64, twin: FileId) {
         let every = lock(&self.w.acks).every_corruption();
         let ids: Vec<CorruptionId> = every
             .iter()
             .map(|(c, _)| c.id)
-            .filter(|id| matches!(id, CorruptionId::File { file_id, .. } if *file_id == f.file_id))
+            .filter(|id| matches!(id, CorruptionId::File { kind: k, file_id: f, .. } if (*k, *f) == (kind, file_id)))
             .collect();
         self.w.acknowledge_corruptions(&ids).unwrap();
         let m = &mut self.twin.model;
         let twins: Vec<Corruption> = m.corruptions().iter().map(|c| c.id).collect();
-        let of = |c: &Corruption| matches!(c, Corruption::File(g, _) if *g == f.twin);
+        let of = |c: &Corruption| matches!(c, Corruption::File(g, _) if *g == twin);
         let twins: Vec<Corruption> = twins.into_iter().filter(of).collect();
         assert_eq!(ids.len(), twins.len());
         m.acknowledge_corruptions(&twins).unwrap();
@@ -536,25 +673,21 @@ impl Pair {
     }
 
     /// Damages the batch of the tail's text `k` in the open segment, and a reader of the store's process meets it
-    /// (Q-13108).
+    /// (Q-13108), or the next start where that reader is refused.
     fn damage_tail_read(&mut self, k: usize) {
         let batch = self.poke_tail(k);
-        self.twin.damage_open(batch);
-        let hour = Duration::from_secs(3_600);
-        settled(|| {
-            let (clocks, latch) = (self.w.clocks.clone(), self.w.latch.clone());
-            let env = &self.config.env;
-            DurableReader::open_with(Path::new(DIR), env, (hour, hour), clocks, latch, None)
-                .map_err(|e| e.to_string())?
-                .losses()
-                .map_err(|e| e.to_string())
-        });
-        self.compare();
+        if self.read_beside() {
+            self.twin.damage_open(batch);
+            self.compare();
+        } else {
+            let damage = |p: &mut Self| p.twin.model.corrupt_open_batch(batch).unwrap();
+            self.restart_after(self.config.repair, damage);
+        }
     }
 
     /// Damages the batch of the tail's text `k` on the store's side; returns the model's batch.
     fn poke_tail(&mut self, k: usize) -> usize {
-        let (text, position, _) = &self.notes[k];
+        let (text, position, _) = self.notes[k].clone();
         let log = Path::new(DIR).join(LOG_DIR);
         let open = |p: &std::path::PathBuf| {
             p.starts_with(&log) && p.extension().is_some_and(|e| e == "open")
@@ -568,7 +701,8 @@ impl Pair {
         let (path, at) = found.next().unwrap();
         self.fs.poke(&path, at, b"X");
         self.gone.insert(k);
-        self.twin.batch_of(self.twin.of(*position))
+        self.cut.insert(position);
+        self.twin.batch_of(self.twin.of(position))
     }
 
     /// The state of the only `data_lost`.
@@ -605,7 +739,14 @@ impl Pair {
             let lost = lost.iter().any(|(g, ..)| *g == f.twin);
             assert_ne!(live, lost, "{f:?}: live {live}, lost {lost}");
         }
-        let (store, twin) = (self.seen(), self.seen_twin());
+        let (mut store, mut twin) = (self.seen(), self.seen_twin());
+        for h in self.hidden(&self.w.losses()) {
+            twin.hide(self.twin.span(h));
+        }
+        if self.unread_records() {
+            store.blind();
+            twin.blind();
+        }
         let sides = "the store on the left, the model on the right";
         assert_eq!(store.losses, twin.losses, "{sides}");
         assert_eq!(store.corruptions, twin.corruptions, "{sides}");
@@ -613,231 +754,4 @@ impl Pair {
         assert_eq!(store, twin, "{sides}");
         self.compare_reader();
     }
-
-    /// A reader opened now, with the writer's `repair` keys, gives each loss the writer's state and asks for the same,
-    /// and no live value of a lost file.
-    fn compare_reader(&self) {
-        let Some(r) = self.new_reader() else {
-            self.met.refused.set(self.met.refused.get() + 1);
-            return;
-        };
-        let (mut losses, attention) = (settled(|| r.losses()), r.attention());
-        self.compare_live(&r);
-        let now = self.clock.wall();
-        // Only the writer knows a `repair_done` it wrote no record for (Q-243).
-        for l in losses
-            .iter_mut()
-            .filter(|l| self.w.driver.noted(l.identity) && !self.asks_the_bucket(l))
-        {
-            let waits = matches!(l.state, Some(LossState::AwaitingResend { until }) if now < until);
-            if waits {
-                l.state = Some(LossState::AwaitingOperator);
-            }
-        }
-        let states = |ls: &[LossReport]| {
-            let mut v: Vec<SeenLoss> = ls.iter().map(|l| seen_loss(l, &self.twin)).collect();
-            v.sort_by(SeenLoss::order);
-            v
-        };
-        let mut writers = self.w.losses();
-        // Nor what the bucket said in the writer's run (Q-12877): the reader's state is the recorded one.
-        // Marked over the whole loss, as both do: one served in its lower part is reported by the rest of its range.
-        let mut asked = BTreeSet::new();
-        let (mut whole, ..) = self.w.reports.held_reports();
-        lock(&self.w.acks).mark(&mut whole, &self.config.repair, now.0);
-        for l in writers.iter_mut().filter(|l| self.asks_the_bucket(l)) {
-            asked.insert(self.twin.of(l.identity));
-            let recorded = whole.iter().find(|w| w.identity == l.identity).unwrap();
-            (l.state, l.acknowledged) = (recorded.state, recorded.acknowledged);
-        }
-        let mut writers = states(&writers);
-        let twins = self.twin.model.losses();
-        let mut losses = states(&losses);
-        // Each finds a listed file damaged by its own reads (Q-13129).
-        let restated = |l: &&mut SeenLoss| {
-            asked.contains(&l.identity)
-                || l.recorded && !self.twin.model.disk.quarantined.is_empty()
-        };
-        for l in writers.iter_mut().chain(&mut losses).filter(restated) {
-            let Some(twin) = twins.iter().find(|t| t.identity == l.identity) else {
-                continue;
-            };
-            let listed = self.twin.first_listed(twin, l.state);
-            assert!(l.range.0 == listed || l.range.0 == twin.first, "{l:?}");
-            l.range.0 = listed;
-        }
-        assert_eq!(losses, writers, "a reader's losses");
-        assert_eq!(attention, self.w.attention(), "a reader's attention");
-    }
-
-    /// Whether the state of `l` rests on a file still lost under it that the bucket had a copy of.
-    fn asks_the_bucket(&self, l: &LossReport) -> bool {
-        let bucket = &self.twin.model.disk.bucket;
-        let lost = self.twin.model.disk.lost_files();
-        let ids: Vec<P> = std::iter::once(&l.identity)
-            .chain(&l.absorbed)
-            .map(|p| self.twin.of(*p))
-            .collect();
-        let under =
-            |(f, id, _): &(FileId, P, u64)| ids.contains(id) && bucket.objects.contains_key(f);
-        l.recorded && !l.acknowledged && lost.iter().any(under)
-    }
-
-    /// A new reader that continues a series directory, waited for while the run can write one: a loss makes it due at
-    /// once (Q-13718). In a run that can write none, one that reads the kept log; `None` where that, or a reader that met
-    /// damage of the log below its directory, is refused for a damaged file not recorded lost (Q-13114).
-    fn new_reader(&self) -> Option<Arc<DurableReader>> {
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let mut failed = 0;
-        loop {
-            let ended = self.by_hand || self.w.made.fold.broken();
-            let first = self
-                .reader()
-                .and_then(|r| r.losses().map(|_| r).map_err(|e| e.to_string()));
-            let why = match first {
-                Ok(r) if ended || r.seeded() => return Some(Arc::new(r)),
-                Ok(_) => "it reads the kept log".to_string(),
-                Err(e) if self.excused(&e) => {
-                    if ended || (!self.gone.is_empty() && self.all_counted()) {
-                        return None;
-                    }
-                    e
-                }
-                Err(e) => {
-                    // A lease or a cut that expired in a jump of days, as in `settled`.
-                    failed += 1;
-                    assert!(failed < 3, "{e}");
-                    e
-                }
-            };
-            assert!(Instant::now() < deadline, "no directory serves it: {why}");
-            std::thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    /// Whether the newest series directory counts every loss recorded. A reader that takes it and starts in a segment
-    /// with a damaged batch below its position reads the compacted files' definitions all the same (Q-13289).
-    fn all_counted(&self) -> bool {
-        use kvik_log::directory::{Family, generations, series::SeriesDirectory};
-        let manifest = Path::new(DIR).join(kvik_log::store::MANIFEST);
-        let manifest = self.fs.read(&manifest).unwrap();
-        let m = kvik_log::manifest::read_manifest(&manifest, &self.w.store_id).unwrap();
-        let lost = kvik_log::writer::lost_entries(m.lost_ranges());
-        let newest = generations(&self.fs, Path::new(DIR), Family::Series);
-        let bytes = newest.first().and_then(|(_, p)| self.fs.read(p));
-        bytes.is_some_and(|b| {
-            SeriesDirectory::decode(&b, &self.w.store_id)
-                .is_ok_and(|(_, d)| kvik_log::writer::lost_below(&lost, d.through) <= d.lost)
-        })
-    }
-
-    /// Whether a new reader's first read is refused for a damaged file not recorded lost, whatever the run writes.
-    fn refused(&self) -> bool {
-        self.new_reader().is_none()
-    }
-
-    /// Every fact of the history and the tail that is not lost, and the `t` of those that are, by series.
-    fn facts_left(&self, series: SeriesId) -> (Vec<i64>, BTreeSet<i64>) {
-        let lost = self.twin.model.disk.lost_files();
-        let lost = |role: usize| lost.iter().any(|(g, ..)| *g == self.twin.files[role].twin);
-        let past = Built::get().facts.iter().filter(|p| p.series == series);
-        let mut all: Vec<(i64, bool)> = past.map(|p| (p.t, p.role.is_some_and(lost))).collect();
-        if series == Built::get().note {
-            let notes = self.notes.iter().enumerate();
-            all.extend(notes.map(|(k, (_, _, t))| (*t, self.gone.contains(&k))));
-        }
-        let (gone, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, gone)| *gone);
-        let times = |v: Vec<(i64, bool)>| v.into_iter().map(|(t, _)| t);
-        (times(left).collect(), times(gone).collect())
-    }
-
-    /// `live` and the latest `t` of each series in `r` against the facts left; no two facts of a series share a `t`.
-    fn compare_live(&self, r: &Arc<DurableReader>) {
-        let now = self.clock.wall().0;
-        let built = Built::get();
-        // A run that ended its directories, or a start over the kept log alone, may give an older value or none
-        // (Q-13299).
-        let broken = r.with_latest(|v| Ok(v.latest().broken())).unwrap();
-        assert!(!broken || !self.gone.is_empty() || self.by_hand);
-        let whole = self.whole && r.seeded() && !broken;
-        let named = |e: &str| {
-            self.damaged.iter().any(|&role| {
-                let f = self.file(role);
-                e.contains(&*final_path(Path::new(DIR), f.generation, f.file_id).to_string_lossy())
-            })
-        };
-        if r.seeded() && !self.damaged.is_empty() && self.w.losses().iter().any(|l| l.recorded) {
-            self.met.beside.set(self.met.beside.get() + 1);
-        }
-        for series in [built.power, built.note, built.spare] {
-            let (left, gone) = self.facts_left(series);
-            let newest = left.iter().copied().filter(|t| *t <= now).max();
-            if gone.iter().any(|t| Some(*t) > newest) {
-                self.met.older.set(self.met.older.get() + 1);
-            }
-            let mut tries = 0;
-            let got = loop {
-                match r.with_latest(|v| latest::live(r, v, series, now)) {
-                    Err(QueryError::CutExpired) if tries < 3 => tries += 1,
-                    got => break got,
-                }
-            };
-            let got = match got {
-                Ok(Live::Value(v)) => Some(v.fact.t.0),
-                Ok(Live::None) => None,
-                Err(e) if named(&e.to_string()) => continue,
-                // Met damage in the kept log, which holds no definition of a released prefix (Q-13289).
-                Err(QueryError::UnknownSeries) if broken => continue,
-                got => panic!("{series:?}: {got:?}"),
-            };
-            assert!(got.is_none_or(|t| !gone.contains(&t)), "a lost value");
-            if whole {
-                assert_eq!(got, newest, "live of {series:?}");
-            } else {
-                assert!(got <= newest, "live of {series:?}: {got:?}, {newest:?}");
-            }
-            let latest = r
-                .with_latest(|v| v.latest().series(&series.into()))
-                .unwrap()
-                .latest_t
-                .map(|t| t.0);
-            let of_left = left.iter().copied().max();
-            if whole && !self.bounded {
-                assert_eq!(latest, of_left, "the latest t of {series:?}");
-            } else if whole {
-                assert!(latest >= of_left, "{series:?}: {latest:?}, {of_left:?}");
-            }
-        }
-    }
-
-    /// Whether refusal `e` is the one of Q-13114: only once a loss is recorded, and naming a damaged file.
-    fn excused(&self, e: &str) -> bool {
-        let lost = !self.twin.model.disk.lost_records().is_empty();
-        lost && e.contains("could not be read over a released prefix")
-            && self.damaged.iter().any(|&role| {
-                let f = self.file(role);
-                let path = final_path(Path::new(DIR), f.generation, f.file_id);
-                // As the error gives it: quoted, with the separators of Windows escaped.
-                e.contains(&format!("{path:?}"))
-            })
-    }
-
-    fn reader(&self) -> Result<DurableReader, String> {
-        let hour = Duration::from_secs(3_600);
-        DurableReader::open(Path::new(DIR), &self.config.env, hour, hour)
-            .map(|r| r.with_repair(self.config.repair))
-            .map_err(|e| e.to_string())
-    }
-}
-
-/// `f` until it answers: a lease or a cut that expired in a jump of days is taken again at the next read.
-fn settled<T, E: std::fmt::Display>(mut f: impl FnMut() -> Result<T, E>) -> T {
-    let mut last = String::new();
-    for _ in 0..3 {
-        match f() {
-            Ok(t) => return t,
-            Err(e) => last = e.to_string(),
-        }
-    }
-    panic!("{last}")
 }

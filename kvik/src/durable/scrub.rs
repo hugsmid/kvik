@@ -653,6 +653,12 @@ impl Scrub {
         }
     }
 
+    /// Whether the last step met the manifest held; the next turn is then put off.
+    #[cfg(test)]
+    pub(crate) fn met_it_held(&self) -> bool {
+        self.busy
+    }
+
     /// Runs one step.
     pub(crate) fn step(&mut self) {
         match self.action() {

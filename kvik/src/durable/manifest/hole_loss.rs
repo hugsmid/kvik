@@ -34,7 +34,10 @@ fn owed(c: &Catalogue, g: u32, (first, last): (u64, u64), damaged: &Damaged) -> 
     known.extend(
         c.files()
             .filter(|e| e.description.kind == kind::LOG_SEGMENT)
-            .filter(|e| !e.is_live() || e.tier != Tier::Hot)
+            .filter(|e| {
+                let released = c.released().contains_key(&e.description.file_ref());
+                released || !e.is_live() || e.tier != Tier::Hot
+            })
             .filter_map(|e| e.description.range.and_then(of)),
     );
     minus(vec![(from, last)], &known)

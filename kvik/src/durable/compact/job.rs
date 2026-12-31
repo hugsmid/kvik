@@ -260,6 +260,9 @@ pub(crate) struct Compactor {
     gauge: Arc<crate::durable::backup::Gauge>,
     #[cfg(test)]
     until_replanned: bool,
+    /// See [`Compactor::met_it_held`].
+    #[cfg(test)]
+    held: bool,
 }
 
 /// What the job needs from the store.
@@ -339,6 +342,8 @@ impl Compactor {
             copy: p.copy,
             #[cfg(test)]
             until_replanned: false,
+            #[cfg(test)]
+            held: false,
         }
     }
 
@@ -405,6 +410,12 @@ impl Compactor {
         self.until_replanned
     }
 
+    /// Whether a plan met the manifest held since the last call.
+    #[cfg(test)]
+    pub(crate) fn met_it_held(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+
     #[cfg(test)]
     pub(crate) fn sleeps_without_timer(&self) -> bool {
         matches!(self.state, State::Wait { until: None, .. })
@@ -442,6 +453,10 @@ impl Compactor {
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
             Err(Busy::Driven) => {
+                #[cfg(test)]
+                {
+                    self.held = true;
+                }
                 // The retry takes the marks in; until then they do not end the wait.
                 self.marks_seen = self.latch.marks_made();
                 return self.wait(Some(RETRY));

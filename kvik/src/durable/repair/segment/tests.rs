@@ -627,6 +627,26 @@ fn a_busy_slot_or_a_failed_append_records_later_and_once() {
 }
 
 #[test]
+fn a_slot_driven_when_a_readers_find_is_decided_records_it_once_the_slot_is_free() {
+    let r = Rig::new("busy-at-record");
+    r.damage_batch();
+    r.by_reader();
+    let mut e = r.examine();
+    e.step();
+    r.cat.0.lock().unwrap().busy = true;
+    run(&mut e);
+    assert!(
+        e.examined(SEG).is_some(),
+        "decided while the slot is driven"
+    );
+    assert!(r.records().is_empty());
+    r.cat.0.lock().unwrap().busy = false;
+    run(&mut e);
+    assert_eq!(r.records(), vec![SEG]);
+    assert_eq!(r.cat.0.lock().unwrap().lost.len(), 1);
+}
+
+#[test]
 fn a_segment_no_longer_listed_is_not_read() {
     let r = Rig::new("unlisted");
     r.cat.0.lock().unwrap().listed.clear();

@@ -269,6 +269,12 @@ impl Examine {
         self.examined.get(&file_id)
     }
 
+    /// Whether the last step met the manifest held; the next turn is then put off.
+    #[cfg(test)]
+    pub(crate) fn met_it_held(&self) -> bool {
+        self.busy
+    }
+
     #[cfg(test)]
     pub(crate) fn rebuild_with(&mut self, p: rebuild::Parts) {
         self.rebuild = Some(Rebuild::new(p));

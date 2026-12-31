@@ -140,3 +140,38 @@ fn positions_missing_in_an_unsealed_file_are_no_loss() {
     }
     d.assert_no_loss();
 }
+
+/// With no copy in a bucket: a released segment stays listed on hot.
+#[test]
+fn positions_released_without_a_copy_are_not_recorded_lost_when_a_compacted_file_is_damaged() {
+    for seeded in [true, false] {
+        let b = base("released", Kept::Compacted);
+        let compacted: Vec<_> = {
+            let slot = b.slot();
+            let mut d = slot.wait().unwrap();
+            let of = |k| {
+                let live = d.appender().catalogue().live().map(|e| &e.description);
+                live.filter(|d| d.kind == k).cloned().collect::<Vec<_>>()
+            };
+            let (mut segments, files) = (of(kind::LOG_SEGMENT), of(kind::COMPACTED));
+            segments.retain(|s| b.segments[..3].iter().any(|(f, _)| *f == s.file_id));
+            assert_eq!(segments.len(), 3);
+            let record = kvik_files::residence::Residence {
+                segments,
+                residence: kvik_files::residence::RELEASED_NO_COPY,
+            };
+            d.append(record.to_body(), 10).unwrap();
+            files.iter().map(FileDescription::file_ref).collect()
+        };
+        b.segments[..3].iter().for_each(|(f, _)| drop(b.remove(*f)));
+        let mut d = b.start(false);
+        for f in compacted {
+            assert!(d.latch.mark_known((0, f.file_id), "damaged".into()));
+        }
+        d.latch.note_hole(hole(&b, 2));
+        settle(&mut d, seeded);
+        assert_eq!(b.lost(), [], "seeded {seeded}");
+        assert_eq!(b.quarantines(), 0, "seeded {seeded}");
+        assert!(d.latch.holes().is_empty());
+    }
+}

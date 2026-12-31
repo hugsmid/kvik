@@ -18,6 +18,8 @@ mod acks;
 pub(crate) mod backup;
 mod by_id;
 #[cfg(test)]
+mod cached_fs;
+#[cfg(test)]
 mod caller_commit_tests;
 mod clock;
 // Wired into the maintenance loop once the running store writes the manifest (Q-1853); until then only its tests
