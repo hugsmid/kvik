@@ -616,4 +616,15 @@ fn a_time_beside_a_lost_segment_is_answered_once_the_one_between_it_and_a_damage
         (Op::Return(0), None, vec![]),
     ];
     through_as_of(ops, (4 << 20, None)).unwrap();
+    // Two are lost side by side.
+    let ops = vec![
+        (Op::Seal, None, vec![]),
+        (Op::Seal, None, vec![]),
+        (Op::Remove(1), Some(Ask { series: 1, ..ALL }), vec![]),
+        (Op::Damage(0, Part::Trailer, 0), None, vec![]),
+        (Op::Lose(1), None, vec![]),
+        (Op::Lose(1), None, vec![]),
+        (Op::Return(0), None, vec![]),
+    ];
+    through_as_of(ops, (4 << 20, None)).unwrap();
 }
