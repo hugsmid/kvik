@@ -498,7 +498,8 @@ enum Live { Value(Fact), None, Unknown }
   (Q-13017). During the wait it is handed nothing, and other consumers go on. Once the positions are recorded lost, it
   gets a `ResetPoint` resync and the facts after them.
 - `ResetPoint` with `forget_above: None`: a range the consumer had passed was recorded lost while the store runs, one
-  for ranges recorded together. Nothing is to be forgotten; a query no longer finds the facts it was handed there.
+  for ranges recorded together. Nothing is to be forgotten; a query no longer finds the facts it was handed there. It is
+  best effort: a process killed between the record and the consumer's cursor file sends none later (Q-13990).
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
@@ -1707,7 +1708,9 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   no finding (Q-10256): until the check's own read confirms it the segment stays queued, and with `scrub.period` off,
   where a read of its facts alone may confirm it, the stall lasts until then. A restore
   from the bucket goes on above such a segment, while a later one was copied, and names its positions in `lost` and as
-  `data_lost` of the restored store (Q-13889). The release leaves the segment, and every later one while its file is
+  `data_lost` of the restored store (Q-13889). Only this version or a later one restores such a bucket whole: an earlier
+  one restores up to the segment, reports that end and returns `Ok`, and one that opens the store uploads nothing past
+  the segment. The release leaves the segment, and every later one while its file is
   still on disk, as they are: their local copies stay until a repair brings the segment back (Q-13890).
   A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
