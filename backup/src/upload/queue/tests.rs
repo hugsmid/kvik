@@ -94,6 +94,27 @@ fn lost(first: RecordPosition, last: RecordPosition) -> Body {
     })
 }
 
+fn restore_record(files: Vec<RestoredFile>) -> RestoreRecord {
+    RestoreRecord {
+        generation: G,
+        stamp: ResetStamp {
+            sequence: 1,
+            nonce: 7,
+        },
+        source_generation: 0,
+        restored_end: (0, 9),
+        carried_ends: Vec::new(),
+        losses: Vec::new(),
+        acknowledgements: Vec::new(),
+        entry_losses: Vec::new(),
+        files,
+        file_losses: Vec::new(),
+        file_loss_acks: Vec::new(),
+        log_loss_acks: Vec::new(),
+        drill: false,
+    }
+}
+
 fn size(d: &FileDescription) -> Option<u64> {
     (!d.file_id.is_multiple_of(7)).then_some(d.file_id * 10 + u64::from(d.kind))
 }
@@ -407,25 +428,10 @@ fn play(m: &mut Rig, op: Op) {
                     description,
                     tier: Tier::Hot,
                 });
-            let rr = RestoreRecord {
-                generation: G,
-                stamp: ResetStamp {
-                    sequence: 1,
-                    nonce: 7,
-                },
-                source_generation: 0,
-                restored_end: (0, 9),
-                carried_ends: Vec::new(),
-                losses: Vec::new(),
-                acknowledgements: Vec::new(),
-                entry_losses: Vec::new(),
-                files: files.collect(),
-                file_losses: Vec::new(),
-                file_loss_acks: Vec::new(),
-                log_loss_acks: Vec::new(),
-                drill: false,
-            };
-            m.write(carried.then_some(1), rr.to_body());
+            m.write(
+                carried.then_some(1),
+                restore_record(files.collect()).to_body(),
+            );
         }
         Op::CarriedRebuild => m.write(Some(1), Body::Rebuild(Rebuild::default())),
         Op::Rebuild => m.rebuild(),
@@ -643,4 +649,29 @@ fn a_file_with_a_bucket_finding_leaves_the_queue_with_its_local_file_though_no_r
     m.look();
     m.check();
     assert_eq!(queued(&m), []);
+}
+
+/// Each part but the whole record's last holds files that only the last one applies, and nothing in it names them.
+#[test]
+fn the_last_part_of_a_restore_record_brings_in_the_files_of_all() {
+    let mut m = Rig::new();
+    m.seal(1);
+    m.see();
+    let files = (2..40).map(|id| {
+        let description = segment(id, id * 10, id * 10 + 9);
+        RestoredFile {
+            copy: copy_of(&description, 0).copy,
+            description,
+            tier: Tier::Hot,
+        }
+    });
+    let bodies = restore_record(files.collect()).to_bodies(1_000);
+    assert!(bodies.len() > 2);
+    for b in bodies {
+        m.write(None, b);
+        m.see();
+    }
+    assert_eq!(m.truth.live().count(), 39);
+    m.upload();
+    m.check();
 }
