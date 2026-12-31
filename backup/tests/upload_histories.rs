@@ -326,14 +326,16 @@ fn play(ops: &[Op]) {
                         segments.push(d.clone());
                     }
                 }
-                // One already `put` may still be reported by the bucket and recorded: its bytes went up whole.
-                segments.retain(|d| h.puts_of(&Keys::new(ID).file(d, 0)) == 0);
+                // One already `put` may still be reported by the bucket and recorded: its bytes went up whole. One
+                // spoilt twice may first be reported as the last read found it.
+                segments.retain(|d| {
+                    let put = h.puts_of(&Keys::new(ID).file(d, 0)) > 0;
+                    !put && !spoilt.contains_key(&d.file_ref())
+                });
                 if !segments.is_empty() {
                     let d = &segments[i % segments.len()];
-                    // A step may yet report the damage of one read before it went.
-                    let absent = *absent && spoilt.get(&d.file_ref()) != Some(&false);
                     h.put_local(d, (!absent).then_some(b"damaged"));
-                    spoilt.insert(d.file_ref(), absent);
+                    spoilt.insert(d.file_ref(), *absent);
                 }
             }
             Op::Find(i) => {

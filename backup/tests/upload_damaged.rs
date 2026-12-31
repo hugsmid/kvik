@@ -399,6 +399,26 @@ fn a_damaged_segment_mended_in_place_goes_up() {
     h.check_done();
 }
 
+/// Found gone, then back damaged: owed until an upload has read it, then given up as damaged.
+#[test]
+fn a_held_segment_back_damaged_is_given_up_by_its_finding() {
+    let mut h = Harness::new();
+    let [s1, s2, s3] = seals(&mut h);
+    h.put_local(&s2, None);
+    let mut d = h.driver();
+    failure(&mut d);
+    h.publish(30, &s1);
+    h.publish(30, &s2);
+    idle(&mut d);
+    h.put_local(&s2, Some(b"damaged"));
+    assert_eq!(hash_of(&failure(&mut d)), Some(s2.file_ref()));
+    assert_eq!(d.progress().given_up_absent, []);
+    quarantine(&h, &s2);
+    idle(&mut d);
+    assert_eq!(h.puts_of(&key(&s2)), 0);
+    assert_eq!(d.progress().backed_up_through, last(&s3));
+}
+
 #[test]
 fn a_sink_failure_still_ends_the_step_at_its_file() {
     let mut h = Harness::new();
