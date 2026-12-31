@@ -13,11 +13,13 @@ use kvik_backup::upload::{BackupDriver, Step, UploadConfig, Uploader};
 use kvik_files::appender::{Appender, Opened};
 use kvik_log::fs::MemFs;
 use kvik_log::store::read_descriptor;
+use kvik_log::writer::share::Background as _;
 
 #[path = "restore_carried_tests.rs"]
 mod carried;
 
 use super::*;
+use crate::durable::compact::job::Shared;
 use crate::env::ManualClock;
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
@@ -105,6 +107,11 @@ impl Rig {
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
             settle(s);
+            // A settle lists nothing with compaction off. The job's own turns wait out its share of the time, 6 s if a
+            // test moved the log's clock on during a step.
+            if let Some(job) = &s.writer().unwrap().job_task {
+                Shared(job.clone()).step();
+            }
             // Listed in order, so the newest that is listed tells for those below it.
             if covers(&*fs, dir, id, &(&sealed() & &listed()), target) {
                 return;
