@@ -228,6 +228,7 @@ fn the_job_compacts_a_re_sealed_segment_as_it_compacts_the_start_sealed_one() {
     }
     assert!(restated >= 3, "{restated} shapes changed bytes");
     for zero in [false, true] {
-        takes_the_rebuilt_file(At::BeforeEntry, zero);
+        // The plan zeroes what no batch holds, so a zeroed batch is its own plan.
+        assert_eq!(takes_the_rebuilt_file(At::BeforeEntry, zero), !zero);
     }
 }
