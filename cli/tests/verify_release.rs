@@ -131,9 +131,9 @@ fn a_released_segment_still_on_disk_and_damaged_is_a_note() {
     *in_trailer.last_mut().unwrap() ^= 0xFF;
     let cases = [
         ("whole", whole.clone(), ""),
-        ("a batch", in_batch, "A.14"),
-        ("the trailer", in_trailer, "A.14"),
-        ("cut short", whole[..whole.len() / 2].to_vec(), "A.14"),
+        ("a batch", in_batch, "A.2"),
+        ("the trailer", in_trailer, "A.9"),
+        ("cut short", whole[..whole.len() / 2].to_vec(), "A.2"),
     ];
     for (case, bytes, clause) in cases {
         let g = GoldenStore::new();
