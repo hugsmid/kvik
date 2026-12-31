@@ -1204,6 +1204,33 @@ fn a_recovery_entry_in_a_removed_sealed_segment_stays_a_reset_point() {
     entry_segment_harmed(true);
 }
 
+/// The catch-up reads on past the `resync` that ends the resume, and meets a segment that is not local.
+#[test]
+fn recovery_history_inv25_a_segment_gone_after_the_resync_that_ends_a_resume_lifts_no_wait_for_it()
+{
+    use kvik_model::engine::{Fault, WriteOutcome};
+    let ops = [
+        ROp::Seal,
+        ROp::Ingest(1, None),
+        ROp::Corrupt(0),
+        ROp::Compact,
+        ROp::Upload,
+        ROp::Ingest(1, None),
+        ROp::Ingest(1, None),
+        ROp::Ingest(1, Some(Fault::PowerLoss(WriteOutcome::Lost))),
+        ROp::Take { c: 0, n: 4 },
+        ROp::Ingest(1, None),
+        ROp::Confirm { c: 0 },
+        ROp::IngestWritten(1, None),
+        ROp::LoseEvicted(0),
+        ROp::Ingest(1, None),
+        ROp::Ingest(1, Some(Fault::SyncError(WriteOutcome::Lost))),
+        ROp::CorruptSealed(1),
+        ROp::Take { c: 0, n: 4 },
+    ];
+    run_recovery(&ops, &mut Seen::default(), ALL).unwrap();
+}
+
 /// Guards the recovery-history properties (invariants 25–27 and reuse):
 /// positions delivered and then assigned again after a reset (flagged ones
 /// among them), `resync`s carrying `forget_above`, confirmations that forced
