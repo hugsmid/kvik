@@ -281,7 +281,7 @@ fn a_retired_input_whose_positions_are_in_the_log_is_removed_after_the_grace_hou
 
 /// A merged store, its retired inputs on disk, opened again without its job (so its readers' leases are past the
 /// merge), and a second job on it with the rig's clocks.
-fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
+pub(super) fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
     side_job_with(name, false)
 }
 
@@ -337,7 +337,7 @@ fn unsettle_last_publish(r: &Rig, id: &[u8; 16]) {
 }
 
 /// A job with the rig's clocks and a fresh latch on `w`, opened without its own job.
-fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
+pub(super) fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
     job_with(r, w, false)
 }
 

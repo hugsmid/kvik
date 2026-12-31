@@ -19,7 +19,7 @@ use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::mark::{MarkSlot, encode_mark_file};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MARK};
-use kvik_sink::fake::FakeBucket;
+use kvik_sink::fake::{Checksums, FakeBucket};
 use kvik_sink_api::SinkError;
 use support::*;
 
@@ -189,6 +189,47 @@ fn a_bucket_without_checksum_checks_is_refused_before_the_claim_and_a_drill_does
         .unwrap();
         assert!(sink.log()[before..].iter().all(|(op, _)| *op != "put"));
     }
+}
+
+#[test]
+fn a_probe_whose_checksum_is_not_reported_refuses_the_bucket_before_the_claim() {
+    let mut src = source(ID, 2, false);
+    let objects = bucket(&mut src);
+    let probe = Keys::new(ID).probe();
+    for earlier in [false, true] {
+        let sink = Arc::new(FaultSink::new(mem_with(&objects)));
+        if earlier {
+            sink.inner.set(&probe, b"an earlier probe");
+        }
+        sink.set(&probe, Some(Fault::Unreported));
+        let fs = MemFs::new();
+        let r = block_on(restorer(sink.clone(), &fs, PlanMode::Full, KEY).prepare(1));
+        assert_eq!(refused(r), Some(Refused::NoChecksums), "{earlier}");
+        assert!(claims(&sink.inner.objects(), ID).is_empty(), "{earlier}");
+        assert!(fs.paths().is_empty(), "{earlier}");
+    }
+}
+
+/// The S3 sink cannot fetch `STORE` whole from such a bucket, which comes before the probe.
+#[test]
+fn a_full_restore_from_a_bucket_that_reports_no_checksum_is_refused_and_writes_nothing() {
+    let mut src = source(ID, 2, false);
+    let bucket = fake_bucket(&mut src);
+    let before = bucket.keys();
+    bucket.set_checksums(Checksums::NotReported);
+    let fs = MemFs::new();
+    let r = block_on(restorer(Arc::new(bucket.sink()), &fs, PlanMode::Full, KEY).prepare(1));
+    assert_eq!(refused(r), Some(Refused::NoChecksums));
+    assert_eq!(bucket.keys(), before);
+    assert!(fs.paths().is_empty());
+    let r = block_on(restorer(Arc::new(bucket.sink()), &fs, PlanMode::Drill, KEY).prepare(1));
+    assert!(
+        matches!(
+            &r,
+            Err(RestoreError::Sink(SinkError::ChecksumMissing { .. }))
+        ),
+        "a drill refuses no bucket: {r:?}"
+    );
 }
 
 #[test]

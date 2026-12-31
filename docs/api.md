@@ -1478,8 +1478,8 @@ pub trait BackupSink: Send + Sync {                                 // object-sa
 }
 pub struct Stored { pub size: u64, pub sha256: [u8; 32] }           // as the bucket reports it
 pub struct ListPage { pub keys: Vec<String>, pub more: bool }       // ascending; ask again after the last key
-pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, InvalidRange { key },
-                     TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
+pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, ChecksumMissing { key },
+                     InvalidRange { key }, TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
 let report: RestoreReport = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
@@ -1532,7 +1532,8 @@ only, boxed `Send` futures):
   with `HashMismatch` where it differs (spec §8 Hashes). An object above the single-part limit is `TooLarge`. A whole
   `get` whose body has its declared length but does not match the SHA-256 the bucket reports is `HashMismatch`, which
   the sink does not retry; whether to fetch the object again is Q-82. The sampled download reports it as
-  `VerifyError::Content`. Without a declared length such a mismatch is `Transient`.
+  `VerifyError::Content`. Without a declared length such a mismatch is `Transient`. An object for which the bucket
+  reports no SHA-256 is `ChecksumMissing` from `stat`, `put` and a whole `get`, which is not retried (Q-12791).
 - **Ranges** are half-open; an empty range within the object returns no bytes; one past its end is `InvalidRange`.
 - **Listings** are paged and may lag behind writes on some buckets: absence from a listing proves nothing, and `put`
   alone decides whether a key is taken.
@@ -1669,7 +1670,9 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   store, Q-13173); a bucket holding a claim
   above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
   format A.17, Q-10592); and health
-  `Reason::BackupRefused` until an attach passes. There is no weaker mode.
+  `Reason::BackupRefused` until an attach passes. There is no weaker mode. A bucket that stops reporting checksums
+  after an attach is not refused: its uploads fail with `SinkError::ChecksumMissing`, are tried again, and health
+  reports `BackupStalled` after `stall_after`.
 - **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
   read-only store (`ReadOnly`), and a second call, also one made while the first is still probing
   (`AlreadyAttached`); a closed store answers `Io { op: "attach_backup", kind: NotConnected }` (Q-10346). It probes on

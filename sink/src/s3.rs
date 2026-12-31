@@ -404,11 +404,8 @@ impl Inner {
                     .header("content-length")
                     .and_then(|v| v.trim().parse::<u64>().ok())
                     .ok_or_else(|| failed(format!("no size reported for {key}")))?;
-                let sha256 = reported_sha256(&resp).ok_or_else(|| {
-                    failed(format!(
-                        "the bucket reported no whole-object SHA-256 for {key}"
-                    ))
-                })?;
+                let sha256 = reported_sha256(&resp)
+                    .ok_or_else(|| SinkError::ChecksumMissing { key: key.into() })?;
                 Ok(Some(Stored::new(size, sha256)))
             }
             404 => {
@@ -478,11 +475,8 @@ impl Inner {
         }
         match (resp.status, range) {
             (200, None) => {
-                let reported = reported_sha256(&resp).ok_or_else(|| {
-                    failed(format!(
-                        "the bucket reported no whole-object SHA-256 for {key}"
-                    ))
-                })?;
+                let reported = reported_sha256(&resp)
+                    .ok_or_else(|| SinkError::ChecksumMissing { key: key.into() })?;
                 if <[u8; 32]>::from(Sha256::digest(&resp.body)) != reported {
                     // Without a declared length a close-delimited body cut short looks whole.
                     return Err(match declared {

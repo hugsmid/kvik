@@ -206,16 +206,22 @@ pub fn read_with_stats(bytes: &[u8], store_id: &[u8; 16]) -> (Result<Image, Read
 /// epochs above `min_epoch` fill them end to end, the padding of the last aside (Q-4475). Refuses what [`read`] refuses
 /// as unsupported.
 pub fn read_tail(bytes: &[u8], min_epoch: u64) -> Result<Option<Vec<Record>>, ReadError> {
+    let placed = read_tail_placed(bytes, min_epoch)?;
+    Ok(placed.map(|v| v.into_iter().map(|p| p.record).collect()))
+}
+
+/// [`read_tail`], with where each record lies in `bytes`.
+pub fn read_tail_placed(bytes: &[u8], min_epoch: u64) -> Result<Option<Vec<Placed>>, ReadError> {
     let mut search = Search::new(bytes);
-    let mut records: Vec<Record> = Vec::new();
+    let mut records: Vec<Placed> = Vec::new();
     let mut at = 0;
     while at < bytes.len() as u64 {
-        let min = records.last().map_or(min_epoch, |r| r.epoch);
+        let min = records.last().map_or(min_epoch, |p| p.record.epoch);
         let Some(p) = search.record_at(at, min).map_err(ReadError::Unsupported)? else {
             return Ok(None);
         };
         at = p.end;
-        records.push(p.record);
+        records.push(p);
     }
     Ok(Some(records))
 }

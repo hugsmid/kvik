@@ -408,7 +408,8 @@ impl Drop for Driver {
             let last = m.appender.catalogue().last_epoch();
             *lock(&self.slot.state) = State::Free(m);
             self.slot.freed.notify_all();
-            if self.slot.epoch.swap(last, Ordering::SeqCst) != last {
+            // The next driver may have given the slot back already, with a later epoch.
+            if self.slot.epoch.fetch_max(last, Ordering::SeqCst) < last {
                 self.slot.moved.ring();
             }
         }

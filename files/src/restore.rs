@@ -27,7 +27,7 @@ pub use parts::{
     INTERRUPTED, Joined, Joining, PART_BODY_MAX, PartRecord, RestorePart, UNFINISHED, body_len,
     join, whole_restores,
 };
-pub use size::record_bytes;
+pub use size::{record_bytes, record_bytes_with, segment_entry_bytes};
 
 /// One file a restore lists, with the copy it is restored from.
 #[derive(Clone, Debug, PartialEq, Eq)]

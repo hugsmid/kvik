@@ -145,18 +145,37 @@ fn a_bucket_that_reports_no_checksum_is_refused() {
     let sink = bucket.sink();
     put(&sink, "data/old", b"x").unwrap();
     bucket.set_checksums(Checksums::NotReported);
-    assert!(matches!(
+    let missing = |key: &str| SinkError::ChecksumMissing { key: key.into() };
+    assert_eq!(
         block_on(sink.get("data/old", None)),
-        Err(SinkError::Failed { .. })
-    ));
-    assert!(matches!(
-        put(&sink, "data/n", b"x"),
-        Err(SinkError::Failed { .. })
-    ));
-    assert!(matches!(
-        block_on(sink.stat("data/n")),
-        Err(SinkError::Failed { .. })
-    ));
+        Err(missing("data/old"))
+    );
+    assert_eq!(put(&sink, "data/n", b"x"), Err(missing("data/n")));
+    assert_eq!(block_on(sink.stat("data/n")), Err(missing("data/n")));
+    assert!(bucket.pauses().is_empty(), "not tried again");
+}
+
+#[test]
+fn a_missing_bucket_and_refused_credentials_are_still_failed_and_not_a_missing_checksum() {
+    let bucket = FakeBucket::new();
+    bucket.set_checksums(Checksums::NotReported);
+    bucket.set_bucket_missing(true);
+    let sink = bucket.sink();
+    let failed =
+        |e: Option<SinkError>| assert!(matches!(e, Some(SinkError::Failed { .. })), "{e:?}");
+    failed(block_on(sink.stat("data/k")).err());
+    failed(block_on(sink.get("data/k", None)).err());
+    failed(put(&sink, "data/k", b"x").err());
+
+    let bucket = FakeBucket::new();
+    bucket.set_checksums(Checksums::NotReported);
+    let sink = bucket.sink();
+    for op in [FakeOp::Head, FakeOp::Get, FakeOp::Put] {
+        bucket.inject(op, Fault::Status(403));
+    }
+    failed(block_on(sink.stat("data/k")).err());
+    failed(block_on(sink.get("data/k", None)).err());
+    failed(put(&sink, "data/k", b"x").err());
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! The manifest as the upload driver sees it. The store implements it on its manifest thread's handle; the driver
-//! never holds an `Appender`.
+//! never holds an `Appender`. It takes a [`ManifestPort::snapshot`] when it opens its record cursor, then follows
+//! [`ManifestPort::last_epoch`] and folds the records after the last it read (Q-12793).
 
 use std::io;
 use std::sync::Arc;
@@ -19,6 +20,11 @@ pub trait ManifestPort: Send {
     fn holds(&self) -> bool;
     /// The fold as of the last synced record.
     fn snapshot(&self) -> Arc<Catalogue>;
+    /// The epoch of the last synced record, 0 for none. The driver asks at every step, so a port that can answer
+    /// without a snapshot overrides it (Q-13788).
+    fn last_epoch(&self) -> u64 {
+        self.snapshot().last_epoch()
+    }
     /// The records after epoch `after`, in epoch order, as written. A record after `after` that cannot be read is
     /// an error, never skipped: the driver uploads no record after it (`spec.md` §8 Generations; Q-282 (e)).
     fn records_after(&self, after: u64) -> Result<Vec<Record>, PortError>;

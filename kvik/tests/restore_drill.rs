@@ -14,7 +14,7 @@ use common::durable::{gauge, num};
 use kvik::{
     BackupError, BackupRefusal, BackupStats, Consumer, ConsumerError, DefineError, Delivery,
     DeliveryKind, EmitError, Encryption, Fault, Funnel, Health, Position, Reader, ReaderConfig,
-    Reason, RestoreMode, ResyncCause, Select, SeriesId, SinkError, Start, Store, View, WriteError,
+    Reason, RestoreMode, ResyncCause, Select, SeriesId, Start, Store, View, WriteError,
 };
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_files::desc::kind;
@@ -546,13 +546,7 @@ fn a_refused_bucket_and_a_wrong_key_are_reported() {
     };
 
     bucket.set_checksums(Checksums::NotReported);
-    // Q-12791: the sink fails the probe before it can refuse the bucket, so health names no refusal.
-    let e = attach(&a, &sink);
-    assert!(
-        matches!(&e, Err(BackupError::Sink(SinkError::Failed { reason })) if reason.contains("SHA-256")),
-        "{e:?}"
-    );
-    assert!(refusals(&a).is_empty() && !a.stats().backup.attached);
+    assert_refused(&a, &sink, KEY, BackupRefusal::NoChecksums);
     bucket.set_checksums(Checksums::Checked);
     bucket.set_ignores_conditions(true);
     assert_refused(&a, &sink, KEY, BackupRefusal::NoConditionalWrites);
@@ -691,9 +685,10 @@ fn a_read_as_of_a_time_goes_on_in_a_reader_that_looked_in_a_segment_since_releas
     assert_eq!(read(&a.reader(), id, view).unwrap().len(), 4);
     let sealed = r.sealed("a");
     r.wait_released("a", &a, &sealed);
-    assert_eq!(read(&a.reader(), id, view).unwrap().len(), 4);
+    let got = read(&a.reader(), id, view).unwrap();
+    assert_eq!(got.len(), 4);
     let other = Reader::open(ReaderConfig::new(a.dir()).env(r.env())).unwrap();
-    assert_eq!(read(&other, id, view).unwrap().len(), 4);
+    assert_eq!(read(&other, id, view).unwrap(), got);
     block_on(a.shutdown()).unwrap();
 }
 

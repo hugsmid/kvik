@@ -5,7 +5,7 @@ use kvik_log::header::HEADER_LEN;
 
 use super::parts::{FINDINGS_LEN, PART_BODY_MAX, field_len};
 use super::{FILE_FIXED, RestoreRecord, nested_loss};
-use crate::catalogue::Catalogue;
+use crate::catalogue::{Catalogue, FileEntry};
 use crate::desc::kind;
 use crate::record::RECORD_PREFIX;
 
@@ -22,34 +22,40 @@ const PART_FIXED: usize = BLOCK_HEADER_LEN
     + field_len(8)
     + FINDINGS_LEN;
 
+/// The bytes the live log segment `e` takes in a restore record.
+pub fn segment_entry_bytes(e: &FileEntry) -> u64 {
+    let copy = e.deep.as_ref().map_or(0, |d| d.restatement);
+    let restated = match e.restatement.max(copy) {
+        0 => 0,
+        _ => field_len(16),
+    };
+    (field_len(FILE_FIXED + e.description.encoded_len()) + restated) as u64
+}
+
 /// At least the bytes of the `MANIFEST` that a restore from the records of `c` writes: its header and its restore
 /// record, in as many parts as that takes. Every live log segment counts, copied to the bucket yet or not.
 pub fn record_bytes(c: &Catalogue) -> u64 {
+    let live = c.live();
+    let segments = live.filter(|e| e.description.kind == kind::LOG_SEGMENT);
+    record_bytes_with(c, segments.map(segment_entry_bytes).sum())
+}
+
+/// [`record_bytes`], with `segments` the sum of [`segment_entry_bytes`] over the live log segments of `c`.
+pub fn record_bytes_with(c: &Catalogue, segments: u64) -> u64 {
     let read = c.restores().last();
     let ends = read.map_or(0, |r: &RestoreRecord| r.carried_ends.len() + 1);
     let entry_losses = read.into_iter().flat_map(|r| &r.entry_losses);
     let losses = c.losses().filter_map(|l| l.log.as_ref());
     let file_losses = c.losses().flat_map(|l| c.still_lost(l));
-    let files = c
-        .live()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
-        .map(|e| {
-            let copy = e.deep.as_ref().map_or(0, |d| d.restatement);
-            let restated = match e.restatement.max(copy) {
-                0 => 0,
-                _ => field_len(16),
-            };
-            field_len(FILE_FIXED + e.description.encoded_len()) + restated
-        });
-    let entries: u64 = files
-        .chain(entry_losses.map(|l| field_len(nested_loss(l).len())))
+    let others: u64 = entry_losses
+        .map(|l| field_len(nested_loss(l).len()))
         .chain(losses.map(|l| field_len(nested_loss(l).len()) + field_len(12)))
         .chain(file_losses.map(|f| field_len(nested_loss(&f.record).len()) + field_len(20)))
         .chain(c.closings().map(|_| field_len(36)))
         .chain((0..ends).map(|_| field_len(16)))
         .map(|n| n as u64)
         .sum();
-    HEADER_LEN as u64 + in_parts(entries, PART_BODY_MAX)
+    HEADER_LEN as u64 + in_parts(segments + others, PART_BODY_MAX)
 }
 
 /// At least the bytes of the records that hold `entries` bytes of entries, each body at most `max`.

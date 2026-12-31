@@ -7,6 +7,7 @@ use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
 use kvik_log::mark::ResetStamp;
 
+use super::super::reference::backed_up_through;
 use super::*;
 use crate::marker::Summary;
 

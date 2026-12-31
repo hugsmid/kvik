@@ -169,6 +169,10 @@ pub(crate) fn advice(e: &BackupError) -> Option<&'static str> {
         BackupError::Sink(SinkError::Transient { .. } | SinkError::Busy { .. }) => {
             "check the endpoint and the network, then run the same command again: it resumes"
         }
+        BackupError::Sink(SinkError::ChecksumMissing { .. }) => {
+            "running it again gives the same answer: the service at the endpoint must return the SHA-256 checksum of \
+             each object (x-amz-checksum-sha256)"
+        }
         BackupError::Sink(SinkError::Failed { reason }) => return refused(reason),
         _ => return None,
     })
@@ -181,12 +185,6 @@ fn refused(reason: &str) -> Option<&'static str> {
     const BUCKET: &str = "no such bucket there: check --bucket, --region and --endpoint";
     if reason.starts_with("bucket ") && reason.ends_with(" not found") {
         return Some(BUCKET);
-    }
-    if reason.starts_with("the bucket reported no whole-object SHA-256") {
-        return Some(
-            "running it again gives the same answer: the service at the endpoint must return the SHA-256 checksum of \
-             each object (x-amz-checksum-sha256)",
-        );
     }
     let mut words = reason.strip_prefix("status ")?.split(' ');
     Some(match (words.next()?, words.next().unwrap_or_default()) {
@@ -301,6 +299,8 @@ mod tests {
             epoch: 2,
         };
         says(chain, "same answer");
+        let missing = SinkError::ChecksumMissing { key: "k".into() };
+        says(BackupError::Sink(missing), "same answer");
         let reason = "timed out".into();
         says(BackupError::Sink(SinkError::Transient { reason }), "again");
         says(BackupError::Sink(SinkError::Busy { queued: 1 }), "again");
@@ -317,10 +317,6 @@ mod tests {
             ("status 403 AccessDenied x", "permission"),
             ("status 403", "permission"),
             ("status 403", "AWS_SECRET_ACCESS_KEY"),
-            (
-                "the bucket reported no whole-object SHA-256 for k",
-                "same answer",
-            ),
             ("status 404 NoSuchBucket x", "--bucket"),
             ("bucket b not found", "--bucket"),
             ("status 301", "the region is wrong"),

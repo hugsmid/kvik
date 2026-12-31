@@ -392,7 +392,13 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         let keys = Keys::new(store_id);
         let env = (self.envelope)(store_id);
         check_key(&self.sink, &env, &keys).await?;
-        let store = fetch_store(&self.sink, &env, &keys).await?;
+        let store = fetch_store(&self.sink, &env, &keys).await;
+        // A sink that checks a whole download against the reported hash meets such a bucket here, before the probe.
+        let store = if self.drill() {
+            store?
+        } else {
+            store.map_err(probe::unreported)?
+        };
         if !self.drill() {
             probe::probe(&self.sink, &env, &keys, &mut *self.nonce).await?;
         }

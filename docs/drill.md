@@ -126,5 +126,5 @@ What a drill finds is often about the source. These are the states `attach_backu
   there, set `log.release_after` to `None` until a backup is attached (Q-10240).
 - **`NotSupportedYet`**: compaction is off. Turn `compaction.enabled` on and attach again (Q-10520).
 - **`Refused(NoConditionalWrites)`, `Refused(NoChecksums)`**: the bucket cannot hold a backup; there is no weaker
-  mode. A missing checksum can also show as `Sink(Failed)`, with the reason in its text (Q-12791).
+  mode. A drill does not probe the bucket, so there a missing checksum is `Sink(ChecksumMissing)`, naming the object.
 - **`Refused(OtherStore)`, `Refused(WrongKey)`**: the bucket belongs to another store, or to another key.

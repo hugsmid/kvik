@@ -1,7 +1,7 @@
 //! The upload driver (roadmap 8.1c, `spec.md` §8 Continuous backup, Hashes): `STORE` first; per file `seal` → `put`
 //! → `Verified::check` → a copy-verified record (`0x27`); then each record whose live files are all copied, in epoch
-//! order, after `settle`. The queue is recomputed from the manifest's snapshot (Q-280, Q-282); the record cursor from
-//! a listing of the bucket at the first step.
+//! order, after `settle`. The queue is read from the manifest's snapshot when the first step opens the record cursor
+//! from a listing of the bucket, then kept from step to step and changed by the records since (Q-280, Q-282, Q-12793).
 
 use std::io;
 use std::time::Duration;
@@ -19,6 +19,8 @@ mod driver;
 mod mark;
 mod probe;
 mod queue;
+#[cfg(any(test, feature = "test-support"))]
+mod reference;
 mod vouch;
 
 pub use driver::Uploader;

@@ -1354,9 +1354,10 @@ fn drive_slot(
 /// limit is below [`RETRY`], so that a settle that waits out a retry does not end.
 fn settled(job: &mut Compactor, target: &[(u32, u64)]) -> SettleStep {
     let deadline = Instant::now() + RETRY / 2;
+    let mut target = Target::new(target.to_vec());
     loop {
         assert!(Instant::now() < deadline, "the settle ends");
-        match job.settle_step(target) {
+        match job.settle_step(&mut target) {
             SettleStep::More => {}
             SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
             end => return end,
@@ -1592,6 +1593,7 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
     });
 }
 
+mod behind;
 mod held_publish;
 mod holds;
 mod merges;

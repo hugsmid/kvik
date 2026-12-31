@@ -34,7 +34,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-175 | §7 Manifest (rebuild step 2) | An intermediate output no record and no local file describes |
 | Q-198 | §8 Deep, Encryption, Generations, Restore; `api.md` Backup and restore | The backup and restore interfaces ahead of their implementations |
 | Q-203 | §3 Recovery rule 2, Order of a start step 4; §8 Acknowledging a loss | The identity of a loss found while the store is open that grows downward before a start records it |
-| Q-210 | §8 Bucket; `api.md` Backup and restore; `format.md` A.17 Probe | Telling a bucket that reports no checksum from another sink failure |
 | Q-211 | §7 Manifest, §8 Generations; `format.md` A.14, A.17 | An uploaded epoch written again after the last two synced records are damaged |
 | Q-212 | §8 Continuous backup, Hashes; `format.md` A.17 | A key already taken by an object that is not the file |
 | Q-220 | §8 Hashes, §7 Manifest; `format.md` A.9, A.14 | Where a log segment's plaintext hash lives, what it covers, and when it is computed |
@@ -1376,17 +1375,6 @@ start (Q-13108).
 **Needed.** Either an accepted limit (a loss found while open that grows downward before it is recorded may be
 recorded under its lower first position; an acknowledgement given under the old identity lapses), or a place that
 carries the first-reported identity to the next start. Settled with Q-123 (d), which writes acknowledgement records.
-
-## Q-210 — Telling a bucket that reports no checksum from another sink failure
-Recorded at roadmap 8.1a. To be settled by roadmap 8.1c.
-**Scenario.** The owner ruled that a bucket reporting no checksums is refused (`BackupRefusal::NoChecksums`). The
-probe's `stat` meets such a bucket, and `kvik-sink` fails it with `SinkError::Failed { reason }`, the same variant as
-refused credentials or a missing bucket. The driver cannot tell the refusal from a fault it should report as
-`BackupError::Sink`.
-**Model.** Not modelled.
-**Needed.** A distinct report. Suggested: an additive variant `SinkError::ChecksumMissing { key }` in
-`kvik-sink-api` (the enum is non-exhaustive), returned by `kvik-sink` where it now returns `Failed` for a missing
-SHA-256, and mapped to `NoChecksums` by the probe. Until then the probe reports `Failed` as `BackupError::Sink`.
 
 ## Q-211 — An uploaded epoch written again after the last two synced records are damaged
 Recorded at roadmap 8.1a. To be settled by roadmap 6.3d.
@@ -8917,7 +8905,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-197 (calendar lengths) | 7.3 | Interval ends of calendar-length series from the interval zone, tzdata version in the metadata; settled by the owner, 2026-11-16; built with calendar-length interval series |
 | Q-198 | 8.1b, 8.3 | Backup and restore interfaces; recorded at the interfaces commit; (a) to (d) decided and built by 8.1b to 8.3d; (e) and (f) settled by `format.md` A.17 at 8.1a; the remaining mismatches, Q-213 and Q-214, settled by 8.3b |
 | Q-203 | 5.6 | Gate, with Q-123 (d); recorded by the review of the durable backend |
-| Q-210 | 8.1c | A sink's report of a missing checksum; recorded by roadmap 8.1a |
 | Q-211 | 6.3d | An uploaded epoch written again after a damaged tail; recorded by roadmap 8.1a |
 | Q-212 | 8.1c | A key taken by other content; recorded by roadmap 8.1a |
 | Q-220 | 6.3c | Plaintext hash at seal; recorded and decided by roadmap 6.3b; settled when the sealed-segment record is appended at seal |
@@ -9375,6 +9362,7 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-19 | A corrupt compacted file whose inputs are still local | §8 Corrupt block, row 11 |
 | Q-20 | A corrupt block inside the open segment after a reboot | §3 Recovery, §8 Corrupt block, §11 Health, rows 11 and 11a, invariants 1, 9 and 10 (open part: Q-33, the Derived check) |
 | Q-21 | Which clock measures lease expiry | §7 Leases (refresh counter and boot id; grace period on the writer's monotonic clock), row 26 |
+| Q-210 | Telling a bucket that reports no checksum from another sink failure | `api.md` Backup and restore (settled with Q-12791, by Q-210's suggestion: `SinkError::ChecksumMissing { key }` in `kvik-sink-api`, returned by `kvik-sink` for a missing SHA-256 and mapped to `NoChecksums` by the probe). Scenario: the owner ruled that such a bucket is refused, and the sink failed it as `Failed`, like refused credentials or a missing bucket |
 | Q-22 | Negative counter values if D1 changes | §2.5 |
 | Q-23 | Stored calendar nodes for days off 15-minute boundaries | §5.7 |
 | Q-24 | A failed sync followed by a power loss | §3 Write or sync failure, row 12 |
@@ -13706,13 +13694,14 @@ Lead, defaults. `backup.stall_after` 1 hour, configurable; constants: retry from
 **Settle by.** The review of the attach step.
 
 ## Q-10345 — The store's manifest port reads the whole manifest for new records
-Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole under the slot, as `DirectPort` does,
-each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
-Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
-keeps private.
-**Provisional default (recommended).** Keep the whole read. The first-upload run stays within its bar with it
-(Q-12793, `docs/measurements/backup-attach.md`); its own share was not split out. The offset read goes with that follow-up.
-**Settle by.** Q-12793.
+Lead, performance. `StorePort::records_after` read and decoded `MANIFEST` whole under the slot, as `DirectPort` does,
+each time the driver saw the epoch move (once per file uploaded), so a first upload read the manifest once per file.
+**Ruled with Q-12793.** The port holds the epoch and offset of the last synced record it returned. Asked for the records
+after that epoch, it reads from that record to the end of the file and decodes with `image::read_tail_placed`. It reads
+the whole file, with the refusals of before, when it is asked after another epoch, when the record at the offset is not
+the one held (a rebuilt manifest took the file's place, and its records all have later epochs), or when the bytes are not
+valid records to the end. `DirectPort`, for tests, still reads the whole file.
+**Settle by.** Settled with Q-12793.
 
 ## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
 Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
@@ -16497,9 +16486,15 @@ answers `SinkError::Failed`, so `attach_backup` returns `BackupError::Sink(Faile
 SHA-256, and health says nothing of the bucket. Nothing is attached and only probe objects are written (measured). A
 bucket that trusts the hash it is sent is accepted over this sink, as decided under Q-283, so no S3 bucket is refused
 as `NoChecksums`. Pinned in `a_refused_bucket_and_a_wrong_key_are_reported`.
-**Provisional default (recommended).** The sink interface gains an error for an object with no reported checksum, which
-the probe maps to `NoChecksums`; until then the error's text is what an operator has.
-**Settle by.** The next change to the sink interface.
+**Ruled: built before 1.0**, as the sink interface freezes there. `stat`, `put` and a whole `get` of the S3 sink answer
+`SinkError::ChecksumMissing { key }`, not transient, and the probe maps it to `NoChecksums`, so `attach_backup` refuses
+the bucket and health holds `BackupRefused`. A full restore fetches `STORE` whole before it probes, and refuses the
+bucket there in the same way, with nothing written. A drill refuses no bucket and answers
+`BackupError::Sink(ChecksumMissing)`. A bucket that stops reporting checksums after an attach is a failed step as before:
+tried again, and stalled after `stall_after`. Pinned in `a_refused_bucket_and_a_wrong_key_are_reported`,
+`a_full_restore_from_a_bucket_that_reports_no_checksum_is_refused_and_writes_nothing` and
+`a_bucket_that_stops_reporting_checksums_after_the_attach_fails_the_step_and_goes_on_once_it_reports_them`.
+**Settle by.** Settled.
 
 ## Q-12792 — The loss watch does not pass a release of the segment it stands in (lead)
 Lead, durability. The loss watch moves only when `losses()` or `health()` is asked (Q-927). When neither is asked
@@ -16514,25 +16509,60 @@ reader reseeds, keeping the reports it holds; until then health is polled more o
 **Settle by.** Gate 8.4.
 
 ## Q-12793 — The first upload of a large store is quadratic in files (lead)
-Lead, performance. The upload driver works out and sorts its queue from the whole catalogue at every step, and its port
-reads the whole manifest when the epoch moves (Q-10345), so a store attached late pays for every file at every file.
-Measured in a container (`docs/measurements/backup-attach.md`): 10,001 sealed segments of about 800 bytes reach rest in
-374 s on 357 s of CPU, 5,001 in 80 s on 74 s. The bar was an hour of CPU at 10,000. Inferred: the hour is reached near
-27,000 segments, three months of seals at the default interval on a store that kept its log.
-**Provisional default (recommended).** Accept for 1.0: it is paid once, off the ingest path, and a store attached from its
-first day never has the backlog. A queue kept from step to step, with Q-10345's offset read, is a follow-up after 1.0.
-**Settle by.** Before 1.0.
+Lead, performance. The upload driver worked out and sorted its queue from the whole catalogue at every step, and its port
+copied that catalogue and read the whole manifest at every epoch (Q-10345), so a store attached late paid for every file
+at every file. A store that keeps its log for good has about 105,000 segments after a year. Measured in a container
+(`docs/measurements/backup-attach.md`): 10,001 sealed segments took 357 s of CPU, 5,001 took 74 s.
+**Ruled: built before 1.0.** The driver takes one snapshot when it opens its record cursor, folds the records since into
+its own catalogue and moves only the files they name in the queue it keeps. The order of uploads, the marker rules and
+what a crash or a refusal leaves are those of before, held by a lockstep property against the old queue. A record that
+opens a rebuilt manifest, or one the fold refuses, takes a fresh snapshot. A file left behind, or whose copy is judged
+lost or damaged, is judged again at every step, since other files and the disk decide it (Q-13558, Q-13889): only such a
+file costs a walk of the live files. Measured: 9.7 s of CPU at 10,002 segments,
+29.0 s at 30,002.
+**Settle by.** Settled.
 
 ## Q-12794 — `Store::settle` over a long backlog is quadratic in sealed segments (lead)
 Lead, performance. At every step of the job `Compactor::settle_step` (`kvik/src/durable/compact/job.rs`) works out how far
 the log is compacted from the whole catalogue and looks up every target segment, so a settle after many seals costs
 their number at each of its steps. Measured in a container: 0.7 s at 1,001 small segments, 249 s at 5,001, 1,711 s at
-10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. The store's own
-maintenance thread does not run this check; its catch-up on such a backlog was not measured. Found by
-`kvik/tests/backup_attach_measure.rs`; no test pins it, as only time shows it.
-**Provisional default (recommended).** Check the target only when the manifest's epoch has moved since the last check. A
-follow-up: `settle` is called by an application that chooses to wait, never by ingest.
+10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. Found by
+`kvik/tests/backup_attach_measure.rs`.
+**Ruled: built before 1.0.** The target is checked only when the manifest's epoch has moved since the last check, pinned
+by `a_settle_checks_its_target_only_when_the_manifest_epoch_moves`. Measured after it: 0.7 s at 5,002 segments, 1.5 s at
+10,002 and 12.5 s at 30,002. The store's own maintenance thread never ran this check; over the same backlog it takes 3.9 s
+of CPU at 10,002 segments and 18.1 s at 30,001 (`docs/measurements/backup-attach.md`). The part worse than linear that is
+left is the same in both: Q-13790.
+**Settle by.** Settled.
+
+## Q-13788 — Whether `ManifestPort::last_epoch` is a default or a required method (lead)
+Lead, API. The upload driver asks its port for the last synced epoch at every step (Q-12793). A port can answer from
+`snapshot()`, at the cost of a copy of the whole catalogue if it makes one for each call, which is the cost Q-12793
+removes; or it can be required to say it itself.
+**Provisional default (recommended).** A default method over `snapshot()`, which the store's port and the test ports
+override: a port written before it stays right, and is only slow.
 **Settle by.** Before 1.0.
+
+## Q-13789 — What a settle leaves in the report when newer segments wait (lead)
+Lead, API. Health and `MaintenanceStats::lag` count from the oldest waiting segment the last plan found. After the run that
+compacted it, a merge, a repair or a retirement read-back kept that time until the job next had nothing to do, so health
+could say `CompactionBehind` with nothing waiting (measured, on a clock ten hours on). A plan that finds nothing waiting
+now clears it, whatever the job does next. A `Store::settle` that ends has the same leftover until the maintenance thread
+plans again, and segments sealed after it began may still wait.
+**Provisional default (recommended), built.** A settle that reached its target reports what a plan at that moment finds:
+no lag, or the lag of the oldest segment still waiting. That costs one plan for each settle, when a lag is reported. A
+stalled or panicked job stays behind as before. Pinned in `kvik/src/durable/compact/job/tests/behind.rs`.
+**Settle by.** Before 1.0.
+
+## Q-13790 — The chunk job's plan reads every sealed segment for each run (lead)
+Lead, performance. Each plan reads the manifest and the trailer of every sealed segment in the log directory, and a run
+takes at most 1,024 segments, so a catch-up over n segments costs in part n squared. Measured in a container: the
+maintenance thread takes 3.9 s of CPU for 10,002 segments and 18.1 s for 30,001, with a longest step of 0.31 s
+(`docs/measurements/backup-attach.md`). Inferred: about 150 s for a year of seals kept for good (105,000 segments), ten
+minutes at a quarter of a core, and about a second for each plan of a store that size at rest, one plan for each seal.
+**Provisional default (recommended).** Accept it for 1.0; the figures are recorded. After it, the planner keeps the
+trailers of sealed segments, which never change, from plan to plan.
+**Settle by.** After 1.0.
 
 ## Q-12796 — What the move planner is told about each file (lead)
 Lead, API. Open, given a default.

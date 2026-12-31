@@ -943,6 +943,7 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
 }
 
 mod alerts;
+mod backlog;
 mod bucket_check;
 mod bucket_objects;
 mod copy_source;

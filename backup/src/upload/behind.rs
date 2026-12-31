@@ -128,6 +128,11 @@ impl Behind {
         absent.map(|(f, _)| *f)
     }
 
+    /// The segments no upload could take from the local disk.
+    pub(super) fn unsound_files(&self) -> impl Iterator<Item = FileRef> + '_ {
+        self.unsound.keys().copied()
+    }
+
     /// Forgets the segments retired or restated since.
     pub(super) fn follow(&mut self, snap: &Catalogue) {
         self.unsound.retain(|f, (r, _)| {
