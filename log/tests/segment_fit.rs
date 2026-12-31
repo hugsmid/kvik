@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::content::{BatchContent, Item};
+use kvik_log::entries::Entry;
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
 use kvik_log::fs::{FaultOp as MemOp, MemFs, MemOp as OpRecord};
 use kvik_log::header::FileHeader;
@@ -27,6 +28,7 @@ use proptest::test_runner::TestRunner;
 
 const STORE_ID: [u8; 16] = [7; 16];
 const BOOT: [u8; 16] = [9; 16];
+const NEXT_BOOT: [u8; 16] = [10; 16];
 const T0: i64 = 1_767_225_600_000_000_000;
 const MIB: u64 = 1 << 20;
 const SEG: u64 = 16 * MIB;
@@ -106,11 +108,15 @@ impl H {
     }
 
     fn open(fs: MemFs, cfg: WriterConfig, now: Duration) -> Self {
+        Self::open_on(BOOT, fs, cfg, now)
+    }
+
+    fn open_on(boot: [u8; 16], fs: MemFs, cfg: WriterConfig, now: Duration) -> Self {
         let store = StoreDir::open(Arc::new(fs.clone()), &dir(), Some(&new_store())).unwrap();
         let w = LogWriter::open(
             store,
             cfg.clone(),
-            Some(BOOT),
+            Some(boot),
             now,
             T0 + now.as_nanos() as i64,
         )
@@ -502,7 +508,7 @@ fn a_crash_at_each_step_of_replacing_a_short_spare_recovers_every_acknowledged_c
         drop(h);
         fs.power_loss();
         fs.restart();
-        let mut r = H::open(fs, cfg, now);
+        let mut r = H::open_on(NEXT_BOOT, fs, cfg, now);
         assert_prefix_stored(&r.fs, &acked);
         // The reopened writer takes a long batch at once or after a creation of `segment_size`.
         let id = r.commit(long_call(4));
@@ -556,7 +562,7 @@ fn reopening_a_log_of_mixed_segment_lengths_recovers_and_keeps_writing() {
     drop(h);
     fs.power_loss();
     fs.restart();
-    let mut r = H::open(fs, cfg, now);
+    let mut r = H::open_on(NEXT_BOOT, fs, cfg, now);
     assert_prefix_stored(&r.fs, &prior);
     let files = segment_files(&r.fs);
     assert_eq!(files[&3].1, SEGMENT_FLOOR, "the short segment in use stays");
@@ -573,8 +579,16 @@ fn reopening_a_log_of_mixed_segment_lengths_recovers_and_keeps_writing() {
         files[&3].0.sealed,
         "the short segment filled, rolled and sealed"
     );
-    let want: Vec<Item> = prior.into_iter().chain(acked_items(&r)).collect();
-    assert_eq!(stored_items(&r.fs), want);
+    // The start on another boot wrote its recovery entry between them (`docs/spec.md` §3 Recovery rule 3).
+    let mut want = stored_items(&r.fs);
+    let entry = want.remove(prior.len());
+    assert!(
+        matches!(&entry, Item::Entry(e) if matches!(**e, Entry::Recovery(_))),
+        "{entry:?}"
+    );
+    let facts: Vec<Item> = prior.iter().cloned().chain(acked_items(&r)).collect();
+    assert_eq!(want, facts);
+    want.insert(prior.len(), entry);
     // A reader in another process reads every batch, across segments of each length.
     let clock = Arc::new(TestClock::default());
     *clock.0.lock().unwrap() = r.now;
@@ -583,7 +597,7 @@ fn reopening_a_log_of_mixed_segment_lengths_recovers_and_keeps_writing() {
         dir(),
         Arc::new(r.fs.clone()),
         clock,
-        Some(BOOT),
+        Some(NEXT_BOOT),
         [3; 16],
     ))
     .unwrap();
@@ -611,7 +625,7 @@ fn a_short_segment_in_use_recovers_a_torn_tail_after_a_power_loss() {
     drop(h);
     fs.power_loss_partial(7);
     fs.restart();
-    let mut r = H::open(fs, cfg, now);
+    let mut r = H::open_on(NEXT_BOOT, fs, cfg, now);
     assert_prefix_stored(&r.fs, &acked);
     let id = r.commit(rows(5, 10));
     assert!(r.done[&id].is_ok());

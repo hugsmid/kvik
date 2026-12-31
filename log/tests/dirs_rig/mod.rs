@@ -227,6 +227,8 @@ pub struct Rig {
     pub series_bytes: u64,
     /// Sealed segments not yet handed to the directories (none while a test holds them back).
     pub sealed_records: Vec<SegmentRecord>,
+    /// The boot identity of the next [`Rig::open`]; a test that loses power raises it.
+    pub boot: u8,
 }
 
 impl Rig {
@@ -253,6 +255,7 @@ impl Rig {
             dirs: None,
             series_bytes,
             sealed_records: Vec::new(),
+            boot: 1,
         };
         r.open();
         r
@@ -272,7 +275,7 @@ impl Rig {
         let w = LogWriter::open(
             store,
             self.cfg.clone(),
-            Some([1; 16]),
+            Some([self.boot; 16]),
             self.clock.monotonic(),
             self.clock.wall(),
         )

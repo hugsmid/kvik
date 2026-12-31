@@ -19,6 +19,16 @@ fn a_crash_at_any_write_recovers_from_the_previous_generation() {
         );
         (ops, content(&r))
     };
+    // The start after a power loss is on another boot: its recovery entry goes to a new segment and seals the last.
+    let after_reboot = {
+        let mut r = waiting();
+        r.run();
+        r.fs.power_loss();
+        r.boot += 1;
+        r.open();
+        r.settle();
+        content(&r)
+    };
     for n in 0..=reference.0 {
         for power in [false, true] {
             let mut r = waiting();
@@ -27,6 +37,7 @@ fn a_crash_at_any_write_recovers_from_the_previous_generation() {
             r.run();
             if power {
                 r.fs.power_loss_partial(n as u64);
+                r.boot += 1;
             } else {
                 r.fs.restart();
             }
@@ -52,15 +63,13 @@ fn a_crash_at_any_write_recovers_from_the_previous_generation() {
                     "a root of either generation after a process crash, n {n}"
                 );
             }
-            // A new start rebuilds forward from what it finds and ends where the uninterrupted run did.
+            // A new start rebuilds forward from what it finds and ends where it would after an uninterrupted run.
             r.open();
             r.settle();
             let after = content(&r);
-            assert_eq!(
-                after.0.groups, reference.1.0.groups,
-                "n {n}, power loss {power}"
-            );
-            assert_eq!(after.1, reference.1.1, "n {n}, power loss {power}");
+            let want = if power { &after_reboot } else { &reference.1 };
+            assert_eq!(after.0.groups, want.0.groups, "n {n}, power loss {power}");
+            assert_eq!(after.1, want.1, "n {n}, power loss {power}");
             if !power {
                 let reused = r.dirs.as_ref().unwrap().stats().described;
                 assert!(
