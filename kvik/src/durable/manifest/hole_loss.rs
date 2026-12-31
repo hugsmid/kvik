@@ -15,8 +15,9 @@ use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorde
 use super::segment_loss::listed;
 use super::{DriveError, StoreManifest};
 
-/// The positions of `first..=last` that no log-scoped loss names, no released segment held and no undamaged live
-/// compacted file serves. Judged by positions: the loss of a file that is gone has no bytes (Q-13247).
+/// The positions of `first..=last` that no log-scoped loss names, as one does those of a withdrawn segment, that no
+/// segment released or on another tier held and that no undamaged live compacted file serves. Judged by positions: the
+/// loss of a file that is gone has no bytes (Q-13247).
 fn owed(c: &Catalogue, g: u32, (first, last): (u64, u64), damaged: &Damaged) -> Ranges {
     let through = compacted_through(c).get(&g).copied().unwrap_or(0).min(last);
     let served = first <= through && covering(c, ((g, first), (g, through)), damaged).is_some();
@@ -36,7 +37,7 @@ fn owed(c: &Catalogue, g: u32, (first, last): (u64, u64), damaged: &Damaged) -> 
             .filter(|e| e.description.kind == kind::LOG_SEGMENT)
             .filter(|e| {
                 let released = c.released().contains_key(&e.description.file_ref());
-                released || !e.is_live() || e.tier != Tier::Hot
+                released || e.tier != Tier::Hot
             })
             .filter_map(|e| e.description.range.and_then(of)),
     );
@@ -86,14 +87,10 @@ impl StoreManifest {
             return Ok(LossOutcome::Conflict);
         }
         let damaged = Damaged::of(marked, c);
-        let ends = |s: &LostSpan| {
-            let r = owed(c, l.generation, (s.first, s.last), &damaged);
-            Some((r.first()?.0, r.last()?.1))
-        };
         let spans: Vec<LostSpan> = l
             .spans
             .iter()
-            .filter_map(|s| ends(s).map(|(first, last)| LostSpan { first, last, ..*s }))
+            .flat_map(|s| s.clip(&owed(c, l.generation, (s.first, s.last), &damaged)))
             .collect();
         if spans.is_empty() {
             return Ok(LossOutcome::Nothing);

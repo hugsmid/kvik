@@ -2,6 +2,10 @@
 
 use super::super::property::settle;
 use super::*;
+use crate::durable::repair::copy::{CopyAnswer, CopyOracle};
+use crate::durable::repair::segment::hole::HoleLoss;
+use crate::durable::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder};
+use kvik_files::desc::FileRef;
 
 /// The segments' examination records what the listed one is described with, and nothing of the gone one.
 #[test]
@@ -164,6 +168,81 @@ fn positions_released_without_a_copy_are_not_recorded_lost_when_a_compacted_file
         assert_eq!(b.lost(), [], "seeded {seeded}");
         assert_eq!(b.quarantines(), 0, "seeded {seeded}");
         assert!(d.latch.holes().is_empty());
+    }
+}
+
+/// No build moves one there yet, and its file leaves the device when one does.
+#[test]
+fn the_positions_of_a_segment_on_the_cold_tier_are_not_recorded_lost() {
+    use kvik_files::residence::{RESIDES_COLD, Residence};
+    for cold in [true, false] {
+        let b = base("cold", Kept::Listed);
+        let f = b.segments[2].0;
+        {
+            let slot = b.slot();
+            let mut d = slot.wait().unwrap();
+            let live = d.appender().catalogue().live().map(|e| &e.description);
+            let moved = Residence {
+                segments: live.filter(|d| d.file_id == f).cloned().collect(),
+                residence: RESIDES_COLD,
+            };
+            if cold {
+                d.append(moved.to_body(), 20).unwrap();
+            }
+        }
+        b.remove(f);
+        let mut d = b.start(false);
+        d.latch.note_hole(hole(&b, 2));
+        settle(&mut d, false);
+        let want = if cold { vec![] } else { vec![b.segments[2].1] };
+        assert_eq!(b.lost(), want);
+        assert!(d.latch.holes().is_empty());
+    }
+}
+
+/// Those of the middle become known between the second look and the record.
+#[test]
+fn a_hole_known_in_its_middle_when_it_is_recorded_is_recorded_beside_that() {
+    let b = base("middle", Kept::Unlisted);
+    let [below, middle, above] = [2, 3, 4].map(|i| b.segments[i].1);
+    b.lose(b.segments[3].0, middle);
+    let span = LostSpan {
+        first: below.0,
+        last: above.1,
+        start: 0,
+        end: 0,
+        cause: kvik_log::manifest::LossCause::Corruption,
+        time_before: None,
+        time_after: None,
+    };
+    let loss = HoleLoss {
+        generation: 0,
+        file_id: b.segments[4].0,
+        listed: None,
+        spans: &[span],
+    };
+    let slot = b.slot();
+    let mut d = slot.wait().unwrap();
+    let told = std::cell::RefCell::new(Vec::new());
+    let found = |s: &LostSpan| told.borrow_mut().push((s.first, s.last));
+    let out = d.record_hole_loss(
+        &loss,
+        &NoCopy,
+        Marked::new(),
+        Recorder::default(),
+        20,
+        &found,
+    );
+    assert_eq!(out.unwrap(), LossOutcome::Recorded(2));
+    assert_eq!(b.lost(), [middle, below, above]);
+    assert_eq!(told.into_inner(), [below, above]);
+}
+
+struct NoCopy;
+
+impl CopyOracle for NoCopy {
+    fn answer(&self, _: FileRef, _: i64) -> CopyAnswer {
+        CopyAnswer::NoCopy
     }
 }
 
