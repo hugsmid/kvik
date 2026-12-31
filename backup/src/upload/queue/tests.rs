@@ -624,3 +624,23 @@ fn a_segment_left_behind_leaves_the_queue_when_a_loss_names_it_and_is_back_with_
     m.see();
     assert_eq!(queued(&m), [1, 2]);
 }
+
+#[test]
+fn a_file_with_a_bucket_finding_leaves_the_queue_with_its_local_file_though_no_record_says_so() {
+    let mut m = Rig::new();
+    m.seal(1);
+    let file = m.live(kind::LOG_SEGMENT)[0].description.clone();
+    m.write(None, copy_of(&file, 0).to_body());
+    let q = Quarantine {
+        file: file.clone(),
+        reason: Reason::LostInBucket,
+        copy_tried: CopyTried::None,
+    };
+    m.write(None, q.to_body());
+    m.see();
+    assert_eq!(queued(&m), [file.file_id]);
+    m.gone.insert(file.file_ref());
+    m.look();
+    m.check();
+    assert_eq!(queued(&m), []);
+}

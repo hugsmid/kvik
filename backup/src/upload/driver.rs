@@ -697,7 +697,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     }
 }
 
-/// The segments given up whose local file an upload did not find.
+/// The segments given up whose local file an upload did not find, but for those released.
 pub(super) fn given_up_absent(
     snap: &Catalogue,
     behind: &Behind,
@@ -705,6 +705,7 @@ pub(super) fn given_up_absent(
 ) -> Vec<FileRef> {
     behind
         .absent()
+        .filter(|f| !snap.released().contains_key(f))
         .filter_map(|f| snap.file(f))
         .filter(|e| given_up(e, snap, behind, &|d: &FileDescription| on_disk(local, d)))
         .map(|e| e.description.file_ref())

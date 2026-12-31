@@ -14,6 +14,8 @@ use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{Acknowledgement, Body, OUTCOME_FROM_COPY};
+use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::withdrawn::SegmentWithdrawn;
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use upload_support::*;
 
@@ -479,4 +481,42 @@ fn every_file_left_behind_is_tried_again_each_round() {
     assert_eq!(h.puts_of(&key(&s3)), 1);
     assert_eq!(d.progress().queued_files, 1);
     assert_eq!(s1.kind, kind::LOG_SEGMENT);
+}
+
+#[test]
+fn a_given_up_segment_once_released_is_neither_named_absent_nor_queued_again() {
+    let mut h = Harness::new();
+    let [s1, s2, _] = seals(&mut h);
+    h.publish(30, &s1);
+    h.publish(30, &s2);
+    h.put_local(&s2, None);
+    let mut d = h.driver();
+    idle(&mut d);
+    assert_eq!(d.progress().given_up_absent, [s2.file_ref()]);
+    let released = Residence {
+        segments: vec![s2.clone()],
+        residence: RELEASED_NO_COPY,
+    };
+    lock(&h.app()).append(released.to_body(), T0).unwrap();
+    idle(&mut d);
+    assert_eq!(d.progress().given_up_absent, []);
+}
+
+#[test]
+fn a_given_up_segment_is_not_named_absent_once_it_is_withdrawn() {
+    let mut h = Harness::new();
+    let [_, s2, _] = seals(&mut h);
+    let (first, end) = s2.range.unwrap();
+    lose(&h, first, end);
+    h.put_local(&s2, None);
+    let mut d = h.driver();
+    idle(&mut d);
+    assert_eq!(d.progress().given_up_absent, [s2.file_ref()]);
+    let withdrawn = SegmentWithdrawn {
+        file: s2,
+        finding: None,
+    };
+    lock(&h.app()).append(withdrawn.to_body(), T0).unwrap();
+    idle(&mut d);
+    assert_eq!(d.progress().given_up_absent, []);
 }

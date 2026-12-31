@@ -193,3 +193,14 @@ fn a_record_appended_while_the_port_waits_for_the_slot_does_not_move_the_held_of
     }
     panic!("the whole manifest is read each time");
 }
+
+#[test]
+fn the_snapshot_of_a_closed_store_is_the_last_one_seen() {
+    let mut p = Reading::new();
+    let seen = p.port.snapshot();
+    assert!(seen.last_epoch() > 0);
+    p.append();
+    let Reading { s, port, .. } = p;
+    block_on(s.shutdown()).unwrap();
+    assert_eq!(*port.snapshot(), *seen);
+}

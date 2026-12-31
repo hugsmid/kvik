@@ -74,7 +74,7 @@ mod tests {
     use super::*;
     use crate::catalogue::Tier;
     use crate::desc::{FileClass, FileDescription, FileRef};
-    use crate::record::Record;
+    use crate::record::{Body, Record};
     use crate::restore::RestoredFile;
     use crate::tier::DeepCopy;
 
@@ -159,5 +159,29 @@ mod tests {
             assert!(bound >= written as u64, "{bound} for {written} at {max}");
         }
         assert_eq!(most, 20, "one entry a part");
+    }
+
+    /// By the entry's own restatement or by its copy's, whichever a restore writes.
+    #[test]
+    fn a_restated_segment_takes_its_restatement_beside_its_entry() {
+        let d = FileDescription {
+            kind: kind::LOG_SEGMENT,
+            class: FileClass::None,
+            inputs: Vec::new(),
+            ..restored(0, 1).files[0].description.clone()
+        };
+        let records = [Record::new(1, 0, 0, Body::Sealed(vec![d.clone()]))];
+        let c = Catalogue::replay(&records).unwrap();
+        let mut e = c.file(d.file_ref()).unwrap().clone();
+        let plain = segment_entry_bytes(&e);
+        e.restatement = 1;
+        assert_eq!(segment_entry_bytes(&e), plain + field_len(16) as u64);
+        e.restatement = 0;
+        e.deep = Some(DeepCopy {
+            size: 1,
+            sha256: [8; 32],
+            restatement: 1,
+        });
+        assert_eq!(segment_entry_bytes(&e), plain + field_len(16) as u64);
     }
 }
