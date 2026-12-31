@@ -18,6 +18,9 @@ is measured unless marked inferred.
 - The log's timers run on real time, so the seal interval and the mark's are divided by 160: a segment holds five store
   minutes. The summary tree's timer cannot be set, so the test makes the checkpoint itself with `Store::settle` every 15
   store minutes.
+- The table below was measured so. The test has since taken, for each of the two quarters, the median of the lowest readings
+  between two checkpoints: over the 3 hours the default run judges, one low reading of 2.4 MiB would have moved the result by
+  1 MiB an hour.
 - Machine: a shared virtual machine with 4 cores and 16 GB. One run a cell for memory.
 
 ## Results
@@ -42,6 +45,10 @@ The commit times take at most 447,488 bytes (0.43 MiB) at either rate, over 16 h
   and 3.30.
 
 ## Speed
+
+The age of a cursor below the batches held (`Store::consumer_stats`) took 43 to 48 ms after each change of the cursor, which
+reads the log with no lock held, and about 1.5 µs when asked again for the same cursor; it was an index lookup before. Release
+build, warm page cache.
 
 The change against the commit before it, release builds, alternated; median (lowest to highest). **Inconclusive** against a
 bar of 3 %: the times spread by more than that. Instruction counts, which leave out waits and the kernel, differ by 1.2 %

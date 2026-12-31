@@ -212,11 +212,20 @@ fn mib(bytes: f64) -> f64 {
     bytes / f64::from(1 << 20)
 }
 
-/// The heap grown an hour between the lowest points of the first and the last quarter of `samples`, each with its hour:
-/// segment buffers and a checkpoint's memory come and go within one.
+/// The heap grown an hour between the first and the last quarter of `samples`, each with its hour. Segment buffers and a
+/// checkpoint's memory come and go within the time between two checkpoints, so a quarter's heap is the median of the
+/// lowest points of those times.
 fn growth(samples: &[(f64, usize)]) -> f64 {
     let n = (samples.len() / 4).max(1);
-    let low = |part: &[(f64, usize)]| *part.iter().min_by_key(|(_, b)| *b).unwrap();
+    let low = |part: &[(f64, usize)]| {
+        let checkpoint = |s: &(f64, usize)| (s.0 * (HOUR / CHECKPOINT) as f64) as u64;
+        let mut lows: Vec<_> = part
+            .chunk_by(|a, b| checkpoint(a) == checkpoint(b))
+            .map(|c| *c.iter().min_by_key(|(_, b)| *b).unwrap())
+            .collect();
+        lows.sort_unstable_by_key(|(_, b)| *b);
+        lows[lows.len() / 2]
+    };
     let (h0, first) = low(&samples[..n]);
     let (h1, last) = low(&samples[samples.len() - n..]);
     (last as f64 - first as f64) / (h1 - h0)
@@ -316,6 +325,25 @@ fn level(shape: Shape, scale: u64) {
         mib(g)
     );
     assert!(g < GROWTH, "{shape:?}, x{scale}: {:.2} MiB an hour", mib(g));
+}
+
+/// The least the default run judges: three hours, a reading every 15 seconds.
+#[test]
+fn growth_is_seen_and_one_low_reading_is_not() {
+    let heap = |an_hour: f64| {
+        let at = |k: u32| {
+            let hour = 1.0 + f64::from(k) / 240.0;
+            // Three states of the segment buffers.
+            let swing = f64::from(k % 3) * 2.0 * GROWTH;
+            (hour, (20.0 * GROWTH + swing + hour * an_hour) as usize)
+        };
+        (0..720).map(at).collect::<Vec<_>>()
+    };
+    assert!(growth(&heap(1.1 * GROWTH)) > GROWTH);
+    let mut level = heap(0.0);
+    assert_eq!(growth(&level), 0.0);
+    level[100].1 -= 4 << 20;
+    assert_eq!(growth(&level), 0.0);
 }
 
 mod a_running_stores_heap_is_level {
