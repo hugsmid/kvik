@@ -1229,6 +1229,17 @@ fn recovery_history_inv25_a_segment_gone_after_the_resync_that_ends_a_resume_lif
         ROp::Take { c: 0, n: 4 },
     ];
     run_recovery(&ops, &mut Seen::default(), ALL).unwrap();
+    // Once it is confirmed: what was read on, once, and the `resync` of a cursor behind the log.
+    let (mut w, mut seen) = (RWorld::new(ALL), Seen::default());
+    for op in ops.iter().chain([&ROp::Confirm { c: 0 }]) {
+        w.apply(op, &mut seen).unwrap();
+    }
+    w.m.catch_up(RC[0], 32).unwrap();
+    let after: Vec<_> = (w.m.receive(RC[0], 16).unwrap().iter())
+        .map(|d| (d.position.sequence, d.resync().map(|r| r.cause)))
+        .collect();
+    let behind = kvik_model::engine::ResyncCause::CursorBehindLog;
+    assert_eq!(after, [(7, None), (9, Some(behind))]);
 }
 
 /// Guards the recovery-history properties (invariants 25–27 and reuse):
