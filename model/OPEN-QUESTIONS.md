@@ -18304,3 +18304,15 @@ turn of the thread every run fails.
 **Decision.** The fixture steps the store's own job as far as it goes before each tick, so a tick passes only once nothing
 is due without it. The 55 ticks and the grace hour are unchanged. With 20 ms and with 100 ms added every run passes.
 **Settle by.** Settled.
+
+## Q-13885 — The release and loss property asked rare cases of 256 histories of any seed
+Recorded and settled by a fix round; test-only.
+**Scenario.** `the_engine_and_the_model_agree_on_release_and_file_loss` runs 256 histories at least and asserts how often
+each case came up. Without a seed it draws fixed histories that meet every floor. With `PROPTEST_RNG_SEED` set it draws
+others, and 15 of 60 seeds met a rare case too seldom, most often a loss refused because another file holds the facts
+(`FileHolds`), which about ten in 1,024 histories reach.
+**Decision.** Fixed histories, compared as the property's own are, reach every rare case at any number of cases. Of a
+fresh seed the floors of the rare cases are asked from 1,024 histories up; the common ones are asked at any count, and
+the fixed histories of a run without a seed meet every floor as before.
+Tests: `fixed_histories_reach_every_rare_case_the_property_counts` and the property (`kvik/tests/release_loss_model.rs`).
+**Settle by.** Settled.
