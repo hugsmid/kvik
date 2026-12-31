@@ -16,6 +16,16 @@ pub(crate) const KEEP: usize = 16_384;
 thread_local! {
     /// Set by tests: [`KEEP`] of an index made on this thread.
     pub(crate) static KEEP_AT_OPEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// Whether an index of facts holds commit times too, as the tests' oracle of a read as of a time.
+    pub(super) static OF_FACTS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Whether an index of facts holds commit times: none asks it for one.
+pub(super) fn of_facts() -> bool {
+    #[cfg(test)]
+    return OF_FACTS.get();
+    #[cfg(not(test))]
+    false
 }
 
 fn keep() -> usize {

@@ -624,3 +624,15 @@ fn sixteen_hours_of_batches_hold_under_one_mebibyte() {
         }
     }
 }
+
+/// Only the deliverer asks for commit times, of an index without facts.
+#[test]
+fn an_index_of_facts_holds_no_commit_times() {
+    commits::OF_FACTS.set(false);
+    let mut held = [Index::default(), Index::without_facts()];
+    for i in &mut held {
+        i.apply(&[batch(1, vec![fact(0, 1.0)])], MARK);
+    }
+    commits::OF_FACTS.set(true);
+    assert_eq!(held.map(|i| i.commits.held()), [0, 1]);
+}

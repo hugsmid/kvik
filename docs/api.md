@@ -140,8 +140,8 @@ bytes while it follows a segment. Bounded by the store's shape: the registry (ab
 latest time and lateness reference, and the slow path's caches (8 MiB per reader for
 sealed segments' indexes and the maps of their batches, also during one lookup; a batch read again, or appended
 since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). Of a fixed
-size: the commit times of the newest 16,384 batches (up to 1,024 more between two trims), about 0.4 MiB in each place
-that holds them (Q-13912): the deliverer, and a reader's index of facts once it has one. An older one, for the age of a
+size: the commit times of the newest 16,384 batches (up to 1,024 more between two trims), about 0.4 MiB, held
+once, by the deliverer (Q-13912). An older one, for the age of a
 consumer far behind or a start at a time, is read from the log (`docs/measurements/commit-times.md`). Within
 `limits.delivery_memory`, however long a consumer is down or behind: the records kept for the consumers taken in this
 run, from the lowest cursor to the last position, the oldest leaving first and read from the log again when needed

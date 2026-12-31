@@ -1,8 +1,8 @@
-//! What a process knows of the kept log: the registry, every fact by series, the commit times of the newest batches
-//! ([`commits`]), and the losses its reads found ([`Finder`]), built from what a log reader returns and cut back when
-//! it voids what it took (`spec.md` §7 Readers). Each reader holds one, and its views share its structure (Q-900): a
-//! clone copies no entry, and a change copies the nodes it touches. The writer's start and the deliverer hold one
-//! without facts.
+//! What a process knows of the kept log: the registry, every fact by series, and the losses its reads found
+//! ([`Finder`]), built from what a log reader returns and cut back when it voids what it took (`spec.md` §7 Readers).
+//! Each reader holds one, and its views share its structure (Q-900): a clone copies no entry, and a change copies the
+//! nodes it touches. The writer's start and the deliverer hold one without facts, with the commit times of the newest
+//! batches ([`commits`]).
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -389,7 +389,9 @@ impl Index {
             }
             sequence += item.sequences();
         }
-        self.commits.batch(b);
+        if self.has_commits() {
+            self.commits.batch(b);
+        }
         if let Some(f) = &self.fold {
             f.batch(b);
         }
@@ -562,8 +564,14 @@ impl Index {
         self.commit_at(at).told().unwrap_or_default()
     }
 
+    /// Only the deliverer asks for commit times, of an index without facts.
+    fn has_commits(&self) -> bool {
+        self.no_facts || commits::of_facts()
+    }
+
     /// The commit time of the first batch that ends above `p`, where it follows `p` directly (Q-13233).
     pub(crate) fn commit_time_after(&self, p: LogPos) -> Known<i64> {
+        debug_assert!(self.has_commits());
         self.commits.after(p)
     }
 
@@ -574,6 +582,7 @@ impl Index {
 
     /// The last position taken whose batch's commit time is at or before `at` (spec §2.3 As-of time).
     pub(crate) fn commit_at(&self, at: i64) -> Known<LogPos> {
+        debug_assert!(self.has_commits());
         self.commits.at(at)
     }
 
