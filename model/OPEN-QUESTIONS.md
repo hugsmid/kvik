@@ -219,6 +219,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13912 | `api.md` Memory; Q-13233 | How many batches' commit times a store holds (provisional, lead) |
 | Q-13913 | §4 New consumer; `api.md` `Start::Time` | Where a start at an old time is read (provisional, lead) |
 | Q-13914 | `api.md` `ConsumerStats`; Q-13233 | The age of a cursor before a lost batch that ended a generation (provisional, lead) |
+| Q-13916 | §4 Resync, At-least-once; invariant 25 | A cursor record a killed run wrote and had not synced (provisional, lead) |
 | Q-1393 | §6 Gates, Clock; `api.md` Gates | The clock live gate timers run on (OWNER) |
 | Q-1560 | §6 Gates, Transitions; Q-1390 | Facts inside the seed's look-back that were never the live value: what the seed reads (decided by the lead, provisional) |
 | Q-1880 | §6 Gates; Q-1560 | What the gates core's history reads must return, and what they cost (decided by the lead, provisional) |
@@ -9161,6 +9162,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13912 | 1.0 | Provisional: the newest 16,384, a constant |
 | Q-13913 | 1.0 | Provisional: before the take, with the deliverer free |
 | Q-13914 | 1.0 | Open: the index names the next generation's first batch |
+| Q-13916 | 1.0 | Provisional: a start goes by it as it reads it |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -21465,6 +21467,21 @@ where the rule asks for none. It takes a restore and damage to one batch of an o
 not its commit times are bounded; the log's answer is none where the floor lies above the cursor in its generation.
 **Provisional default (recommended).** Left as it is. To mend it the index has to take in the damaged regions a read meets,
 which tell how far their segment reached.
+**Settle by.** 1.0.
+
+## Q-13916 — A cursor record a killed run wrote and had not synced (lead)
+Lead, delivery. **Scenario.** A process is killed between the write of a consumer's cursor file and its sync. The next
+start, on the same boot, reads that record from the page cache and goes by it: a consumer whose record names a reset
+point's id is past it. Power is lost before the file is synced again. The following start finds the record before, and
+sends the reset point, and what follows it, once more. Invariant 25 and row 7a speak of the *synced* cursor, which the
+start in between did not have.
+**Provisional default (recommended).** Left as it is. The consumer had confirmed what the lost record named, so what it
+is sent again is at least once, as after any kill before a write (§4 At-least-once), and position, latches and gate
+checkpoint go back together. The alternative is that a start which finds the mark's boot id its own writes and syncs each
+cursor file again before it delivers: one sync a consumer at such a start, and a write no rule has now.
+**Pinned by.** `gate_replay/lost/histories.rs`
+`a_power_loss_takes_a_checkpoint_the_start_read_unsynced_and_the_next_start_goes_by_the_one_before`, and the property of
+Q-13660, which kills a run between the two.
 **Settle by.** 1.0.
 
 ## Q-13883 — The week fixture took the seal of a definition's segment for its fact's
