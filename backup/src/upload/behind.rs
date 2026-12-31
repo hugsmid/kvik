@@ -1,5 +1,6 @@
 //! The files the uploads leave behind because their local bytes do not read as listed (`spec.md` §8 Continuous
 //! backup): one failing file holds back no other file, and stays owed until it goes up or other files hold its facts.
+//! A segment found damaged holds up those after it only until the check's second read has recorded the finding.
 
 use std::collections::BTreeMap;
 use std::io;
