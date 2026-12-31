@@ -330,7 +330,9 @@ jobs:
     #     machine, two thirds of it waits: about 20 minutes. The one of a
     #     reader kept across restores (kvik-reader-restores) runs an eighth
     #     of the cases, at most 512, about 2.6 s a case: about 22 minutes.
-    #     Each plus the build.
+    #     The one of the bounded commit times (kvik-commit-times) runs at
+    #     most 2,048, about 0.5 s a case: about 17 minutes. Each plus the
+    #     build.
     name: deep (${{ matrix.shard }})
     needs: deep-shards
     runs-on: ubuntu-latest

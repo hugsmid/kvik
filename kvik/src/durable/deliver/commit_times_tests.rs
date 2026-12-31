@@ -565,7 +565,8 @@ fn before_first(p: LogPos) -> LogPos {
 #[test]
 fn a_bounded_index_answers_as_the_whole_one() {
     let cases = std::env::var("PROPTEST_CASES").ok();
-    let cases: u32 = cases.and_then(|v| v.parse().ok()).unwrap_or(32);
+    // Half a second a case.
+    let cases: u32 = cases.and_then(|v| v.parse().ok()).unwrap_or(32).min(2_048);
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,
