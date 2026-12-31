@@ -137,7 +137,7 @@ pub(crate) struct InHand {
     pub(crate) began: Duration,
     /// Steps it has run in.
     pub(crate) steps: u32,
-    /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`] (M6); see
+    /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`]; see
     /// [`InHand::ran`].
     pub(crate) unit: Duration,
     stopping: bool,
@@ -246,7 +246,7 @@ pub(crate) fn near(at: LogPos, mark: LogPos) -> bool {
 }
 
 impl Job {
-    /// The clock a step's work is measured on: monotonic, or in tests the count of units (M6).
+    /// The clock a step's work is measured on: monotonic, or in tests the count of units.
     pub(crate) fn work_now(&self) -> Duration {
         // Tests move the manual clock by minutes under a running step; their work is counted in units only.
         #[cfg(test)]
