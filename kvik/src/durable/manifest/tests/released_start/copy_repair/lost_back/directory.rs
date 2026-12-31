@@ -47,8 +47,8 @@ fn a_kill_after_the_listing_leaves_the_series_directories_void() {
     l.source.set(Answer::Copy);
     keep_directories(&l.r);
     assert!(matches!(swap(&l.w), CopyStep::Swapped { .. }));
-    let killed = on(&l.r, l.r.fs.snapshot());
-    killed.fs.power_loss();
+    let mut killed = on(&l.r, l.r.fs.snapshot());
+    killed.power_loss();
     assert!(directories(&killed) > 0, "not removed yet");
     assert_eq!(replay(&killed, 0, "SEG-0"), (false, 0));
     l.w.shutdown().unwrap();
@@ -67,8 +67,8 @@ fn a_file_listed_again_by_a_start_leaves_the_series_directories_void() {
         let w = Writer::open(&l.r.config).unwrap();
         assert!(!l.catalogue().is_lost_file(l.f.file_ref()), "listed again");
         let run = if killed {
-            let run = on(&l.r, l.r.fs.snapshot());
-            run.fs.power_loss();
+            let mut run = on(&l.r, l.r.fs.snapshot());
+            run.power_loss();
             assert!(directories(&run) > 0, "not removed yet");
             run
         } else {

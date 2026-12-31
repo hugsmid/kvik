@@ -18,7 +18,7 @@ use kvik_log::store::read_descriptor;
 mod carried;
 
 use super::*;
-use crate::env::ManualClock;
+use crate::env::{BootId, FixedBootId, ManualClock};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Fact, Reading, SeriesId, Value};
@@ -36,6 +36,7 @@ pub(crate) fn settle(s: &Store) {
 pub(crate) struct Rig {
     pub fs: MemFs,
     pub clock: ManualClock,
+    pub boot: FixedBootId,
 }
 
 impl Rig {
@@ -43,12 +44,28 @@ impl Rig {
         Rig {
             fs: MemFs::new(),
             clock: ManualClock::new(Timestamp(1_767_225_600_000_000_000)),
+            boot: FixedBootId::new(Some([1; 16])),
+        }
+    }
+
+    /// These files at this moment, on a machine of their own.
+    pub fn copy(&self) -> Rig {
+        self.with(&self.fs)
+    }
+
+    /// [`Rig::copy`] with the files of `fs`.
+    pub fn with(&self, fs: &MemFs) -> Rig {
+        Rig {
+            fs: fs.snapshot(),
+            clock: self.clock.clone(),
+            boot: FixedBootId::new(self.boot.current()),
         }
     }
 
     pub fn env(&self) -> Env {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
+        env.boot = Arc::new(self.boot.clone());
         env.background_timers = false;
         env
     }

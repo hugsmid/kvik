@@ -142,7 +142,7 @@ fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
             break;
         }
         let fs = clean.snapshot();
-        let run = Rig {
+        let mut run = Rig {
             config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
             fs,
             clock: r.clock.clone(),
@@ -154,7 +154,7 @@ fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
         drop(w);
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         if n % 2 == 0 {
-            run.fs.power_loss();
+            run.power_loss();
         } else {
             run.fs.restart();
         }
@@ -237,7 +237,7 @@ fn a_power_loss_at_any_file_operation_of_releasing_an_abandoned_segment_still_un
     let mut crashed = 0;
     for n in 0..64 {
         let fs = clean.snapshot();
-        let run = Rig {
+        let mut run = Rig {
             config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
             fs,
             clock: r.clock.clone(),
@@ -262,7 +262,7 @@ fn a_power_loss_at_any_file_operation_of_releasing_an_abandoned_segment_still_un
             break;
         }
         crashed += 1;
-        run.fs.power_loss();
+        run.power_loss();
         let mut a = appender(&run);
         let mut rel = releaser();
         drive(&mut rel, &mut a, &run, &bound);

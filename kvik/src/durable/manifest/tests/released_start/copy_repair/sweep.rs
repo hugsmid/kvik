@@ -107,7 +107,7 @@ fn sweep(name: &str, lost: bool) {
             0 | 1 => Kill::Sink(at as u32),
             n => Kill::File(n - 2),
         };
-        let run = on(&r, clean.snapshot());
+        let mut run = on(&r, clean.snapshot());
         let source = Fake::new(plain.clone());
         let w = Writer::open(&run.config).unwrap();
         let bucket = Kills {
@@ -132,9 +132,9 @@ fn sweep(name: &str, lost: bool) {
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         drop(w);
         if at % 2 == 0 {
-            run.fs.power_loss();
+            run.power_loss();
         } else {
-            run.fs.power_loss_partial(at as u64);
+            run.power_loss_partial(at as u64);
         }
         let n = run.fs.read(&n_path(&run, &f)).unwrap();
         assert!(n == damaged || n == plain, "{kill:?}: N is neither");
@@ -232,7 +232,7 @@ fn a_kill_anywhere_in_the_second_loss_and_repair_of_a_file_is_finished_after_the
             0..4 => Kill::Sink(at as u32),
             n => Kill::File(n - 4),
         };
-        let run = on(&r, clean.snapshot());
+        let mut run = on(&r, clean.snapshot());
         let source = Fake::new(plain.clone());
         source.set(Answer::Unreachable);
         let w = Writer::open(&run.config).unwrap();
@@ -260,9 +260,9 @@ fn a_kill_anywhere_in_the_second_loss_and_repair_of_a_file_is_finished_after_the
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         drop(w);
         if (at + turn) % 2 == 0 {
-            run.fs.power_loss();
+            run.power_loss();
         } else {
-            run.fs.power_loss_partial(at as u64);
+            run.power_loss_partial(at as u64);
         }
         let now = run.fs.read(&n_path(&run, &f)).unwrap();
         assert!(

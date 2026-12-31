@@ -174,8 +174,10 @@ pub(super) fn facts(reader: &Reader) -> Result<Vec<String>, String> {
 
 /// `r` over another image of its file system.
 pub(super) fn on(r: &Rig, fs: MemFs) -> Rig {
+    let mut config = crate::durable::manifest::tests::config_on(&fs, &r.clock, &r.dir, true);
+    config.env.boot = r.config.env.boot.clone();
     Rig {
-        config: crate::durable::manifest::tests::config_on(&fs, &r.clock, &r.dir, true),
+        config,
         fs,
         clock: r.clock.clone(),
         dir: r.dir.clone(),
@@ -241,7 +243,9 @@ fn a_recorded_loss_whose_copy_answers_is_listed_closed_restored_in_full_with_its
 
     l.w.shutdown().unwrap();
     l.r.fs.power_loss();
-    let w = Writer::open(&l.r.config).unwrap();
+    let mut config = l.r.config.clone();
+    config.env.reboot();
+    let w = Writer::open(&config).unwrap();
     assert_eq!(state_of(&w.losses(), &l.f), l.restored());
     assert!(!has_data_lost(&w));
     assert!(repaired_alert(&w, &l.f).is_some());

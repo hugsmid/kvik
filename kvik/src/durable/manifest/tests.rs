@@ -56,6 +56,20 @@ fn rig(name: &str, job: bool) -> Rig {
     }
 }
 
+impl Rig {
+    /// The power goes, and the machine boots again.
+    fn power_loss(&mut self) {
+        self.fs.power_loss();
+        self.config.env.reboot();
+    }
+
+    /// [`Rig::power_loss`] with a part of the unsynced work, chosen by `seed`, on the disk.
+    fn power_loss_partial(&mut self, seed: u64) {
+        self.fs.power_loss_partial(seed);
+        self.config.env.reboot();
+    }
+}
+
 fn config_on(fs: &MemFs, clock: &ManualClock, dir: &Path, job: bool) -> StoreConfig {
     let mut env = Env::test(clock.clone());
     env.fs = Arc::new(fs.clone());
@@ -522,7 +536,7 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
             .count();
         let fs = r.fs.snapshot();
         fs.fail_nth(op.op, &filter, skip, std::io::ErrorKind::Other);
-        let config = config_on(&fs, &r.clock, &r.dir, true);
+        let mut config = config_on(&fs, &r.clock, &r.dir, true);
         let w = Writer::open(&config).unwrap();
         assert!(
             fs.ops()
@@ -550,6 +564,7 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
         drop(w);
         fs.restart();
         fs.power_loss();
+        config.env.reboot();
         let w = Writer::open(&config).unwrap();
         let m = w.manifest.as_ref().unwrap();
         assert!(m.hold.is_none(), "{op:?}: {:?}", m.hold);

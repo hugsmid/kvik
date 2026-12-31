@@ -354,7 +354,7 @@ fn a_crash_at_any_operation_of_a_release_loses_no_answer() {
     for n in 0..120 {
         for power in [false, true] {
             let fs = clean.snapshot();
-            let run = Rig {
+            let mut run = Rig {
                 config: super::super::config_on(&fs, &r.clock, &r.dir, true),
                 fs,
                 clock: r.clock.clone(),
@@ -374,7 +374,7 @@ fn a_crash_at_any_operation_of_a_release_loses_no_answer() {
             drop(a);
             untouched += usize::from(!run.fs.crashed());
             if power {
-                run.fs.power_loss_partial(n as u64);
+                run.power_loss_partial(n as u64);
             } else {
                 run.fs.restart();
             }

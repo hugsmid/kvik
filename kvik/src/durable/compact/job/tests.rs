@@ -103,6 +103,24 @@ impl Rig {
         limits: crate::config::Limits,
         share: Option<f64>,
     ) -> Result<Arc<Writer>, crate::OpenError> {
+        Writer::open(&self.config(fs, job, limits, share))
+    }
+
+    /// Opens on the boot after the one of [`Rig::open`], as after a power loss.
+    fn open_rebooted(&self, job: Job) -> Arc<Writer> {
+        let fs = Arc::new(self.fs.clone());
+        let mut config = self.config(fs, job, crate::config::Limits::default(), None);
+        config.env.reboot();
+        Writer::open(&config).unwrap()
+    }
+
+    fn config(
+        &self,
+        fs: Arc<dyn Fs>,
+        job: Job,
+        limits: crate::config::Limits,
+        share: Option<f64>,
+    ) -> StoreConfig {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
@@ -132,7 +150,7 @@ impl Rig {
         if let Some(s) = share {
             config.maintenance = config.maintenance.cpu_share(s);
         }
-        Writer::open(&config)
+        config
     }
 
     fn open(&self, job: Job) -> Arc<Writer> {

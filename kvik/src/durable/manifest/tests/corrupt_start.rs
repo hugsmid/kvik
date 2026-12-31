@@ -261,7 +261,8 @@ fn a_crash_at_each_write_of_the_rebuild_is_finished_by_the_next_open() {
         fs.crash_after(k);
         let _ = rebuild_if_corrupt(&fs, &r.dir, store_id, 1);
         fs.power_loss();
-        let config = config_on(&fs, &r.clock, &r.dir, true);
+        let mut config = config_on(&fs, &r.clock, &r.dir, true);
+        config.env.reboot();
         let w = Writer::open(&config).unwrap();
         read_manifest(&manifest_bytes(&fs, &r.dir), &store_id).unwrap();
         assert!(rebuilt_reason(&w).is_some(), "crash after {k}");

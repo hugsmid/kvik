@@ -83,7 +83,7 @@ fn a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward() {
             assert!(round < 32, "not every state was met: {met:?}");
             (at, quiet) = (0, 0);
         }
-        let run = on(&l.r, clean.snapshot());
+        let mut run = on(&l.r, clean.snapshot());
         let source = Fake::new(l.plain.clone());
         let w = open_with(&run, &source);
         run.fs.crash_after(at);
@@ -93,9 +93,9 @@ fn a_crash_at_any_file_operation_of_the_swap_of_a_lost_file_rolls_forward() {
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         drop(w);
         if (at as u64 + round).is_multiple_of(2) {
-            run.fs.power_loss();
+            run.power_loss();
         } else {
-            run.fs.power_loss_partial(at as u64 + (round << 16));
+            run.power_loss_partial(at as u64 + (round << 16));
         }
         let now = run.fs.read(&n_path(&run, &l.f)).map(|b| sha(&b));
         assert!(

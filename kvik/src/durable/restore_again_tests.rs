@@ -33,6 +33,7 @@ fn a_second_full_restore_over_a_store_in_service_is_refused_and_changes_no_file_
             r.fs.crash_after(0);
             drop(s);
             r.fs.power_loss();
+            r.boot.reboot();
             r.fs.restart();
         } else {
             shut(s);

@@ -11,7 +11,7 @@ use kvik_log::fs::{Fs, OpenMode};
 use kvik_tree::root::Root;
 use kvik_tree::set::{Key, Seen};
 
-use super::rebuild_tests::{assert_t3, remove_tree};
+use super::rebuild_tests::{assert_same_nodes, assert_t3, remove_tree};
 use super::released_rebuild_tests::{checkpointed, release};
 use crate::durable::compact::publish::final_path;
 use crate::durable::compact::run::DATA_DIR;
@@ -39,12 +39,13 @@ impl Lost {
         final_path(&self.rig.dir, self.file.generation, self.file.file_id)
     }
 
-    /// The store killed as it is now, open again.
+    /// The store as a power loss leaves it now, open again.
     fn killed(&mut self) {
         let fs = self.rig.fs.snapshot();
         self.rig.w.shutdown().unwrap();
         fs.power_loss();
         self.rig.config.env.fs = Arc::new(fs.clone());
+        self.rig.config.env.reboot();
         self.rig.fs = fs;
         self.rig.reopen();
     }
@@ -133,6 +134,18 @@ fn assert_whole(l: &Lost) {
     assert_t3(&checkpointed(&l.rig), &l.whole);
 }
 
+/// [`assert_whole`] after [`Lost::killed`]: the checkpoint also covers the recovery entry, the one position its start
+/// adds (`spec.md` §3 Recovery rule 3).
+fn assert_whole_after_the_reboot(l: &Lost) {
+    let tree = checkpointed(&l.rig);
+    let (now, before) = (tree.0.checkpoint, l.whole.0.checkpoint);
+    assert_eq!(
+        (now.generation, now.sequence),
+        (before.generation, before.sequence + 1)
+    );
+    assert_same_nodes(&tree, &l.whole);
+}
+
 #[test]
 fn the_tree_holds_the_rows_of_a_file_that_came_back() {
     let l = lost("relisted-tree");
@@ -145,7 +158,7 @@ fn a_kill_between_the_listing_and_the_next_checkpoint_leaves_the_tree_owing_the_
     let mut l = lost("relisted-tree-kill");
     l.swap();
     l.killed();
-    assert_whole(&l);
+    assert_whole_after_the_reboot(&l);
 }
 
 #[test]
@@ -164,5 +177,5 @@ fn the_tree_holds_the_rows_of_a_file_a_start_listed_again() {
     l.rig.reopen();
     // Killed before that run's first checkpoint: the next start owes the rows by the records alone.
     l.killed();
-    assert_whole(&l);
+    assert_whole_after_the_reboot(&l);
 }

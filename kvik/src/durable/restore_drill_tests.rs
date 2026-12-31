@@ -1,5 +1,6 @@
 //! A drill's read-only store (restore-83 A.6 R2b; spec §8 Restore drill).
 
+use super::damage_tests::Kill;
 use super::*;
 use crate::consume::{Select, Start};
 use crate::error::{ConsumerError, DefineError, EmitError, Fault, WriteError};
@@ -350,7 +351,7 @@ fn copy_of(sink: &MemSink) -> Arc<MemSink> {
 
 /// A crash at each write of a restore leaves either no openable store or one serving every restored fact; calling
 /// the restore again then finishes it (`spec.md` §8 Restore, Failures and end), unless a full one's store has opened.
-fn crash_at_each_write(mode: RestoreMode) {
+fn crash_at_each_write(mode: RestoreMode, kill: Kill) {
     let base = Rig::new();
     let ids = {
         let (a, b) = source(&base, 8, 4);
@@ -361,16 +362,16 @@ fn crash_at_each_write(mode: RestoreMode) {
     let mut n = 0;
     loop {
         let mut opened_end = None;
-        let r = Rig {
-            fs: base.fs.snapshot(),
-            clock: base.clock.clone(),
-        };
+        let r = base.copy();
         let sink = copy_of(&bucket);
         r.fs.crash_after(n);
         let first = r.restore_as(DST, sink.clone(), mode.clone());
         let crashed = r.fs.crashed();
         r.fs.power_loss();
         r.fs.restart();
+        if let Kill::Reboot = kill {
+            r.boot.reboot();
+        }
         if !crashed {
             first.unwrap();
             assert!(n > 0);
@@ -424,12 +425,18 @@ fn crash_at_each_write(mode: RestoreMode) {
 
 #[test]
 fn a_drill_crashed_at_each_write_opens_whole_or_not_at_all_and_resumes() {
-    crash_at_each_write(RestoreMode::Drill);
+    crash_at_each_write(RestoreMode::Drill, Kill::Reboot);
 }
 
 #[test]
 fn a_full_restore_crashed_at_each_write_opens_whole_or_not_at_all_and_resumes() {
-    crash_at_each_write(RestoreMode::Full);
+    crash_at_each_write(RestoreMode::Full, Kill::Reboot);
+}
+
+/// A restored mark names no boot, so `spec.md` §3 Recovery rule 1 holds from the store's first start on, not before.
+#[test]
+fn a_full_restore_remounted_after_a_crash_at_each_write_opens_whole_or_not_at_all_and_resumes() {
+    crash_at_each_write(RestoreMode::Full, Kill::Remount);
 }
 
 #[test]

@@ -113,7 +113,7 @@ fn a_failed_remove_is_retried_and_faults_nothing() {
 
 #[test]
 fn after_a_failed_directory_sync_and_a_power_loss_a_restart_releases_both_segments() {
-    let (r, id, descs, before) = compacted("exec-sync-dir-crash");
+    let (mut r, id, descs, before) = compacted("exec-sync-dir-crash");
     let fault = Arc::new(Mutex::new(None));
     let mut m = store_manifest(&r, &fault);
     let mut rel = releaser();
@@ -121,7 +121,7 @@ fn after_a_failed_directory_sync_and_a_power_loss_a_restart_releases_both_segmen
     until_error(&mut rel, &mut m, &r);
     drop(rel);
     drop(m);
-    r.fs.power_loss();
+    r.power_loss();
     let w = Writer::open(&r.config).unwrap();
     assert!(w.losses().is_empty());
     w.shutdown().unwrap();

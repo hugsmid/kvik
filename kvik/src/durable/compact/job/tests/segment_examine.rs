@@ -156,7 +156,7 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
         let _ = w.shutdown();
         drop(w);
         r.fs.power_loss();
-        let w = r.open(Job::ListOnly);
+        let w = r.open_rebooted(Job::ListOnly);
         let before = quarantines(&r, &w.store_id, &d).len();
         assert!(before <= 1, "n = {n}: {before} records");
         recorded += before;

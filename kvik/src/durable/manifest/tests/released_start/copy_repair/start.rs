@@ -178,7 +178,7 @@ fn a_crash_at_any_file_operation_of_the_swap_leaves_the_name_whole_and_rolls_for
             break;
         }
         let fs = clean.snapshot();
-        let run = Rig {
+        let mut run = Rig {
             config: crate::durable::manifest::tests::config_on(&fs, &r.clock, &r.dir, true),
             fs,
             clock: r.clock.clone(),
@@ -193,9 +193,9 @@ fn a_crash_at_any_file_operation_of_the_swap_leaves_the_name_whole_and_rolls_for
         drop(w);
         quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         if n % 2 == 0 {
-            run.fs.power_loss();
+            run.power_loss();
         } else {
-            run.fs.power_loss_partial(n as u64);
+            run.power_loss_partial(n as u64);
         }
         let now = run.fs.read(&n_path(&run, &f)).map(|b| sha(&b));
         assert!(
