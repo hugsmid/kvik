@@ -270,6 +270,32 @@ fn a_consumer_waits_at_an_owed_hole_then_gets_its_reset_point() {
     }
 }
 
+/// No later batch shows that the log's end does not read, and nothing is recorded of the mark's segment.
+#[test]
+fn a_consumer_waits_at_an_end_of_the_log_that_does_not_read() {
+    for (kept, scrub) in SETTINGS {
+        let b = routed("unread-end", kept);
+        let end = b.segments.len() - 1;
+        let (f, (first, last)) = b.segments[end];
+        let s = Run::open(&b, kept, scrub, false);
+        b.zero(f);
+        s.take("low");
+        let below = facts(&b, 0..end);
+        for _ in 0..5 {
+            assert_eq!(s.got("low"), below);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let above = Got::Fact(s.emit(1));
+        s.until("the reset point", |s| s.got("low").len() > below.len());
+        assert_eq!(b.lost(), [(first, last)]);
+        assert_eq!(s.got("low")[below.len()], reset(first - 1));
+        let live = Got::Fact(s.emit(2));
+        s.until("live", |s| s.got("low").last() == Some(&live));
+        assert!(s.got("low").contains(&above));
+        s.shut();
+    }
+}
+
 #[test]
 fn a_consumer_past_a_hole_recorded_while_the_store_runs_gets_one_plain_resync() {
     for harm in HARMS {

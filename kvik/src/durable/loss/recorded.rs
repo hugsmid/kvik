@@ -16,7 +16,7 @@ pub(super) struct Recorded {
 }
 
 /// The parts of `range` that none of `known` holds.
-fn beyond(range: Range, known: [&[Range]; 2]) -> Vec<Range> {
+pub(crate) fn beyond(range: Range, known: [&[Range]; 2]) -> Vec<Range> {
     let mut known = known.concat();
     known.sort_unstable();
     let (mut from, last) = range;

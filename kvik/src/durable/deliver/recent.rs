@@ -19,7 +19,7 @@ use super::{Ctx, Deliverer, FactRec, next};
 use crate::durable::history::{Key, WINDOW_FACTS};
 use crate::durable::index::Stored;
 use crate::durable::keys::{Found, OnLog};
-use crate::durable::loss::Latch;
+use crate::durable::loss::{Latch, beyond};
 use crate::durable::pass_missing::{file_of, pass_missing};
 use crate::durable::read::chunks::Chunks;
 
@@ -480,12 +480,22 @@ pub(super) fn read_facts(
     let placed = reader.start_from(super::before(at)).unwrap_or(false);
     let read = read_positions(&mut reader, (at, to), placed, (&chunks, latch), region);
     let _ = reader.close();
-    let (mut read, jumped) = read?;
+    let (mut read, past) = read?;
+    let lost = if past.jumped || past.short.is_some() {
+        lost_from(at, dir, env)?
+    } else {
+        Vec::new()
+    };
+    let unnamed = past.short.and_then(|from| {
+        beyond((from, super::before(to)), [&lost, &[]])
+            .into_iter()
+            .min()
+    });
     // A loss recorded since the reset points were last brought up is waited for, not passed. The pass judged it by
     // the manifest of that moment, so the list is read after it.
-    if jumped
-        && let Some((first, last)) = latch.untold(lost_from(at, dir, env)?, seen)
+    if let Some((first, last)) = latch.untold(lost, seen)
         && first < read.until.unwrap_or(to)
+        && unnamed.is_none_or(|u| first < u.0)
     {
         if first <= at {
             let found_at = chunks.found_at(first, last);
@@ -494,6 +504,8 @@ pub(super) fn read_facts(
         read.facts.retain(|s| s.position < first);
         read.commits.retain(|(p, _)| *p < first);
         read.until = Some(first);
+    } else if let Some(end) = unnamed.and_then(|u| hole_ends(u, (at, to), &chunks)) {
+        read.until = end?;
     }
     let Span {
         facts: out,
@@ -556,6 +568,15 @@ pub(super) struct Span<F> {
     pub(super) until: Option<LogPos>,
 }
 
+/// Positions of a span that no batch held and no hole named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Past {
+    /// Some, from the span's start on, lie before a batch.
+    jumped: bool,
+    /// The log ended before the span did: the first of them. With no batch above it nothing names that hole.
+    short: Option<LogPos>,
+}
+
 /// Why the log gave no facts for a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unread {
@@ -600,17 +621,17 @@ impl Parts for LogReader {
 }
 
 /// The facts with positions from `at` up to `to` (not included) and their batches, each invalid region met given to
-/// `region`, and whether positions from `at` on were passed that no batch held and no hole named. An error if a part of
-/// the log could not be read before `to` was reached, if `at` is in a hole, or if `at` is compacted and the log holds
-/// none of its generation or only what is above it. `placed`: the read starts in a kept segment that reaches down to
-/// `at`, so nothing above `at` tells that. Every hole met is noted; one above `at` ends the read.
+/// `region`, and what was passed. An error if a part of the log could not be read before `to` was reached, if `at` is in
+/// a hole, or if `at` is compacted and the log holds none of its generation or only what is above it. `placed`: the read
+/// starts in a kept segment that reaches down to `at`, so nothing above `at` tells that. Every hole met is noted; one
+/// above `at` ends the read.
 fn read_positions(
     log: &mut impl Parts,
     (at, to): (LogPos, LogPos),
     placed: bool,
     (chunks, latch): (&Chunks, &Latch),
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Result<(Span<Stored>, bool), Unread> {
+) -> Result<(Span<Stored>, Past), Unread> {
     // A placed read stops near `to`, not a whole part past it.
     let size = match to.sequence.checked_sub(at.sequence) {
         Some(n) if placed && to.generation == at.generation => {
@@ -630,7 +651,7 @@ fn read_positions(
     };
     // The last position read; of a placed read, none is known below its first batch.
     let mut read = (!placed).then(LogPos::default);
-    let mut jumped = false;
+    let mut past = Past::default();
     loop {
         let (events, more) = match log.part(size) {
             Ok(r) => r,
@@ -643,7 +664,7 @@ fn read_positions(
                     None => continue,
                     Some(end) => {
                         out.until = end?;
-                        return Ok((out, jumped));
+                        return Ok((out, past));
                     }
                 }
             }
@@ -660,13 +681,13 @@ fn read_positions(
                     met |= b.first.generation == at.generation;
                     let below = read.filter(|r| r.generation == b.first.generation);
                     let due = below.map_or(1, |r| next(r).sequence);
-                    jumped |= b.first > at && b.first.sequence > due;
+                    past.jumped |= b.first > at && b.first.sequence > due;
                     read = Some(b.last);
                     if b.last >= to {
                         out.after.get_or_insert(b.first.generation);
                     }
                     if b.first >= to {
-                        return Ok((out, jumped));
+                        return Ok((out, past));
                     }
                     if b.last < at {
                         continue;
@@ -698,7 +719,7 @@ fn read_positions(
                 ReadEvent::Hole { first, last, .. } => {
                     if let Some(end) = hole_ends((first, last), (at, to), chunks) {
                         out.until = end?;
-                        return Ok((out, jumped));
+                        return Ok((out, past));
                     }
                 }
                 ReadEvent::Corruption {
@@ -710,7 +731,9 @@ fn read_positions(
             if gone && !met {
                 return Err(Unread::Below);
             }
-            return Ok((out, jumped));
+            let from = read.map_or(at, next).max(at);
+            past.short = Some(from).filter(|f| f.generation == to.generation && *f < to);
+            return Ok((out, past));
         }
     }
 }

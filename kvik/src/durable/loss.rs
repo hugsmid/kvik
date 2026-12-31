@@ -25,6 +25,7 @@ pub(crate) use finder::{Ended, Find, Finder};
 pub(crate) use held::Served;
 pub(crate) use holes::Hole;
 pub(crate) use in_parts::InParts;
+pub(crate) use recorded::beyond;
 pub(crate) use regions::{Regions, recorded_holds};
 pub(crate) use reports::{Reported, Reports, StepError};
 pub(crate) use served::{ServedRanges, unserved};
