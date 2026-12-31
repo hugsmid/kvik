@@ -25,7 +25,7 @@ use std::sync::atomic::Ordering;
 
 type Counts = Result<Vec<u64>, String>;
 
-const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
+pub(super) const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
 
 pub(super) fn open(r: &Rig) -> Arc<Writer> {
     HAND_STEPPED_AT_OPEN.set(true);
@@ -40,24 +40,52 @@ pub(super) fn two_files(
     name: &str,
     released: bool,
 ) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
+    let facts = [
+        [(0, 2 * WEEK), (0, 1), (0, 2)],
+        [(0, 3), (0, 2 * WEEK + 1), (0, 4)],
+    ];
+    let (r, w, ids, segments) = files_of(name, released, &["a/b/c"], &facts);
+    (r, w, ids[0], segments)
+}
+
+/// [`two_files`] of `facts`. The first two segments are compacted, by week.
+pub(super) fn files_of(
+    name: &str,
+    released: bool,
+    series: &[&str],
+    facts: &[[(usize, i64); 3]],
+) -> (Rig, Arc<Writer>, Vec<SeriesId>, Vec<FileDescription>) {
+    let (r, w, ids) = sealed_of(name, series, facts);
+    let segments = compact_and_release(&r, &w, 2, released);
+    if released {
+        // The delivery thread's lease would keep them until it has read them.
+        w.log().as_ref().unwrap().sync_mark().unwrap();
+        w.hub.as_ref().unwrap().run(|d, c| d.pump(c));
+        unlink(&r, &segments);
+    }
+    (r, w, ids, segments)
+}
+
+/// A store with a sealed segment for each of `facts`: of its three, the series and `t`, the last put once it seals and
+/// so in the next.
+pub(super) fn sealed_of(
+    name: &str,
+    series: &[&str],
+    facts: &[[(usize, i64); 3]],
+) -> (Rig, Arc<Writer>, Vec<SeriesId>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
     let w = open(&r);
-    let spec = SeriesSpec::new(
-        "a/b/c",
-        Kind::Gauge {
-            value: ValueType::F64,
-        },
-        "W",
-    )
-    .expected_interval(Duration::from_secs(5));
-    let id = w.define(&spec).unwrap();
-    let put = |t: i64| put(&w, id, t);
-    for (k, ts) in [[2 * WEEK, 1, 2], [3, 2 * WEEK + 1, 4]]
-        .into_iter()
-        .enumerate()
-    {
+    let define = |name: &&str| {
+        let value = ValueType::F64;
+        let spec = SeriesSpec::new(*name, Kind::Gauge { value }, "W");
+        w.define(&spec.expected_interval(Duration::from_secs(5)))
+            .unwrap()
+    };
+    let ids: Vec<SeriesId> = series.iter().map(define).collect();
+    let put = |(series, t): (usize, i64)| put(&w, ids[series], t);
+    for (k, ts) in facts.iter().copied().enumerate() {
         put(ts[0]);
         put(ts[1]);
         r.clock.advance(SEAL + Duration::from_secs(1));
@@ -67,14 +95,18 @@ pub(super) fn two_files(
             w.log().as_ref().unwrap().stats().sealed_segments > k as u64
         });
     }
-    let segments = compact_and_release(&r, &w, 2, released);
-    if released {
-        // The delivery thread's lease would keep them until it has read them.
-        w.log().as_ref().unwrap().sync_mark().unwrap();
-        w.hub.as_ref().unwrap().run(|d, c| d.pump(c));
-        unlink(&r, &segments);
-    }
-    (r, w, id, segments)
+    all_taken(&r, &w);
+    (r, w, ids)
+}
+
+/// Waits until the run's own reader has taken every batch, the last in a segment that stays: a segment unlinked by hand
+/// under its position, as no release does, would stop it, and the series directories with it.
+pub(super) fn all_taken(r: &Rig, w: &Writer) {
+    until("every batch taken", || {
+        r.clock.advance(Duration::from_millis(1));
+        let last = w.log().as_ref().unwrap().stats().durable;
+        w.made.fold.taken() >= (last.generation, last.sequence)
+    });
 }
 
 /// Damages the first batch of facts of log segment `d`; gives its loss as a start records it. One recorded over a

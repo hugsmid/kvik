@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Directories, Position, Work, kept_series, lost_of};
+use super::{Directories, Position, Work, kept_series, lost_entries};
 use crate::batch::SegmentIdentity;
 use crate::block::MAX_BLOCK_FILE;
 use crate::directory::catalogue::{Catalogue, DESCRIBE_STEP, Describe, read_trailer};
@@ -204,7 +204,10 @@ impl Directories {
                 self.manifest_end = r.end;
                 self.manifest_crc32c = cat.records.get(&r.end).map_or(0, |x| x.1);
             }
-            self.lost = lost_of(m);
+            self.lost = lost_entries(m.lost_ranges());
+            if !s.again {
+                self.start_lost = self.lost.clone();
+            }
         }
         // A root still naming a manifest record bounds what a root written during the start may say.
         let root = directory::read_latest(fs, &self.dir, Family::Root, |b| {

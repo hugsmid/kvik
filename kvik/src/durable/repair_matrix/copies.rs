@@ -120,7 +120,7 @@ impl Pair {
     fn restored(&self, role: usize) -> LossState {
         let file = &self.twin.model.disk.files[&self.file(role).twin];
         let positions = file.entries().count() as u64;
-        assert_eq!(positions, 3);
+        assert_eq!(positions, 5);
         LossState::Closed(Closed::Restored { positions })
     }
 }

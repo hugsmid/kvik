@@ -40,7 +40,7 @@ use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
 pub(crate) use errors::{copy, open_error, query_error, query_error_at};
-use take::{lost_entries, record_pos, take};
+use take::{record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
 /// fact index with its own log reader once a call has asked for facts.

@@ -189,6 +189,7 @@ impl SealHook for Behind {
             through: (*self.0.lock().unwrap()).min(limit),
             judged_at: written_at,
             entries: Vec::new(),
+            lost: None,
         })
     }
 }
@@ -218,6 +219,7 @@ impl SealHook for Ahead {
             },
             judged_at: written_at,
             entries: Vec::new(),
+            lost: None,
         })
     }
 }

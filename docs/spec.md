@@ -1073,7 +1073,10 @@ rules, identities and resume.
   the stamp the mark held before its start's recovery entry with `through` at or below that entry's `after` (Q-776,
   Q-12526: an older stamp may predate another reset below `through`); a position at or below a series
   directory's `through` lost since it was written (a new lost range or one extended under its identity) makes it no
-  longer one. None is written from a batch that holds a position of a recorded lost range, and those on disk are
+  longer one. When a compacted file is recorded lost while the store runs, the entries of the series it may have held
+  are judged again without it before a directory counts the loss, and the next directory, due at once, serves new
+  readers; the next start still reads the whole kept log (Q-13718, Q-13847).
+  None is written from a batch that holds a position of a recorded lost range, and those on disk are
   removed: the region reads whole again but may be lost again uncounted (Q-12661). They are removed too when the scan
   below a seed, or a reader of the writer's process, meets such a batch, so the next start reads the whole log
   (Q-13774). That rule is for series directories only. A root of the summary tree is covered by what it says of the

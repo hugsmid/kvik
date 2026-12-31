@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use kvik_log::manifest::LostRange;
+
 use super::*;
 use crate::durable::loss::Served;
 use crate::durable::tree::loss_tests::found::fact_batches;

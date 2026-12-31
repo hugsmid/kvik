@@ -39,6 +39,7 @@ impl Pair {
         d.append(Body::LostRange(wider), self.clock.wall().0)
             .unwrap();
         drop(d);
+        self.by_hand = true;
         let to = self.twin.of(last);
         let m = &mut self.twin.model;
         m.disk.manifest.push(ManifestRecord {

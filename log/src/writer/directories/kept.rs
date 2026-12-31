@@ -9,7 +9,9 @@ use crate::directory::logdir::LostEntry;
 use crate::directory::series::SeriesDirectory;
 use crate::directory::{self, DerivedError, Family, Frame, read_latest};
 use crate::fs::Fs;
-use crate::manifest::{RECORD_REBUILD, read_manifest, read_path, released_prefix, segment_gone};
+use crate::manifest::{
+    LostRange, RECORD_REBUILD, read_manifest, read_path, released_prefix, segment_gone,
+};
 use crate::store::MANIFEST;
 
 /// The positions of `through`'s generation at or below it that lost ranges cover, saturating at `u32::MAX` (A.18
@@ -32,14 +34,15 @@ pub fn lost_below(lost: &[LostEntry], through: Position) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
-/// The manifest's lost ranges, one per identity, widened to every range recorded for it.
-pub(super) fn lost_of(m: &crate::manifest::ManifestRead) -> Vec<LostEntry> {
+/// The manifest's lost ranges, one per identity, widened to every range recorded for it, in position order: what a
+/// series directory's `lost` counts, for its writer and its readers alike (`format.md` A.18).
+pub fn lost_entries<'a>(ranges: impl IntoIterator<Item = &'a LostRange>) -> Vec<LostEntry> {
     let p = |(generation, sequence)| Position {
         generation,
         sequence,
     };
     let mut by: BTreeMap<(u32, u64), LostEntry> = BTreeMap::new();
-    for l in m.lost_ranges() {
+    for l in ranges {
         let e = by.entry(l.identity).or_insert(LostEntry {
             first: p(l.first),
             last: p(l.last),
@@ -69,7 +72,7 @@ pub fn kept_series(
     let manifest = read_path(fs, &dir.join(MANIFEST));
     let read = manifest.as_ref().map(|b| (b, read_manifest(b, store_id)));
     let lost = match &read {
-        Ok((_, Ok(m))) => lost_of(m),
+        Ok((_, Ok(m))) => lost_entries(m.lost_ranges()),
         _ => Vec::new(),
     };
     // Asked only of a directory without `complete`: it lists the log directory.

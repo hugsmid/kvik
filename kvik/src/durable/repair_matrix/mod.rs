@@ -23,10 +23,11 @@ mod seen;
 mod table;
 mod twin;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kvik_files::desc::{FileRef, kind};
 use kvik_log::setaside::SetAside;
@@ -47,6 +48,7 @@ use self::twin::{Twin, Twinned};
 use super::compact::final_path;
 use super::compact::job::{Compactor, Parts as JobParts, Settings};
 use super::manifest::listing::{Ctx, Handle as Listing, Lister};
+use super::read::latest;
 use super::reader::DurableReader;
 use super::repair::turn::{ReportsCell, Turn};
 use super::repair_copy::CopyStep;
@@ -55,11 +57,13 @@ use super::{LogClock, Writer, lock};
 use crate::Timestamp;
 use crate::config::{CompactionConfig, RepairAcknowledge, RepairConfig, StoreConfig};
 use crate::env::{ManualClock, MemFs};
+use crate::error::QueryError;
 use crate::health::{
     Alert, Closed, CorruptionId, CorruptionReport, Health, LossReport, LossState, Reason,
 };
 use crate::lost::{CompactedFile, RecordLost};
-use crate::types::{Position, Reading, Value};
+use crate::read::Live;
+use crate::types::{Position, Reading, SeriesId, Value};
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 const MIN: Duration = Duration::from_secs(60);
@@ -193,10 +197,30 @@ struct Pair {
     /// The parts of the attached backup, made again at every start.
     copies: Option<Copies>,
     twin: Twin,
-    /// The tail's texts, each alone in its batch, with their positions.
-    notes: Vec<(String, Position)>,
+    /// The tail's texts, each alone in its batch, with their positions and `t`.
+    notes: Vec<(String, Position, i64)>,
     /// The roles damaged and not recorded lost.
     damaged: BTreeSet<usize>,
+    /// The tail's texts damaged.
+    gone: BTreeSet<usize>,
+    /// The writer holds the state of every fact: its start read the kept log over nothing released, or was seeded
+    /// (Q-13299).
+    whole: bool,
+    kept: bool,
+    /// The case wrote a lost range by hand in this run, which no directory of the run counts.
+    by_hand: bool,
+    met: Met,
+}
+
+/// What the new readers of a case met.
+#[derive(Clone, Debug, Default)]
+struct Met {
+    /// Reads of a reader that continued a directory, beside a loss and another file damaged.
+    beside: Cell<usize>,
+    /// Refusals.
+    refused: Cell<usize>,
+    /// Series whose newest fact was in a lost file.
+    older: Cell<usize>,
 }
 
 impl Pair {
@@ -224,6 +248,11 @@ impl Pair {
             twin,
             notes: Vec::new(),
             damaged: BTreeSet::new(),
+            gone: BTreeSet::new(),
+            whole: true,
+            kept: base == Base::Kept,
+            by_hand: false,
+            met: Met::default(),
         };
         p.attach();
         p.opened();
@@ -261,7 +290,10 @@ impl Pair {
         let (under, clear): (Vec<usize>, Vec<usize>) =
             self.damaged.iter().partition(|r| self.joins(**r));
         self.twin.unread = self.unread_losses();
-        let met = if lock(&self.w.counters).start_seeded {
+        let seeded = lock(&self.w.counters).start_seeded;
+        self.whole = self.kept || seeded;
+        self.by_hand = false;
+        let met = if seeded {
             under
         } else {
             [under, clear].concat()
@@ -486,7 +518,7 @@ impl Pair {
             let r = Reading::new(Built::get().note, Timestamp(t), value);
             let got = base::commit(&self.w, &[r], None);
             self.twin.note(t, &got);
-            self.notes.push(((*text).into(), got[0]));
+            self.notes.push(((*text).into(), got[0], t));
         }
         self.compare();
     }
@@ -516,7 +548,7 @@ impl Pair {
 
     /// Damages the batch of the tail's text `k` on the store's side; returns the model's batch.
     fn poke_tail(&mut self, k: usize) -> usize {
-        let (text, position) = &self.notes[k];
+        let (text, position, _) = &self.notes[k];
         let log = Path::new(DIR).join(LOG_DIR);
         let open = |p: &std::path::PathBuf| {
             p.starts_with(&log) && p.extension().is_some_and(|e| e == "open")
@@ -529,6 +561,7 @@ impl Pair {
         let mut found = self.fs.paths().into_iter().filter(open).filter_map(holds);
         let (path, at) = found.next().unwrap();
         self.fs.poke(&path, at, b"X");
+        self.gone.insert(k);
         self.twin.batch_of(self.twin.of(*position))
     }
 
@@ -575,16 +608,15 @@ impl Pair {
         self.compare_reader();
     }
 
-    /// A reader opened now, with the writer's `repair` keys, gives each loss the writer's state and asks for the same.
+    /// A reader opened now, with the writer's `repair` keys, gives each loss the writer's state and asks for the same,
+    /// and no live value of a lost file.
     fn compare_reader(&self) {
-        if self.refused() {
+        let Some(r) = self.new_reader() else {
+            self.met.refused.set(self.met.refused.get() + 1);
             return;
-        }
-        let losses = settled(|| {
-            let r = self.reader()?;
-            Ok::<_, String>((r.losses().map_err(|e| e.to_string())?, r.attention()))
-        });
-        let (mut losses, attention) = losses;
+        };
+        let (mut losses, attention) = (settled(|| r.losses()), r.attention());
+        self.compare_live(&r);
         let now = self.clock.wall();
         // Only the writer knows a `repair_done` it wrote no record for (Q-243).
         for l in losses
@@ -645,13 +677,132 @@ impl Pair {
         l.recorded && !l.acknowledged && lost.iter().any(under)
     }
 
-    /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114).
+    /// A new reader that continues a series directory, waited for while the run can write one: a loss makes it due at
+    /// once (Q-13718). In a run that can write none, one that reads the kept log; `None` where that, or a reader that met
+    /// damage of the log below its directory, is refused for a damaged file not recorded lost (Q-13114).
+    fn new_reader(&self) -> Option<Arc<DurableReader>> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut failed = 0;
+        loop {
+            let ended = self.by_hand || self.w.made.fold.broken();
+            let first = self
+                .reader()
+                .and_then(|r| r.losses().map(|_| r).map_err(|e| e.to_string()));
+            let why = match first {
+                Ok(r) if ended || r.seeded() => return Some(Arc::new(r)),
+                Ok(_) => "it reads the kept log".to_string(),
+                Err(e) if self.excused(&e) => {
+                    if ended || (!self.gone.is_empty() && self.all_counted()) {
+                        return None;
+                    }
+                    e
+                }
+                Err(e) => {
+                    // A lease or a cut that expired in a jump of days, as in `settled`.
+                    failed += 1;
+                    assert!(failed < 3, "{e}");
+                    e
+                }
+            };
+            assert!(Instant::now() < deadline, "no directory serves it: {why}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Whether the newest series directory counts every loss recorded. A reader that takes it and starts in a segment
+    /// with a damaged batch below its position reads the compacted files' definitions all the same (Q-13289).
+    fn all_counted(&self) -> bool {
+        use kvik_log::directory::{Family, generations, series::SeriesDirectory};
+        let manifest = Path::new(DIR).join(kvik_log::store::MANIFEST);
+        let manifest = self.fs.read(&manifest).unwrap();
+        let m = kvik_log::manifest::read_manifest(&manifest, &self.w.store_id).unwrap();
+        let lost = kvik_log::writer::lost_entries(m.lost_ranges());
+        let newest = generations(&self.fs, Path::new(DIR), Family::Series);
+        let bytes = newest.first().and_then(|(_, p)| self.fs.read(p));
+        bytes.is_some_and(|b| {
+            SeriesDirectory::decode(&b, &self.w.store_id)
+                .is_ok_and(|(_, d)| kvik_log::writer::lost_below(&lost, d.through) <= d.lost)
+        })
+    }
+
+    /// Whether a new reader's first read is refused for a damaged file not recorded lost, whatever the run writes.
     fn refused(&self) -> bool {
-        let first = |r: DurableReader| r.losses().map_err(|e| e.to_string());
-        let Err(e) = self.reader().and_then(first) else {
-            return false;
+        self.new_reader().is_none()
+    }
+
+    /// Every fact of the history and the tail that is not lost, and the `t` of those that are, by series.
+    fn facts_left(&self, series: SeriesId) -> (Vec<i64>, BTreeSet<i64>) {
+        let lost = self.twin.model.disk.lost_files();
+        let lost = |role: usize| lost.iter().any(|(g, ..)| *g == self.twin.files[role].twin);
+        let past = Built::get().facts.iter().filter(|p| p.series == series);
+        let mut all: Vec<(i64, bool)> = past.map(|p| (p.t, p.role.is_some_and(lost))).collect();
+        if series == Built::get().note {
+            let notes = self.notes.iter().enumerate();
+            all.extend(notes.map(|(k, (_, _, t))| (*t, self.gone.contains(&k))));
+        }
+        let (gone, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, gone)| *gone);
+        let times = |v: Vec<(i64, bool)>| v.into_iter().map(|(t, _)| t);
+        (times(left).collect(), times(gone).collect())
+    }
+
+    /// `live` and the latest `t` of each series in `r` against the facts left; no two facts of a series share a `t`.
+    fn compare_live(&self, r: &Arc<DurableReader>) {
+        let now = self.clock.wall().0;
+        let built = Built::get();
+        // A run that ended its directories, or a start over the kept log alone, may give an older value or none
+        // (Q-13299).
+        let broken = r.with_latest(|v| Ok(v.latest().broken())).unwrap();
+        assert!(!broken || !self.gone.is_empty() || self.by_hand);
+        let whole = self.whole && r.seeded() && !broken;
+        let named = |e: &str| {
+            self.damaged.iter().any(|&role| {
+                let f = self.file(role);
+                e.contains(&*final_path(Path::new(DIR), f.generation, f.file_id).to_string_lossy())
+            })
         };
-        self.excused(&e)
+        if r.seeded() && !self.damaged.is_empty() && self.w.losses().iter().any(|l| l.recorded) {
+            self.met.beside.set(self.met.beside.get() + 1);
+        }
+        for series in [built.power, built.note, built.spare] {
+            let (left, gone) = self.facts_left(series);
+            let newest = left.iter().copied().filter(|t| *t <= now).max();
+            if gone.iter().any(|t| Some(*t) > newest) {
+                self.met.older.set(self.met.older.get() + 1);
+            }
+            let mut tries = 0;
+            let got = loop {
+                match r.with_latest(|v| latest::live(r, v, series, now)) {
+                    Err(QueryError::CutExpired) if tries < 3 => tries += 1,
+                    got => break got,
+                }
+            };
+            let got = match got {
+                Ok(Live::Value(v)) => Some(v.fact.t.0),
+                Ok(Live::None) => None,
+                Err(e) if named(&e.to_string()) => continue,
+                // Met damage in the kept log, which holds no definition of a released prefix (Q-13289).
+                Err(QueryError::UnknownSeries) if broken => continue,
+                got => panic!("{series:?}: {got:?}"),
+            };
+            assert!(got.is_none_or(|t| !gone.contains(&t)), "a lost value");
+            if whole {
+                assert_eq!(got, newest, "live of {series:?}");
+            } else {
+                assert!(got <= newest, "live of {series:?}: {got:?}, {newest:?}");
+            }
+            let latest = r
+                .with_latest(|v| v.latest().series(&series.into()))
+                .unwrap()
+                .latest_t
+                .map(|t| t.0);
+            let of_left = left.iter().copied().max();
+            if whole && self.damaged.is_empty() {
+                assert_eq!(latest, of_left, "the latest t of {series:?}");
+            } else if whole {
+                // Beside a damaged file the time may be the one from before a loss (Q-13850).
+                assert!(latest >= of_left, "{series:?}: {latest:?}, {of_left:?}");
+            }
+        }
     }
 
     /// Whether refusal `e` is the one of Q-13114: only once a loss is recorded, and naming a damaged file.

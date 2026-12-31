@@ -436,7 +436,7 @@ fn a_loss_of_two_files_stays_open_while_the_first_one_back_is_damaged_again() {
     w.step(Op::Away(false), &mut cover);
     w.p.advance(TICK);
     w.step(Op::CopySteps, &mut cover);
-    let restored = LossState::Closed(Closed::Restored { positions: 6 });
+    let restored = LossState::Closed(Closed::Restored { positions: 10 });
     assert_eq!(w.p.state(), restored);
     w.p.restart_after(repair, |_| ());
     assert_eq!(w.p.state(), restored);
