@@ -400,8 +400,15 @@ fn the_maintenance_thread_closes_a_restored_loss_under_manual_too() {
             d.append(b, 20).unwrap();
         }
     }
-    assert_eq!(t.next(), Next::Device(0));
+    // The store's own turn may be first, or hold the slot for a moment.
+    assert!(t.next() == Next::Device(0) || l.state() == l.restored());
     t.step();
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while t.met_it_held() {
+        assert!(std::time::Instant::now() < until, "the slot stayed held");
+        assert_eq!(t.next(), Next::Idle);
+        t.step();
+    }
     assert_eq!(l.state(), l.restored());
     assert_eq!(t.next(), Next::Idle);
     l.w.shutdown().unwrap();
