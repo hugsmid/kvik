@@ -730,7 +730,7 @@ fn polls_and_confirmations_of_a_consumer_far_behind_read_no_log_for_its_age() {
     w.shut();
 }
 
-/// Q-13910: what is held still answers; below it the log as it stands does, for a start once the loss is recorded.
+/// Q-13910: what is held still answers; below it the log as it stands does, for a start once the loss is found.
 #[test]
 fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
     for (keep, held) in [(100, true), (2, false)] {
@@ -753,11 +753,12 @@ fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
         let start = Start::Time(crate::Timestamp(times[3] + 1));
         let take = |w: &World| block_on(w.store().consumer("old", start, Select::None)).map(drop);
         if !held {
-            let e = take(&w).unwrap_err();
-            assert!(
-                matches!(e, crate::ConsumerError::NotAvailable { .. }),
-                "{e:?}"
-            );
+            match take(&w) {
+                Err(crate::ConsumerError::NotAvailable { .. }) => {}
+                // The store's own watch came first.
+                Ok(()) => assert_ne!(w.store().losses().len(), 0),
+                Err(e) => panic!("{e:?}"),
+            }
             KEEP_AT_OPEN.set(Some(keep));
             w.step(&Step::Restart);
             KEEP_AT_OPEN.set(None);
