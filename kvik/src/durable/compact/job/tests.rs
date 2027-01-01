@@ -77,6 +77,27 @@ pub(super) fn drive(task: &mut Shared) {
     }
 }
 
+/// Takes a step of `job`, again while it meets the manifest held by a thread of the store: such a step did nothing.
+fn when_free(job: &mut Compactor, mut step: impl FnMut(&mut Compactor)) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    job.met_it_held();
+    loop {
+        step(job);
+        if !job.met_it_held() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the manifest is never free");
+        std::thread::sleep(Duration::from_micros(50));
+    }
+}
+
+fn plan_when_free(job: &mut Compactor) {
+    when_free(job, |job| {
+        job.state = State::Plan;
+        job.plan();
+    });
+}
+
 impl Rig {
     fn try_open(&self, job: Job) -> Result<Arc<Writer>, crate::OpenError> {
         self.try_open_with(job, crate::config::Limits::default())

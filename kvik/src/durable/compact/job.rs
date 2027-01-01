@@ -410,7 +410,7 @@ impl Compactor {
         self.until_replanned
     }
 
-    /// Whether a plan met the manifest held since the last call.
+    /// Whether a plan or a release step met the manifest held since the last call.
     #[cfg(test)]
     pub(crate) fn met_it_held(&mut self) -> bool {
         std::mem::take(&mut self.held)

@@ -41,7 +41,7 @@ fn release_steps(
 ) -> bool {
     for _ in 0..n {
         r.clock.advance(Duration::from_secs(10));
-        job.release_step();
+        when_free(job, Compactor::release_step);
         if stop(job) {
             return true;
         }
@@ -108,7 +108,7 @@ fn a_read_back_mismatch_marks_the_holder_and_the_next_plan_quarantines_it() {
     );
     assert_eq!(residences(&r, &id), 0);
     assert!(quarantines(&r, &id).is_empty());
-    job.plan();
+    plan_when_free(&mut job);
     let q = quarantines(&r, &id);
     assert_eq!(q.len(), 1, "one quarantine record: {q:?}");
     w.shutdown().unwrap();

@@ -70,6 +70,10 @@ impl Compactor {
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
             Err(_) => {
+                #[cfg(test)]
+                {
+                    self.held = true;
+                }
                 self.release_at = Some(kvik_log::writer::Clock::monotonic(&*self.clock) + RETRY);
                 return;
             }
