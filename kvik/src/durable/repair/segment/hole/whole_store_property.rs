@@ -184,7 +184,11 @@ impl World {
         let wall = crate::env::Clock::wall(&b.clock).0;
         let facts = (FIRST..=BASE_END).map(|p| {
             let k = p - FIRST;
-            let v = if k % 2 == 0 { (k / 2) as f64 } else { 0.5 };
+            let v = if k.is_multiple_of(2) {
+                (k / 2) as f64
+            } else {
+                0.5
+            };
             (p, (b.series[(k % 2) as usize], v, wall - 1))
         });
         let told = [FIRST - 1, FIRST + 7, BASE_END].map(|to| Told {
