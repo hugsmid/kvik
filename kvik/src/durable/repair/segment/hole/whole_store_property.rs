@@ -279,7 +279,8 @@ impl World {
             .unwrap();
         if std::mem::take(&mut t.killed) {
             let at = w.consumer_stats(NAMES[c]).unwrap().cursor.sequence;
-            assert!(at <= t.to.max(t.confirmed), "{at} was not handed out");
+            let handed = t.to.max(t.last).max(t.confirmed);
+            assert!(at <= handed, "{at} was not handed out");
             t.confirmed = at;
         }
         t.log.push(format!("taken at {}", t.confirmed));
@@ -317,12 +318,19 @@ impl World {
                     return Err(format!("{name} gets {at} after {}", self.told[c].last));
                 }
                 self.skips(c, at - 1)?;
-                // A lost range is not passed without a word: `to` stands at its reset point's end.
+                // A lost range is not passed without a word: `to` stands at its reset point's end. Facts of it that
+                // memory holds come first, and the reset point withdraws them (Q-13991).
                 let to = self.told[c].to;
-                if let Some(p) = first_in(&self.facts, to, at - 1) {
-                    return Err(format!("{name} passes {p} with no reset point"));
+                self.told[c].last = at;
+                match first_in(&self.facts, to, at - 1) {
+                    None => self.told[c].to = at,
+                    Some(p) if self.b.lost().iter().any(|(a, z)| *a <= p && at <= *z) => {}
+                    Some(p) => {
+                        return Err(format!(
+                            "{name} gets {at} and passes {p} with no reset point"
+                        ));
+                    }
                 }
-                (self.told[c].last, self.told[c].to) = (at, at);
             }
             DeliveryKind::Transition(t) => self.told[c].gate = t.to.clone(),
             DeliveryKind::Resync(r) => reset = self.resync(c, at, r)?,
@@ -757,6 +765,18 @@ fn a_loss_recorded_across_the_head_is_told_before_the_resume_ends() {
         let ops = [Op::Seal(0), Op::Harm(6, false), Op::Beside(true)];
         check(kept, false, false, &ops).unwrap();
     }
+}
+
+/// Q-13991: the deliverer holds the facts of the segment above the damaged one.
+#[test]
+fn facts_held_of_a_lost_range_come_before_the_reset_point_that_withdraws_them() {
+    let ops = [
+        Op::Harm(3, true),
+        Op::Emit(3),
+        Op::Seal(5),
+        Op::Beside(true),
+    ];
+    check(Kept::Unlisted, false, false, &ops).unwrap();
 }
 
 /// Q-13917: the gate's transitions come before the resync that passes over the facts.

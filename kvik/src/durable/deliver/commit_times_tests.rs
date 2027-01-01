@@ -507,7 +507,13 @@ impl Case {
         let follows = follows.is_some();
         let start = Start::Time(crate::Timestamp(at + 1));
         let job = self.on(follows, |d| d.start_job("nobody", start, None));
-        let read = job.as_ref().map(|j| self.hub().read_start(j).unwrap());
+        let mut read = job.as_ref().map(|j| self.hub().read_start(j));
+        if self.damaged && matches!(read, Some(Err(crate::backend::Error::NotAvailable(_)))) {
+            // Until the store has found the damage, no start is taken where it may hide the batch.
+            assert_ne!(self.w.store().losses().len(), 0);
+            read = job.as_ref().map(|j| self.hub().read_start(j));
+        }
+        let read = read.map(Result::unwrap);
         let below = matches!(self.on(follows, |d| d.index.commit_at(at)), Known::Below(_));
         prop_assert!(!below || job.is_some());
         let got = self.on(follows, |d| {
@@ -536,7 +542,13 @@ impl Case {
         self.taken += 1;
         let want = self.position_at(t + d - 1);
         let start = Start::Time(crate::Timestamp(t + d));
-        let c = block_on(self.w.store().consumer(&name, start, Select::None)).unwrap();
+        let take = || block_on(self.w.store().consumer(&name, start, Select::None));
+        let mut c = take();
+        if self.damaged && matches!(c, Err(crate::ConsumerError::NotAvailable { .. })) {
+            assert_ne!(self.w.store().losses().len(), 0);
+            c = take();
+        }
+        let c = c.unwrap();
         let cursor = self.w.store().consumer_stats(&name).unwrap().cursor;
         drop(c);
         let cursor = LogPos {
@@ -771,6 +783,26 @@ fn a_batch_lost_after_it_was_taken_has_a_commit_time_only_while_it_is_held() {
     }
 }
 
+/// The segment of each batch that ends at one of `ends`: a slow run may have cut one more, or not sealed the last.
+fn segments_of(w: &World, ends: &[LogPos]) -> Vec<std::path::PathBuf> {
+    let mut log = crate::durable::start::log_reader(&w.dir, &w.env).unwrap();
+    let events = log.refresh().unwrap().events;
+    log.close().unwrap();
+    let segment = |file_id: u64| {
+        let of = format!("{file_id:016x}.");
+        let mut paths = w.fs.paths().into_iter();
+        let log = w.dir.join(kvik_log::store::LOG_DIR);
+        let named =
+            |p: &std::path::PathBuf| p.starts_with(&log) && p.to_string_lossy().contains(&of);
+        paths.find(named).unwrap()
+    };
+    let batches = events.iter().filter_map(|e| match e {
+        ReadEvent::Batch(b) if ends.contains(&b.last) => Some(segment(b.file_id)),
+        _ => None,
+    });
+    batches.collect()
+}
+
 /// The start `t` asks for with two batches held, once `lose` has taken segments of eight batches, each sealed.
 fn start_over(
     at: usize,
@@ -791,11 +823,8 @@ fn start_over(
         let mut of = whole.batches.iter().filter(|b| b.1.1 <= t);
         *of.next_back().unwrap().0
     };
-    let ends = times.iter().map(|t| end_of(*t)).collect();
-    let mut segments = w.fs.paths();
-    segments.retain(|p| p.extension().is_some_and(|x| x == "kvl"));
-    segments.sort();
-    lose(&w, &segments);
+    let ends: Vec<LogPos> = times.iter().map(|t| end_of(*t)).collect();
+    lose(&w, &segments_of(&w, &ends));
     let start = Start::Time(crate::Timestamp(times[at] + 1));
     let got = block_on(w.store().consumer("old", start, Select::None)).map(drop);
     let got = got.map(|()| w.store().consumer_stats("old").unwrap().cursor);
@@ -825,11 +854,11 @@ fn a_start_whose_batch_may_lie_in_a_segment_gone_or_damaged_with_no_record_is_no
     };
     let (all, ends) = start_over(4, |_, _| ());
     assert_eq!(all.unwrap(), ends[4]);
-    // Segment 3 holds the batch of the time. The last two are above what is read back while the index holds their commit
-    // times, which a read on the way may take from it.
+    // Batch 4 is the time's. The last two are above what is read back while the index holds their commit times, which a
+    // read on the way may take from it.
     let answers = |got: Vec<Result<LogPos, crate::error::ConsumerError>>| {
-        let seen: Vec<_> = got.iter().take(5).map(|g| g.is_ok()).collect();
-        assert_eq!(seen, [true, true, true, false, false], "{got:?}");
+        let seen: Vec<_> = got.iter().take(6).map(|g| g.is_ok()).collect();
+        assert_eq!(seen, [true, true, true, true, false, false], "{got:?}");
         assert!(got.iter().flatten().all(|p| *p == ends[4]), "{got:?}");
         for e in got.into_iter().filter_map(Result::err) {
             assert!(format!("{e:?}").starts_with("NotAvailable"), "{e:?}");
