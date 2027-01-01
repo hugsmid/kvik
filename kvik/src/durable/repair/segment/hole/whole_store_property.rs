@@ -768,6 +768,9 @@ fn a_transition_confirmed_before_a_resync_does_not_pass_the_facts_that_resync_pa
             Op::Harm(0, false),
             Op::Drain(0, n),
             Op::Take(0),
+            Op::Back,
+            Op::Take(0),
+            Op::Drain(0, 16),
         ];
         check(Kept::Compacted, false, false, &ops).unwrap();
     }

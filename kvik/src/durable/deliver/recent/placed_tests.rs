@@ -3,7 +3,10 @@
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 
+use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record, read_manifest};
 use kvik_log::reader::{LogReader, ReadBatch};
+use kvik_log::store::read_descriptor;
 
 use super::*;
 use crate::durable::compact::job::counting::{Bytes, Counting};
@@ -128,4 +131,56 @@ fn an_unplaced_read_of_one_position_reads_no_more_than_one_of_the_whole_log() {
     let (one, short) = read(last.first, next(last.first));
     assert_eq!((all, one), (30, 1));
     assert!(short <= whole, "{short} bytes, {whole} for the whole log");
+}
+
+/// Records `first..=last` lost in the manifest of a closed store, whose id it gives.
+fn record_lost(r: &Rig, (first, last): (LogPos, LogPos)) -> [u8; 16] {
+    let id = read_descriptor(&r.fs, Path::new(DIR)).unwrap().store_id;
+    let path = Path::new(DIR).join(kvik_log::store::MANIFEST);
+    let bytes = r.fs.read(&path).unwrap();
+    let epoch = read_manifest(&bytes, &id).unwrap().last_epoch() + 1;
+    let at = |p: LogPos| (p.generation, p.sequence);
+    let range = LostRange {
+        positions: None,
+        identity: at(first),
+        first: at(first),
+        last: at(last),
+        file_id: 9,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Unknown,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+    };
+    let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+    let record = encode_record(RECORD_LOST_RANGE, epoch, first.generation, 1, Some(&range));
+    f.write_at(&record, f.len().unwrap()).unwrap();
+    f.sync_all().unwrap();
+    id
+}
+
+/// Nothing above a hole at the log's end names it: a loss recorded further on does not carry the read past it.
+#[test]
+fn a_read_ends_at_a_hole_without_a_record_below_a_loss_not_told_of_yet() {
+    for lost in [1, 5] {
+        let (r, batches) = written();
+        let end = batches.last().unwrap().last;
+        let up = |n| LogPos {
+            sequence: end.sequence + n,
+            ..end
+        };
+        let id = record_lost(&r, (up(lost), up(7)));
+        let span = read_facts(
+            (Path::new(DIR), &r.env(), &id),
+            (batches[0].first, up(9)),
+            (&Latch::default(), 0),
+            &mut |_, _, _| {},
+            &mut |_| unreachable!("no versioned fact"),
+        );
+        assert_eq!(span.unwrap().until, Some(up(1)), "{lost}");
+    }
 }
