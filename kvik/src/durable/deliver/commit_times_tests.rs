@@ -502,6 +502,15 @@ impl Case {
         ends.filter(|q| **q <= p).max().copied().unwrap_or_default()
     }
 
+    /// Waits for the loss of a hole that a read met: a thread of the store records it.
+    fn found(&self) {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while self.w.store().losses().is_empty() {
+            assert!(std::time::Instant::now() < end, "no loss known");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// The last position committed at or before `at`, as a start at the time after it takes it.
     fn at(&mut self, at: i64, follows: Option<u8>) -> Result<(), TestCaseError> {
         let follows = follows.is_some();
@@ -510,7 +519,7 @@ impl Case {
         let mut read = job.as_ref().map(|j| self.hub().read_start(j));
         if self.damaged && matches!(read, Some(Err(crate::backend::Error::NotAvailable(_)))) {
             // Until the store has found the damage, no start is taken where it may hide the batch.
-            assert_ne!(self.w.store().losses().len(), 0);
+            self.found();
             read = job.as_ref().map(|j| self.hub().read_start(j));
         }
         let read = read.map(Result::unwrap);
@@ -545,7 +554,7 @@ impl Case {
         let take = || block_on(self.w.store().consumer(&name, start, Select::None));
         let mut c = take();
         if self.damaged && matches!(c, Err(crate::ConsumerError::NotAvailable { .. })) {
-            assert_ne!(self.w.store().losses().len(), 0);
+            self.found();
             c = take();
         }
         let c = c.unwrap();
