@@ -172,3 +172,16 @@ fn an_aside_name_is_a_side_name_and_no_segment() {
         assert!(!is_aside_name(n), "{n}");
     }
 }
+
+/// Filters come from a path's text, with the separators of Windows there.
+#[test]
+fn a_fault_filter_with_the_separators_of_windows_finds_the_file() {
+    let (fs, path) = (MemFs::new(), Path::new("d/f"));
+    put(&fs, path, b"x");
+    let open = || fs.open(path, OpenMode::Read);
+    fs.fail_opens(Some(r"d\f"));
+    assert!(open().is_err());
+    fs.fail_opens(None);
+    fs.fail_reads(Some(r"d\f"));
+    assert!(open().unwrap().read_at(&mut [0], 0).is_err());
+}

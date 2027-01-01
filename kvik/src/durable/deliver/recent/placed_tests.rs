@@ -60,27 +60,47 @@ fn read(r: &Rig, at: LogPos, to: LogPos) -> (Result<Vec<LogPos>, Unread>, usize)
     (positions, regions)
 }
 
+fn damage(r: &Rig, b: &ReadBatch) {
+    let path = Path::new(DIR)
+        .join(kvik_log::store::LOG_DIR)
+        .join(format!("{:08x}-{:016x}.kvl", b.first.generation, b.file_id));
+    r.fs.poke(&path, b.offset as usize + 40, &[0xff; 8]);
+}
+
 /// Q-4402: damage hides the position from the read; its segment is still kept, so the consumer goes on past it.
 #[test]
 fn a_placed_read_over_damage_at_its_position_is_not_behind_the_log() {
     let (r, batches) = written();
     let last = batches.last().unwrap();
-    let second = batches
-        .iter()
-        .position(|b| b.file_id > batches[0].file_id)
+    // The seal timer may end a segment after any batch: one of three or more, and not the lowest.
+    let of = |k: usize| batches.get(k).map(|b| b.file_id);
+    let first = (1..batches.len())
+        .find(|&k| of(k - 1) != of(k) && of(k) == of(k + 2))
         .unwrap();
     // The first batch of a segment, so that nothing at or below the position is returned, and one inside it.
-    for k in [second, second + 1] {
+    for k in [first, first + 1] {
         let b = &batches[k];
-        let path = Path::new(DIR)
-            .join(kvik_log::store::LOG_DIR)
-            .join(format!("{:08x}-{:016x}.kvl", b.first.generation, b.file_id));
-        r.fs.poke(&path, b.offset as usize + 40, &[0xff; 8]);
+        damage(&r, b);
         let want: Vec<LogPos> = batches[k + 1..].iter().map(|b| b.first).collect();
         let (got, regions) = read(&r, b.first, next(last.last));
         assert_eq!(got.unwrap(), want);
         assert_eq!(regions, 1);
     }
+}
+
+/// Nothing in the segment says how far its damaged end reached: a hole, whose position compacted files hold.
+#[test]
+fn a_placed_read_at_a_segments_last_batch_is_behind_the_log_once_that_is_damaged() {
+    let (r, batches) = written();
+    let last = batches.last().unwrap();
+    let ends = batches
+        .windows(2)
+        .find(|w| w[0].file_id != w[1].file_id)
+        .unwrap();
+    damage(&r, &ends[0]);
+    let (got, regions) = read(&r, ends[0].first, next(last.last));
+    assert!(matches!(got, Err(Unread::Below)), "{got:?}");
+    assert_eq!(regions, 1);
 }
 
 #[test]

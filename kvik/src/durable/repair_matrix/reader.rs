@@ -221,7 +221,7 @@ impl Pair {
         let named = |e: &str| {
             self.damaged.iter().any(|&role| {
                 let f = self.file(role);
-                e.contains(&*final_path(Path::new(DIR), f.generation, f.file_id).to_string_lossy())
+                names(e, &final_path(Path::new(DIR), f.generation, f.file_id))
             })
         };
         if r.seeded() && !self.damaged.is_empty() && self.w.losses().iter().any(|l| l.recorded) {
@@ -275,9 +275,7 @@ impl Pair {
         lost && e.contains("could not be read over a released prefix")
             && self.damaged.iter().any(|&role| {
                 let f = self.file(role);
-                let path = final_path(Path::new(DIR), f.generation, f.file_id);
-                // As the error gives it: quoted, with the separators of Windows escaped.
-                e.contains(&format!("{path:?}"))
+                names(e, &final_path(Path::new(DIR), f.generation, f.file_id))
             })
     }
 
@@ -286,6 +284,19 @@ impl Pair {
         DurableReader::open(Path::new(DIR), &self.config.env, hour, hour)
             .map(|r| r.with_repair(self.config.repair))
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Whether the text `e` of an error names `path`: errors give it quoted, with the separators of Windows escaped.
+fn names(e: &str, path: &Path) -> bool {
+    e.contains(&format!("{path:?}"))
+}
+
+#[test]
+fn an_error_names_its_file_with_the_separators_of_windows_too() {
+    for path in ["a/b/data/c.kvc", r"a/b\data\c.kvc"] {
+        let e = QueryError::Corrupt { file: path.into() };
+        assert!(names(&e.to_string(), Path::new(path)), "{path}");
     }
 }
 

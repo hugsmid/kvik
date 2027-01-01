@@ -251,12 +251,12 @@ impl MemFs {
 
     /// Makes every read of a file whose name contains `path_contains` fail, until called with `None`; not recorded.
     pub fn fail_reads(&self, path_contains: Option<&str>) {
-        lock(&self.state).fail_reads = path_contains.map(str::to_owned);
+        lock(&self.state).fail_reads = path_contains.map(fault_filter);
     }
 
     /// Makes every open for reading of a file whose name contains `path_contains` fail, until called with `None`.
     pub fn fail_opens(&self, path_contains: Option<&str>) {
-        lock(&self.state).fail_opens = path_contains.map(str::to_owned);
+        lock(&self.state).fail_opens = path_contains.map(fault_filter);
     }
 
     /// Sets the file system's total size; 0, the default, is unknown.
@@ -275,7 +275,7 @@ impl MemFs {
     pub fn fail_nth(&self, op: FaultOp, path_contains: &str, skip: usize, kind: io::ErrorKind) {
         lock(&self.state).faults.push(Fault {
             op,
-            path_contains: path_contains.replace('\\', "/"),
+            path_contains: fault_filter(path_contains),
             skip,
             kind,
         });
@@ -645,7 +645,12 @@ impl MemFs {
 
 /// The path a fault filter is matched against, with `/` separators, so one filter serves every platform.
 fn fault_name(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    fault_filter(&path.to_string_lossy())
+}
+
+/// A filter, or a path, in the form [`fault_name`] gives.
+fn fault_filter(text: &str) -> String {
+    text.replace('\\', "/")
 }
 
 fn not_found() -> io::Error {
