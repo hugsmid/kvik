@@ -795,6 +795,63 @@ fn a_transition_confirmed_before_a_resync_does_not_pass_the_facts_that_resync_pa
     }
 }
 
+/// Q-13249: the batch after the harm has the last ones read checked, and none from the gone segment on reads.
+#[test]
+fn a_resume_does_not_pass_a_gone_segment_once_the_last_one_read_is_damaged() {
+    for kept in [Kept::Unlisted, Kept::Listed, Kept::Compacted] {
+        let ops = [
+            Op::Seal(0),
+            Op::Emit(0),
+            Op::Seal(0),
+            Op::Harm(7, false),
+            Op::Take(1),
+            // Its resume ends at the last position now, not at the start's.
+            Op::Take(1),
+            Op::Harm(9, true),
+        ];
+        check(kept, false, false, &ops).unwrap();
+    }
+}
+
+/// Q-13249: the batch after the record has the damaged segment, the last one read, checked.
+#[test]
+fn a_loss_recorded_of_the_last_segment_read_is_told_to_a_consumer_behind_it_after_the_next_batch() {
+    // Unlisted, nothing examines it before the next batch.
+    for kept in [Kept::Listed, Kept::Compacted] {
+        let mut w = World::new(kept, true, false);
+        w.take(1);
+        w.emit(3, true);
+        w.poll(1).unwrap();
+        w.harm(7, true);
+        for _ in 0..4_000 {
+            if !w.b.lost().is_empty() {
+                break;
+            }
+            w.s().look();
+            w.step(Duration::from_millis(500));
+        }
+        assert_eq!(w.b.lost(), [(BASE_END + 1, BASE_END + 1)]);
+        w.run(&[Op::Seal(8), Op::Take(0)]).unwrap();
+    }
+}
+
+/// Q-13249: with the last segment read damaged and one below it gone, for a consumer that has everything.
+#[test]
+fn a_live_consumer_and_its_gate_take_no_fact_again_once_the_last_one_read_is_damaged() {
+    for kept in [Kept::Unlisted, Kept::Listed, Kept::Compacted] {
+        let ops = [
+            Op::Take(1),
+            Op::Seal(0),
+            Op::Emit(0),
+            Op::Seal(0),
+            Op::Drain(1, usize::MAX),
+            Op::Harm(7, false),
+            Op::Harm(9, true),
+        ];
+        check(kept, false, false, &ops).unwrap();
+    }
+}
+
 /// Q-13453: with nothing that serves the damaged segment the gate has no state until the next start, and the resync
 /// that ends the catch-up says so, after the transitions judged before the loss.
 #[test]
