@@ -137,3 +137,29 @@ fn a_file_that_cannot_be_read_keeps_the_bound_of_the_series_at_either_end_of_its
         w.shutdown().unwrap();
     }
 }
+
+/// A file whose period starts at the bound holds the fact there.
+#[test]
+fn a_last_fact_at_the_start_of_its_files_period_is_found() {
+    let facts = [
+        [(0, 2 * WEEK), (0, 11), (0, 12)],
+        [(0, 13), (0, 14), (0, 1)],
+        [(0, 2), (0, 3), (0, 4)],
+    ];
+    let (r, w, ids) = sealed_of("unread-start", &[ONE], &facts);
+    let segments = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &segments);
+    directory_written(&r, &w);
+    let now = listed(&w);
+    let starts = |id| {
+        let mut files = now.files().iter();
+        files.find(|l| l.file_id == id).unwrap().layout.period_start
+    };
+    let files = widest_first(&w);
+    assert!(files.iter().any(|f| starts(f.file_id) == 2 * WEEK));
+    let f = files.iter().find(|f| starts(f.file_id) == 0).unwrap();
+    let left = now.files().iter().filter(|l| l.file_id != f.file_id);
+    let left = now.with_files(left.cloned().collect());
+    assert_eq!(latest_left(&w, &r, ids[0], f, left), 2 * WEEK);
+    w.shutdown().unwrap();
+}

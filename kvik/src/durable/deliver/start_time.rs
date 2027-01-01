@@ -264,6 +264,7 @@ mod tests {
     use kvik_log::scan::{InvalidRegion, LossCause};
 
     use super::*;
+    use crate::durable::read::chunk_rig::ChunkRig;
 
     #[test]
     fn a_log_that_cannot_be_read_is_not_one_without_the_batch() {
@@ -274,6 +275,24 @@ mod tests {
         };
         let read = read_back((Path::new("/no-log"), &env), (through, 5), 1, &|_| false);
         assert!(matches!(read, Err(Error::NotAvailable(_))), "{read:?}");
+    }
+
+    /// Read back from the end a position at a time at first, over a log of several segments.
+    #[test]
+    fn a_batch_far_below_the_end_is_found_by_wider_windows() {
+        let rig = ChunkRig::new("start-time-wider", 1);
+        let end = || rig.w.log().as_ref().unwrap().stats().durable;
+        let wall = || crate::env::Clock::wall(&rig.clock).0;
+        rig.emit(&[(0, 1, 1.0)]);
+        let (first, at) = (end(), wall());
+        for t in 2..6 {
+            rig.seal_then(&[(0, t, 1.0)]);
+        }
+        let log = (rig.path(), &rig.config.env);
+        let found = read_back(log, (end(), at), 1, &|_| false).unwrap();
+        assert_eq!(found, Some(first));
+        let none = read_back(log, (end(), i64::MIN), 1, &|_| false).unwrap();
+        assert_eq!(none, None);
     }
 
     #[test]
