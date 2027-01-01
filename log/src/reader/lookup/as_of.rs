@@ -5,6 +5,7 @@ use super::gaps::{Gaps, Left};
 use super::plan::past_mark;
 use super::slots::{Seen, Step};
 use super::*;
+use crate::mark::MarkSlot;
 use crate::reader::commits::{AsOf, CommitFind, Said};
 
 impl LogReader {
@@ -75,7 +76,9 @@ impl LogReader {
                 Said::Later => {}
                 Said::Unread if self.slot_there(slot, &Seen::none()) => {
                     // One that is back above it may decide, and the summary lacks it.
-                    if !self.judge_above(n.file_id, asked, &seen, &mut out)? {
+                    if !self.judge_above(n.file_id, asked, &seen, &mut out)?
+                        || self.back_at_a_bottom(n.file_id, &mark, &seen.tail)?
+                    {
                         return Ok(None);
                     }
                     out.complete = false;
@@ -91,7 +94,9 @@ impl LogReader {
                     Left::Below(_) | Left::Stays => {
                         // Also one below it that is back, by which its loss may be judged (Q-13864).
                         let from = self.kept_below(n.file_id).map_or(0, |b| b.file_id);
-                        if !self.judge_above(from, asked, &seen, &mut out)? {
+                        if !self.judge_above(from, asked, &seen, &mut out)?
+                            || self.back_at_a_bottom(from, &mark, &seen.tail)?
+                        {
                             return Ok(None);
                         }
                         out.complete = false;
@@ -117,6 +122,31 @@ impl LogReader {
             None => self.released_of(self.lowest(&mark, &seen.tail), None, &held),
         };
         Ok(Some(out))
+    }
+
+    /// Whether a segment that the summary lacks is there just below the lowest one it or `tail` holds of a generation,
+    /// above segment `above`: no gap is noted between generations (Q-13864). The summary is then given up.
+    fn back_at_a_bottom(
+        &mut self,
+        above: u64,
+        mark: &MarkSlot,
+        tail: &[SegmentName],
+    ) -> Result<bool, ReaderError> {
+        for n in self.lows(tail) {
+            let below = self.caches.spans().and_then(|s| {
+                let at = s.slot_of(n.file_id).unwrap_or(s.slots());
+                s.name(s.neighbours(at).0?)
+            });
+            // None where it is the lowest of all: what is below the summary is not asked for here.
+            let Some(below) = below.filter(|b| b.file_id >= above && !past_mark(&n, mark)) else {
+                continue;
+            };
+            if self.there_below(n, below.file_id + 1)? {
+                self.caches.drop_slots();
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Judges what is missing after segment `above`; `false` if the summary, given up then, lacks one that is there.

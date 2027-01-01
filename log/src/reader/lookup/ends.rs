@@ -149,16 +149,7 @@ impl LogReader {
         tail: &[SegmentName],
         p: &mut Plan<'_>,
     ) -> Result<Gaps, ReaderError> {
-        let mut lows: Vec<SegmentName> = Vec::new();
-        if let Some(spans) = self.caches.spans() {
-            let slots = spans.lowest_of_each().into_iter();
-            lows.extend(slots.filter_map(|k| spans.name(k)));
-        }
-        for n in tail {
-            if lows.iter().all(|l| l.generation != n.generation) {
-                lows.push(*n);
-            }
-        }
+        let mut lows = self.lows(tail);
         lows.retain(|n| !past_mark(n, &p.mark));
         for mut n in lows {
             loop {
@@ -219,6 +210,21 @@ impl LogReader {
         Ok(Gaps::Explained)
     }
 
+    /// The lowest segment of each generation among the slots and `tail`.
+    pub(super) fn lows(&self, tail: &[SegmentName]) -> Vec<SegmentName> {
+        let mut lows: Vec<SegmentName> = Vec::new();
+        if let Some(spans) = self.caches.spans() {
+            let slots = spans.lowest_of_each().into_iter();
+            lows.extend(slots.filter_map(|k| spans.name(k)));
+        }
+        for n in tail {
+            if lows.iter().all(|l| l.generation != n.generation) {
+                lows.push(*n);
+            }
+        }
+        lows
+    }
+
     /// Whether a segment of the generation of `n`, the lowest known, is there below it, for the reader to take.
     fn one_below(&self, n: SegmentName) -> Result<bool, ReaderError> {
         let from = match self.past {
@@ -229,7 +235,7 @@ impl LogReader {
     }
 
     /// Whether a segment of the generation of `n` with an id from `from` up to its own is there, one the summary lacks.
-    fn there_below(&self, n: SegmentName, from: u64) -> Result<bool, ReaderError> {
+    pub(super) fn there_below(&self, n: SegmentName, from: u64) -> Result<bool, ReaderError> {
         let released = self.manifest.released.as_ref();
         for id in (from..n.file_id).rev().take(TRIED) {
             if released.is_none_or(|r| !r.segments.contains(&(n.generation, id)))

@@ -21336,7 +21336,9 @@ A lookup that needs the manifest to tell what was released, and cannot read it, 
 `position_at_through_the_spans_equals_the_listing`).
 **Left.** A segment that was away when the reader first built a summary, or first did after a change of the mark's reset stamp or
 generation, was never held by one. With no gap to say so, that reader answers `complete` without the segment's facts until
-its summary is built again, where a new reader is incomplete or has them. So it does where the segment above the one that is
+its summary is built again, where a new reader is incomplete or has them. A time asked for down to a segment that does not
+read is the exception: it looks there, and the summary is built again
+(`a_time_in_the_first_segment_after_a_restore_that_is_back_is_answered_as_a_new_reader_does`). The reader answers `complete` too where the segment above the one that is
 back is gone too, removed or recorded lost in part
 (`a_segment_lost_in_part_above_one_that_the_summary_never_held_is_judged_as_one_removed`). This is to change before 1.0.
 Nothing in the engine puts a segment back: the rebuild in place renames over the file that is there. What first does must have
@@ -21517,8 +21519,9 @@ the range's last position: a consumer behind it gets the reset point once, and t
 found below that position are delivered before the reset point, as those of an abandoned segment still local are; its
 `forget_above` covers them. The alternative is to deliver none of the range, or all of it and no reset point where the
 file is back, which needs the loss closed first.
-**Pinned by.** `a_consumer_taken_behind_a_range_recorded_in_this_run_gets_its_reset_point_once` and
-`a_consumer_behind_a_recorded_range_whose_file_is_back_gets_its_reset_point_once`.
+**Pinned by.** `a_consumer_taken_behind_a_range_recorded_in_this_run_gets_its_reset_point_once`,
+`a_consumer_behind_a_recorded_range_whose_file_is_back_gets_its_reset_point_once` and
+`facts_held_of_a_lost_range_come_before_the_reset_point_that_withdraws_them`.
 **Settle by.** 1.0.
 
 ## Q-13992 — A gate whose seed a hole keeps from being read (lead)

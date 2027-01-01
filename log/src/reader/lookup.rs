@@ -512,7 +512,14 @@ impl LogReader {
             let region = map.regions.last().copied();
             let region = region.filter(|r| own.is_none_or(|b| r.0 >= b.end));
             let tail = lost_ends[0].or(region.map(|(a, z)| (file_id, a, z)));
-            self.note_end(n, &*f, &map, tail.is_some_and(held));
+            // Where no segment above it reads, what follows its last batch is lost with the region in the mark's (§3
+            // Recovery rule 2), though this reader may know from before where the next one began.
+            let head = HEADER_LEN as u64;
+            let with_marks = lost_ends[0].is_none()
+                && map.end.is_some()
+                && n.generation == query.generation
+                && (query.lost)(query.mark_file, head, head + 1);
+            self.note_end(n, &*f, &map, tail.is_some_and(held) || with_marks);
         }
         let moved = Some(n).filter(|n| moved && settled && n.sealed);
         let whole = read.is_some()

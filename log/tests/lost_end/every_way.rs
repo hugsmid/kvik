@@ -242,6 +242,14 @@ fn a_segment_damaged_whole_after_a_lookup_is_lost_at_the_end_of_the_one_before_i
     check(&shapes, &places, false, false);
 }
 
+/// The reader read each segment before the damage, and nothing is left above the lowest one's header.
+#[test]
+fn a_log_damaged_whole_above_its_first_header_is_all_named_to_a_lookup_that_read_it_before() {
+    let shapes = vec![(vec![1], false); 3];
+    let places = [place_of(1, true), place_of(0, false), place_of(2, true)];
+    check(&shapes, &places, false, false);
+}
+
 /// The reader kept the seal index of the segment before it, whose seal is then damaged too.
 #[test]
 fn a_segment_damaged_whole_is_one_loss_to_a_lookup_that_kept_the_index_of_the_one_before_it() {

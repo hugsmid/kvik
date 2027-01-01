@@ -629,6 +629,28 @@ fn a_time_beside_a_lost_segment_is_answered_once_the_one_between_it_and_a_damage
     through_as_of(ops, (4 << 20, None)).unwrap();
 }
 
+/// Q-13864: the summary, built while that one was away, notes no gap below the lowest of a generation, and the time is
+/// asked down to a damaged segment of the one before.
+#[test]
+fn a_time_in_the_first_segment_after_a_restore_that_is_back_is_answered_as_a_new_reader_does() {
+    // The next one of its generation is sealed, or still the mark's.
+    for last in [Op::Seal, Op::Write(1, 1, 0)] {
+        let ops = vec![
+            (Op::Restore, None, vec![]),
+            (Op::Seal, None, vec![]),
+            (Op::Remove(39_579), None, vec![]),
+            (
+                Op::Damage(3_395, Part::Body, 0),
+                Some(Ask { series: 1, ..ALL }),
+                vec![],
+            ),
+            (Op::Return(0), None, vec![]),
+            (last, None, vec![(24_333, 0)]),
+        ];
+        through_as_of(ops, (4 << 20, None)).unwrap();
+    }
+}
+
 /// The one released had no end that reads, one above it was gone before the summary was built, and one below it, which
 /// facts were taken from, stays: only the end of the release says that positions are missing past it.
 #[test]
