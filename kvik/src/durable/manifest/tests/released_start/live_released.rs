@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use kvik_log::content::Item;
 use kvik_log::directory::cadence::SERIES_INTERVAL;
 use kvik_log::entries::Entry;
-use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
+use kvik_log::fs::{DirEntry, FaultOp, Fs, FsFile, OpenMode, Space};
 
 use super::executor::DAY;
 use super::live_reseed::{Called, Gone, TEN_HOURS, pass_over};
@@ -96,6 +96,14 @@ fn void(r: &Rig) {
             done => return done.unwrap(),
         }
     }
+}
+
+/// [`void`] under a running writer, whose later writes of a series directory fail: one may be due or under way.
+fn void_while_it_runs(r: &Rig) {
+    for _ in 0..1_000 {
+        r.fs.fail_nth(FaultOp::Rename, "series-", 0, io::ErrorKind::Other);
+    }
+    void(r);
 }
 
 fn durable(r: &Reader) -> Arc<DurableReader> {
@@ -241,7 +249,7 @@ fn live_of_n_quiet_series_over_a_released_prefix_is_as_before_the_release() {
             same("held", &answers(&held, &ids), &want);
             release(&r, &w, main);
             if !seeded {
-                void(&r);
+                void_while_it_runs(&r);
             }
             let what = |of: &str| format!("{of}, n {n}, seeded {seeded}");
             for (of, reader) in [
@@ -520,12 +528,7 @@ fn a_compacted_index_that_could_not_be_read_is_never_absence() {
         let reader = open_reader(&r);
         let name = final_path(&r.dir, files[0].generation, files[0].file_id);
         let name = name.file_name().unwrap().to_string_lossy().into_owned();
-        r.fs.fail_nth(
-            kvik_log::fs::FaultOp::Read,
-            &name,
-            skip,
-            io::ErrorKind::Other,
-        );
+        r.fs.fail_nth(FaultOp::Read, &name, skip, io::ErrorKind::Other);
         for _ in 0..2 {
             for (got, want) in answers(&reader, &ids).iter().zip(&want) {
                 if let Ok(got) = got {
@@ -547,7 +550,7 @@ fn a_broken_state_over_a_released_prefix_still_finds_the_released_fact() {
         same("held", &answers(&held, &ids), &want);
         release(&r, &w, main);
         if !seeded {
-            void(&r);
+            void_while_it_runs(&r);
         }
         let new = open_reader(&r);
         new.refresh().unwrap();
@@ -573,7 +576,7 @@ fn live_upto_inside_a_round_over_a_released_prefix_finds_the_released_fact() {
         let want = before(&r, &ids);
         release(&r, &w, main);
         if !seeded {
-            void(&r);
+            void_while_it_runs(&r);
         }
         let reader = open_reader(&r);
         let d = durable(&reader);

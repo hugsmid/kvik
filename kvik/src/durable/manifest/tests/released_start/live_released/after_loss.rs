@@ -97,7 +97,7 @@ fn a_new_reader_gives_an_alias_once_where_the_log_still_holds_its_compacted_segm
     appended.unwrap();
     unlink(&r, &[first]);
     assert_eq!(sealed_names(&r).len(), 2);
-    void(&r);
+    void_while_it_runs(&r);
     let new = open_reader(&r);
     let names = new.series(SeriesKey::Id(main)).unwrap().names;
     assert!(!durable(&new).seeded(), "no directory");
