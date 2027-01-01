@@ -456,8 +456,8 @@ impl LogReader {
         let Some((next, known)) = found else {
             return Ok(None);
         };
+        let last = last.max(served.unwrap_or(0));
         let explained = known <= last
-            || served.is_some_and(|s| known <= s)
             || !matches!(
                 self.judge(Some(n.file_id), next, last + 1, known)?,
                 Judged::Hole { .. }

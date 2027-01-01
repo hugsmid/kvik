@@ -223,6 +223,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13990 | §4 Resync | The `resync` of a range recorded at run time, after a crash (settled) |
 | Q-13991 | §4 Resync; Q-13990 | Facts of a recorded lost range that memory or a file that is back still holds (provisional, lead) |
 | Q-13992 | §6 Gates, Resume; Q-1881 | A gate whose seed a hole keeps from being read (provisional, lead) |
+| Q-13994 | §7 Readers; Q-13453, Q-11662 | A segment gone above a damaged one that compacted files serve (provisional, lead) |
 | Q-1393 | §6 Gates, Clock; `api.md` Gates | The clock live gate timers run on (OWNER) |
 | Q-1560 | §6 Gates, Transitions; Q-1390 | Facts inside the seed's look-back that were never the live value: what the seed reads (decided by the lead, provisional) |
 | Q-1880 | §6 Gates; Q-1560 | What the gates core's history reads must return, and what they cost (decided by the lead, provisional) |
@@ -9169,6 +9170,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13990 | Settled | Best effort: nothing is missed |
 | Q-13991 | 1.0 | Provisional: none after the reset point |
 | Q-13992 | 1.0 | Provisional: tried again, no checkpoint until it passes |
+| Q-13994 | 1.0 | Provisional: served positions need not be recorded |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -21524,6 +21526,20 @@ after the last try at the earliest, and a resync gives the states once it passes
 one in the cursor file stays. Each try that fails counts in `gate_errors`.
 **Pinned by.** `a_gate_that_a_hole_kept_from_its_seed_stands_once_the_loss_is_recorded` and
 `a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start`.
+**Settle by.** 1.0.
+
+## Q-13994 — A segment gone above a damaged one that compacted files serve (lead)
+**Scenario.** The compacted files serve every position of a segment that no longer reads, and the one above it is gone
+with its loss recorded. Where the gone one began cannot be told from the damaged one (Q-13453), and the end of the damaged
+one was judged from its last position that reads, so lookups above the compacted files stayed incomplete. A gate over
+them was never seeded.
+**Provisional default (recommended).** Positions that the caller of a lookup serves need not be recorded lost: both are
+judged from past them. The deliverer's lookups name what the compacted files serve, as queries do. Where nothing serves the
+damaged segment Q-13453 stands: a reader that took facts from the one above it stays incomplete until it is opened again,
+and so a gate that was not seeded before stays without a state until the next start.
+**Pinned by.** `a_recorded_loss_above_a_damaged_segment_at_the_bound_does_not_hold_back_a_bounded_lookup`,
+`a_damaged_segment_that_is_served_is_read_complete_beside_a_listed_one_that_is_lost` and
+`a_gate_is_seeded_over_damage_that_the_compacted_files_serve_to_their_end`.
 **Settle by.** 1.0.
 
 ## Q-13883 — The week fixture took the seal of a definition's segment for its fact's

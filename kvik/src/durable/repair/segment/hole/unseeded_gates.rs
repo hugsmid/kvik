@@ -77,13 +77,8 @@ fn a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start
 /// The deliverer's reader follows that segment: it is started again past it.
 #[test]
 fn a_gate_seeded_after_the_newest_sealed_segment_went_counts_the_facts_below_it() {
-    let b = whole_base(
-        "unseeded-newest",
-        Kept::Unlisted,
-        ["low", "mid", "level"],
-        16,
-        gate,
-    );
+    let names = ["low", "mid", "level"];
+    let b = whole_base("unseeded-newest", Kept::Unlisted, names, 16, gate);
     let s = Run::try_open(&b, Kept::Unlisted, false, false).unwrap();
     s.seal_then(0);
     let (newest, _) = *b.sealed().last().unwrap();
@@ -91,6 +86,19 @@ fn a_gate_seeded_after_the_newest_sealed_segment_went_counts_the_facts_below_it(
     b.remove(newest);
     // The loss of the newest one is recorded once the log goes on.
     s.emit(1);
+    s.w.take_consumer("low", Start::Now, &Select::None).unwrap();
+    until_whole(&b, &s);
+    s.shut();
+}
+
+/// The compacted files end with the segment that is gone, and the one below it does not say where it ended.
+#[test]
+fn a_gate_is_seeded_over_damage_that_the_compacted_files_serve_to_their_end() {
+    let names = ["low", "mid", "level"];
+    let b = whole_base("unseeded-served", Kept::Compacted, names, 16, gate);
+    let s = Run::try_open(&b, Kept::Compacted, false, false).unwrap();
+    b.zero(b.segments[1].0);
+    b.remove(b.segments[2].0);
     s.w.take_consumer("low", Start::Now, &Select::None).unwrap();
     until_whole(&b, &s);
     s.shut();

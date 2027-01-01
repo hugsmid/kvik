@@ -34,6 +34,9 @@ impl LogReader {
             return Ok(false);
         };
         let first = self.first_after_below(file_id, generation, &released)?;
+        // What the caller serves need not be recorded (Q-13994).
+        let served = self.served.get(&generation).map(|s| s.saturating_add(1));
+        let first = first.max(served);
         Ok(first.is_some_and(|first| base > first && covered(&lost, generation, first, base - 1)))
     }
 

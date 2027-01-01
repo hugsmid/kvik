@@ -8,7 +8,7 @@
 //! other damage, and a segment that cannot be read, is never taken as absence: the keys it may hold are reported
 //! unreadable (Q-750).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use kvik_log::reader::{FoundFact, LogReader, Lookup, ReaderError, Wanted, Within};
@@ -80,12 +80,18 @@ pub(crate) struct OnLog<'a> {
 }
 
 impl OnLog<'_> {
+    /// A lookup that passes over what `chunks`, if given, serve (Q-10447, Q-11662).
     fn lookup(
         &mut self,
         wanted: &[Wanted],
-        below: &dyn Fn(u64) -> bool,
+        chunks: Option<&Chunks>,
         within: Within,
     ) -> Result<Lookup, ReaderError> {
+        match chunks {
+            Some(c) => self.reader.serve_through(c.through()),
+            None => self.reader.serve_through(&BTreeMap::new()),
+        }
+        let below = |f| chunks.is_some_and(|c| c.below(f));
         let (lost, latch) = (self.lost, self.latch);
         let mark = latch.followed_by(self.reader);
         let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, mark, (f, a, z));
@@ -103,7 +109,7 @@ impl OnLog<'_> {
 
 impl LocalFacts for OnLog<'_> {
     fn at(&mut self, keys: &[Key]) -> Found {
-        self.at_within(keys, Within::default(), &|_| false)
+        self.at_within(keys, Within::default(), None)
     }
 
     fn at_above(&mut self, keys: &[Key], chunks: &Chunks) -> Found {
@@ -114,7 +120,7 @@ impl LocalFacts for OnLog<'_> {
                 upto: Some(upto),
                 ..Within::default()
             };
-            let f = self.at_within(keys, within, &|f| chunks.below(f));
+            let f = self.at_within(keys, within, Some(chunks));
             out.unreadable.extend(f.unreadable);
             for (k, fs) in f.facts {
                 out.facts.entry(k).or_default().extend(fs);
@@ -141,7 +147,7 @@ impl LocalFacts for OnLog<'_> {
                 upto: Some(upto),
                 ..Within::default()
             };
-            let (fs, c) = self.read_between_within(series, from, to, within, &|f| chunks.below(f));
+            let (fs, c) = self.read_between_within(series, from, to, within, Some(chunks));
             facts.extend(fs);
             complete &= c;
         }
@@ -150,14 +156,12 @@ impl LocalFacts for OnLog<'_> {
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
-        self.read_between_within(series, from, to, Within::default(), &|_| false)
+        self.read_between_within(series, from, to, Within::default(), None)
     }
 }
 
 impl OnLog<'_> {
-    /// A lookup within `within` that also passes over any region of a segment `below` names: compacted files serve
-    /// its positions (Q-10447).
-    fn at_within(&mut self, keys: &[Key], within: Within, below: &dyn Fn(u64) -> bool) -> Found {
+    fn at_within(&mut self, keys: &[Key], within: Within, chunks: Option<&Chunks>) -> Found {
         let wanted: Vec<Wanted> = keys
             .iter()
             .map(|&(series_id, t)| Wanted {
@@ -167,7 +171,7 @@ impl OnLog<'_> {
             })
             .collect();
         let mut out = Found::default();
-        match self.lookup(&wanted, below, within) {
+        match self.lookup(&wanted, chunks, within) {
             Ok(l) => {
                 for (k, complete) in keys.iter().zip(&l.complete) {
                     if !complete {
@@ -195,14 +199,14 @@ impl OnLog<'_> {
         from: i64,
         to: i64,
         within: Within,
-        below: &dyn Fn(u64) -> bool,
+        chunks: Option<&Chunks>,
     ) -> (Vec<FoundFact>, bool) {
         let wanted = [Wanted {
             series_id: series,
             from,
             to,
         }];
-        match self.lookup(&wanted, below, within) {
+        match self.lookup(&wanted, chunks, within) {
             Ok(l) => {
                 let mut facts = l.facts;
                 facts.sort_by_key(|f| f.position);
@@ -275,7 +279,7 @@ impl OnLog<'_> {
             from,
             to,
         }];
-        self.lookup(&wanted, &|f| chunks.below(f), within).ok()
+        self.lookup(&wanted, Some(chunks), within).ok()
     }
 }
 

@@ -213,6 +213,14 @@ impl LogReader {
                 });
                 (None, None)
             }
+            None if vanished
+                .iter()
+                .all(|n| matches!(self.wholly_lost(n.file_id, n.generation, mark), Ok(true))) =>
+            {
+                // Nothing is missing that the summary would have to note: it is built again without them (Q-13994).
+                self.caches.drop_slots();
+                return Left::GivenUp;
+            }
             None => return Left::Stays,
         };
         for (i, &k) in run.iter().enumerate() {
