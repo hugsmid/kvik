@@ -1,4 +1,5 @@
 use super::*;
+use crate::durable::manifest::tests::drive_soon;
 use crate::durable::repair_copy::CopyStep;
 
 pub(super) fn quarantines(r: &Rig, id: &[u8; 16]) -> Vec<kvik_files::quarantine::Quarantine> {
@@ -572,7 +573,7 @@ fn an_unanswered_try_lets_the_job_compact_the_file_again() {
     };
     let append = |body: kvik_files::record::Body| {
         let ctx = job.ctx.get().unwrap();
-        ctx.slot.drive().unwrap().append(body, 1).unwrap();
+        drive_soon(&ctx.slot).append(body, 1).unwrap();
     };
     let entry = r.catalogue(&w.store_id).file(f).unwrap().clone();
     let copy = kvik_files::tier::CopyVerified {

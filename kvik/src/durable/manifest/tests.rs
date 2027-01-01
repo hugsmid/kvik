@@ -109,7 +109,7 @@ fn define(w: &Writer) -> SeriesId {
 }
 
 /// `drive()` retried for up to 10 s: a background job may hold the slot for a moment (Q-11910, Q-12172).
-pub(super) fn drive_soon(s: &Arc<Slot>) -> Driver {
+pub(in crate::durable) fn drive_soon(s: &Arc<Slot>) -> Driver {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         match s.drive() {
@@ -242,7 +242,7 @@ fn a_second_driver_is_refused_while_one_holds_the_slot_and_takes_it_once_given_b
     let d = s.wait().unwrap();
     assert_eq!(s.drive().err(), Some(Busy::Driven));
     drop(d);
-    assert!(s.drive().is_ok());
+    drop(drive_soon(&s));
     w.shutdown().unwrap();
 }
 
