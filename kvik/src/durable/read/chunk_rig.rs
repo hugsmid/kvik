@@ -252,6 +252,19 @@ impl ChunkRig {
         });
     }
 
+    /// Writes one batch, `rows`, to the segment in use and seals that one.
+    pub(crate) fn emit_and_seal(&self, rows: &[(usize, i64, f64)]) {
+        let before = self.sealed_count();
+        self.emit(rows);
+        self.clock.advance(SEAL + Duration::from_secs(1));
+        until("the segment in use sealed", || {
+            self.clock.advance(Duration::from_millis(100));
+            // The writer looks at a manual clock only when it is woken.
+            self.w.log().as_ref().unwrap().sync_mark().unwrap();
+            self.sealed_count() > before
+        });
+    }
+
     fn sealed(&self) -> Vec<SegmentName> {
         let mut s: Vec<SegmentName> = self
             .fs

@@ -192,6 +192,16 @@ impl Run {
         self.b.clock.advance(SEAL + Duration::from_secs(1));
         let at = emit();
         self.until("sealed", |_| sealed() > before);
+        // The segment in use, due before the batch, may have sealed without it.
+        let before = sealed();
+        if self.b.newest_sealed_end() < Some(at) {
+            self.b.clock.advance(SEAL + Duration::from_secs(1));
+            self.until("its own sealed", |_| {
+                // The writer looks at a manual clock only when it is woken.
+                let _ = self.w.log().as_ref().unwrap().sync_mark();
+                sealed() > before || self.b.newest_sealed_end() >= Some(at)
+            });
+        }
         at
     }
 

@@ -41,7 +41,7 @@ pub(in super::super) fn base_with(name: &str, kept: Kept, set_up: impl FnOnce(&C
     });
     set_up(&rig);
     for k in 0..7 {
-        rig.seal_then(&[(0, k * 10, k as f64), (1, k * 10 + 1, 0.5)]);
+        rig.emit_and_seal(&[(0, k * 10, k as f64), (1, k * 10 + 1, 0.5)]);
         if k == 2 && kept == Kept::Compacted {
             assert!(rig.compact() > 0);
         }
@@ -89,6 +89,16 @@ impl Base {
             file_id,
             generation: 0,
         }
+    }
+
+    /// The last sequence of the newest sealed segment, if it is whole.
+    pub(super) fn newest_sealed_end(&self) -> Option<u64> {
+        let of = |p: PathBuf| SegmentName::parse(p.file_name()?.to_str()?);
+        let names = self.fs.paths().into_iter().filter_map(of);
+        let f = names.filter(|n| n.sealed).map(|n| n.file_id).max()?;
+        let bytes = self.fs.read(&self.path(f))?;
+        let s = scan(&bytes, &self.id(f), ScanLimit::End).ok()?;
+        Some(s.seal?.trailer.last_sequence)
     }
 
     pub(in super::super) fn sealed(&self) -> Vec<(u64, (u64, u64))> {
