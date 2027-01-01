@@ -243,3 +243,92 @@ fn a_segment_missing_among_those_a_restore_set_aside_leaves_every_lookup_whole()
     assert!(got.facts.iter().any(|f| f.position.generation == 1));
     log.shutdown().unwrap();
 }
+
+/// The store of `.0` on a platform that cannot tell whether an open file still has a name.
+#[derive(Debug)]
+struct NamesUntold(Arc<MemFs>);
+
+#[derive(Debug)]
+struct NameUntold(Box<dyn FsFile>);
+
+impl FsFile for NameUntold {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.0.read_at(buf, offset)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
+        self.0.write_at(buf, offset)
+    }
+    fn sync_data(&self) -> io::Result<()> {
+        self.0.sync_data()
+    }
+    fn sync_all(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.0.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.0.len()
+    }
+    fn try_lock_exclusive(&self) -> io::Result<bool> {
+        self.0.try_lock_exclusive()
+    }
+    fn linked(&self) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+impl Fs for NamesUntold {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        Ok(Box::new(NameUntold(self.0.open(path, mode)?)))
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.0.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.0.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.0.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.0.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.0.sync_dir(path)
+    }
+    fn space(&self, path: &Path) -> io::Result<Space> {
+        self.0.space(path)
+    }
+}
+
+#[test]
+fn a_mark_made_again_is_met_by_every_call_where_no_file_tells_that_it_was_removed() {
+    let (fs, log) = store(30);
+    let cfg = ReaderConfig {
+        fs: Arc::new(NamesUntold(fs.clone())),
+        generation: Some(0),
+        ..config(&fs, 7)
+    };
+    let mut r = LogReader::open(cfg).unwrap();
+    let held = r.refresh().unwrap().state;
+    assert!(!r.mark_moved().unwrap());
+    let log = restored(&fs, log);
+    assert!(r.mark_moved().unwrap());
+    let wanted = [Wanted {
+        series_id: 3,
+        from: 0,
+        to: 1_000,
+    }];
+    for got in [
+        r.lookup(&wanted, &never).map(drop),
+        r.mark_holds(&held).map(drop),
+        r.refresh().map(drop),
+    ] {
+        assert!(
+            matches!(got, Err(ReaderError::OtherGeneration { held: 0, found: 1 })),
+            "{got:?}"
+        );
+    }
+    log.shutdown().unwrap();
+}

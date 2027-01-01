@@ -254,7 +254,8 @@ pub trait FsFile: Send + Sync + fmt::Debug {
     fn identity(&self) -> io::Result<Option<FileIdentity>> {
         Ok(None)
     }
-    /// Whether the file still has a name; `true` where the platform cannot tell.
+    /// Whether the file still has a name; an error where the platform cannot tell, and a reader then opens the mark by
+    /// its path each time. `true` by default: a file that wraps another passes it on.
     fn linked(&self) -> io::Result<bool> {
         Ok(true)
     }

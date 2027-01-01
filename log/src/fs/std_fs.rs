@@ -404,6 +404,10 @@ impl FsFile for StdFile {
         use std::os::unix::fs::MetadataExt;
         Ok(self.0.metadata()?.nlink() > 0)
     }
+    #[cfg(not(unix))]
+    fn linked(&self) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn try_lock_exclusive(&self) -> io::Result<bool> {
         self.locked(self.0.try_lock())
     }

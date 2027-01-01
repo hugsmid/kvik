@@ -23,7 +23,8 @@ pub(super) struct HeldSegment {
 }
 
 impl LogReader {
-    /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`].
+    /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`] where it can tell that its
+    /// file was removed.
     pub(super) fn read_mark(&self) -> Result<MarkSlot, ReaderError> {
         self.of_generation(self.read_mark_any()?)
     }
@@ -51,7 +52,8 @@ impl LogReader {
             let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
                 Ok(f) => {
                     let b = read_upto(&*f, MARK_LEN).map_err(io_err(&path))?;
-                    *self.mark_file.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+                    let kept = f.linked().is_ok().then_some(f);
+                    *self.mark_file.lock().unwrap_or_else(|e| e.into_inner()) = kept;
                     b
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -119,11 +121,10 @@ impl LogReader {
         Ok(m)
     }
 
-    /// Whether the mark's kept handle is of a file that no longer has a name.
+    /// Whether the mark's kept handle is of a file that no longer has a name, or there is none.
     pub(super) fn mark_unlinked(&self) -> bool {
         let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
-        held.as_deref()
-            .is_some_and(|f| !f.linked().unwrap_or(false))
+        held.as_deref().is_none_or(|f| !f.linked().unwrap_or(false))
     }
 
     /// The bytes of the sealed segments the reader reads from where it starts. Placed by [`LogReader::start_after`]:
