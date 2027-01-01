@@ -334,6 +334,20 @@ fn acknowledging_a_rebuild_clears_degraded_health_and_survives_a_restart() {
     w.shutdown().unwrap();
 }
 
+/// Q-13121.
+#[test]
+fn a_start_that_ends_read_only_shows_the_rebuild_recorded_before_it() {
+    let (r, _) = corrupt_store("read-only");
+    let w = Writer::open(&r.config).unwrap();
+    w.shutdown().unwrap();
+    drop(w);
+    let (op, other) = (FaultOp::SyncDir, std::io::ErrorKind::Other);
+    r.fs.fail_nth(op, "/log", 0, other);
+    let w = Writer::open(&r.config).unwrap();
+    assert!(matches!(w.health(), Health::ReadOnly { .. }));
+    assert_eq!(w.stats().log.manifest_rebuilds, 1);
+}
+
 #[test]
 fn a_second_acknowledgement_is_a_no_op() {
     let (r, _) = corrupt_store("ack2");

@@ -360,19 +360,21 @@ mod tests {
             first: p(first),
             last: p(last),
         };
-        let damage = |start| ReadEvent::Corruption {
-            file_id: 7,
+        let region = |file_id, start, first_sequence_after| ReadEvent::Corruption {
+            file_id,
             generation: 0,
             earlier: false,
             region: InvalidRegion {
                 start,
                 end: start + 10,
                 last_sequence_before: None,
-                first_sequence_after: None,
+                first_sequence_after,
                 cause: LossCause::Corruption,
             },
             through: None,
         };
+        let damage = |start| region(7, start, None);
+        let with = |file_id, after| region(file_id, 100, after);
         let void = |above| ReadEvent::Void {
             above: p(above),
             cause: VoidCause::Recovery {
@@ -382,7 +384,9 @@ mod tests {
         let last = |events: &[ReadEvent]| {
             let mut back = Back::default();
             for e in events {
-                back.take(e, (p(9), 40), &|(f, a, z)| (f, a, z) == (7, 100, 110));
+                back.take(e, (p(9), 40), &|(f, a, z)| {
+                    [7, 8].contains(&f) && (a, z) == (100, 110)
+                });
             }
             back.met.last().copied()
         };
@@ -415,6 +419,17 @@ mod tests {
             last(&[one.clone(), damage(100), of_7]),
             Some(Met::Missing(p(1)))
         );
+        // Of two known losses the first explains the hole; one that names the position after it explains none.
+        let head = with(8, None);
+        let of_8 = ReadEvent::Hole {
+            file_id: 8,
+            first: p(2),
+            last: p(3),
+        };
+        let both = [one.clone(), damage(100), head, of_8];
+        assert_eq!(last(&both), Some(Met::Batch(p(1))));
+        let ended = [one.clone(), with(7, Some(2)), hole(2, 3)];
+        assert_eq!(last(&ended), Some(Met::Missing(p(1))));
         // Voided with the batches around it, or above what is asked for.
         let voided = [one.clone(), hole(2, 3), batch(4, 99), void(1)];
         assert_eq!(last(&voided), Some(Met::Batch(p(1))));
