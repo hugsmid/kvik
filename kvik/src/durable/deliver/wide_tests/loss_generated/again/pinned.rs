@@ -1,4 +1,4 @@
-//! A drawn history kept as a case (Q-13776).
+//! Drawn histories kept as cases (Q-13776).
 
 use super::*;
 
@@ -172,6 +172,105 @@ fn windows_count_the_facts_of_a_batch_found_lost_and_never_recorded_that_reads_w
                 Op::Advance(12351280989853),
             ],
             last: Place::Checkpoint,
+        }),
+    };
+    run(&h, &mut super::super::Seen::default());
+}
+
+/// The first query meets the batch lost again, and only the second finds the other whole: the last fact before the window.
+#[test]
+fn a_window_counts_from_a_batch_that_reads_whole_once_the_queries_have_met_both_that_changed_places()
+ {
+    let h = History {
+        bounds: (65536, 8192, 32768),
+        small: false,
+        twin: true,
+        shapes: vec![(1, 6, 223208000000000, false, 1, 0)],
+        before: vec![
+            (
+                (0, vec![(7200000002777, 167)]),
+                vec![Op::Emit(
+                    2,
+                    vec![
+                        (5306877090223, 161),
+                        (1485484584490, 225),
+                        (885588930805, 72),
+                        (783028460559, 41),
+                        (217464276332, 70),
+                        (1572682150768, 14),
+                    ],
+                    true,
+                )],
+            ),
+            (
+                (
+                    1,
+                    vec![
+                        (1340545602767237, 250),
+                        (62005097478365, 138),
+                        (223200000000000, 152),
+                    ],
+                ),
+                vec![],
+            ),
+            (
+                (
+                    0,
+                    vec![
+                        (363500858188779, 87),
+                        (362078764007082, 224),
+                        (71254532215546, 58),
+                        (58500000000000, 42),
+                        (312300000000000, 13),
+                    ],
+                ),
+                vec![],
+            ),
+        ],
+        place: Place::Settle,
+        losses: vec![Loss {
+            which: index(11628644075720960668),
+            unmet: vec![],
+            met: Met::Recorded,
+            then: vec![],
+            place: Place::Settle,
+        }],
+        again: Some(Again {
+            which: index(14688092333051845304),
+            with: None,
+            next: Next::Swap,
+            other: index(14378296619135539375),
+            query: true,
+            before: Place::Checkpoint,
+            back: Back::Withdrawn,
+            open: false,
+            restored: vec![
+                Op::Emit(
+                    0,
+                    vec![
+                        (1020420561543, 142),
+                        (8187939863129, 221),
+                        (672897332096, 21),
+                        (747361170767, 38),
+                        (4537242872336, 189),
+                        (3368632357269, 137),
+                        (700467455707, 152),
+                        (1928877818816, 1),
+                        (7717202207158, 20),
+                        (7085328377760, 158),
+                        (4037145510279, 115),
+                    ],
+                    false,
+                ),
+                Op::Query,
+            ],
+            whole: Place::Empty,
+            met: Met::Found {
+                writer: true,
+                outside: false,
+            },
+            lost: vec![],
+            last: Place::Settle,
         }),
     };
     run(&h, &mut super::super::Seen::default());

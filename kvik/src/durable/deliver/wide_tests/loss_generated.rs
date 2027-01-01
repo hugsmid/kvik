@@ -14,7 +14,7 @@ use proptest::test_runner::TestRunner;
 
 use super::generated::{AGGREGATES, Shape, cases, shape};
 use super::*;
-use crate::durable::loss::Latch;
+use crate::durable::loss::{Latch, Served};
 use crate::durable::reader::DurableReader;
 use crate::durable::reader::facts::facts_of;
 use crate::durable::tree::loss_tests::found::{Region, fact_batches, read_all};
@@ -534,6 +534,15 @@ impl Run {
         }
     }
 
+    /// Whether the process of `r` leaves each damaged batch out of its answers.
+    fn left_out(&self, r: &DurableReader) -> Vec<bool> {
+        let v = r.snapshot().unwrap();
+        let of = r.latch().left_out(v.lost_ranges(), Served::By(v.chunks()));
+        r.end(v).unwrap();
+        let reaches = |d: &Damaged| of.log().reaches(d.first, d.last);
+        self.damaged.iter().map(reaches).collect()
+    }
+
     fn check_reader(&self, r: &Arc<DurableReader>, which: usize, seen: &mut Seen) {
         let now = self.r.now();
         for s in &self.shapes {
@@ -547,9 +556,17 @@ impl Run {
                     format!("{:?}", buckets_of(r, &id, range, points)),
                 )
             };
-            // The facts first: their lookups may be the first of the process to meet a batch lost again.
+            // The facts first: their lookups may be the first of the process to meet a batch lost again. One that meets it
+            // may end before it finds another whole again, so they are read until they tell the process nothing new.
             r.no_tree.store(true, Relaxed);
-            let want = read();
+            let mut left_out = self.left_out(r);
+            let want = loop {
+                let want = read();
+                let before = std::mem::replace(&mut left_out, self.left_out(r));
+                if left_out == before {
+                    break want;
+                }
+            };
             r.no_tree.store(false, Relaxed);
             let used = NODES_USED.get();
             let got = read();

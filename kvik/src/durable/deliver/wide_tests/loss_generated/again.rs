@@ -8,7 +8,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use proptest::strategy::ValueTree;
 
 use super::*;
-use crate::durable::loss::Served;
 use crate::durable::seed::tests::world::write_directory;
 
 /// How the bytes come back.
