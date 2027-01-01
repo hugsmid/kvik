@@ -939,6 +939,54 @@ mod bounded {
         block_on(s.shutdown()).unwrap();
     }
 
+    /// Q-13249: what lies between is neither held nor known lost.
+    #[test]
+    fn a_resume_waits_for_the_last_position_taken_to_reach_its_end() {
+        use crate::consume::{DeliveryKind, Funnel, Select, Start};
+        use crate::durable::{Emitted, Writer, tests::wait};
+        use crate::types::Intent;
+
+        let mut env = Env::test(ManualClock::new(Timestamp(T0 + 100 * S)));
+        env.fs = Arc::new(kvik_log::fs::MemFs::new());
+        let mut config = StoreConfig::new("resume-above-head", "Etc/UTC")
+            .create_if_missing(true)
+            .env(env);
+        config.log.min_sync_interval = std::time::Duration::ZERO;
+        let w = Writer::open(&config).unwrap();
+        let g = w.define(&gauge("a/b/g")).unwrap();
+        let emit = |secs: i64| {
+            let r = Reading::new(g, Timestamp(T0 + secs * S), Value::F64(1.0));
+            if let Emitted::Queued(q) = w.emit(&[r], Intent::Normal, true).unwrap() {
+                wait(q).unwrap();
+            }
+        };
+        let drain = || {
+            let mut out = Vec::new();
+            while let Some(d) = w.poll_delivery("c", None).unwrap() {
+                w.confirm("c", d.id).unwrap();
+                out.push((matches!(d.kind, DeliveryKind::Fact(_)), d.position.sequence));
+            }
+            out
+        };
+        w.take_consumer("c", Start::Now, &Select::None).unwrap();
+        w.route("c", &Funnel::facts(Select::All)).unwrap();
+        for k in 0..3 {
+            emit(k);
+        }
+        w.release("c");
+        w.take_consumer("c", Start::Now, &Select::None).unwrap();
+        let hub = w.hub.clone().unwrap();
+        let end = hub.run_quiet(|d, _| {
+            let end = d.head;
+            d.void(before(end));
+            end.sequence
+        });
+        assert_eq!(drain(), [(true, end - 2), (true, end - 1)]);
+        emit(3);
+        assert_eq!(drain(), [(false, end), (true, end + 1)]);
+        w.shutdown().unwrap();
+    }
+
     #[test]
     fn a_condition_a_void_brings_back_into_force_is_evaluated_at_the_next_poll() {
         use crate::config::LogConfig;

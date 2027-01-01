@@ -170,7 +170,7 @@ impl Deliverer {
             if rt.paused || rt.dormant || rt.owed.is_some_and(|t| ctx.mono < t) {
                 return None;
             }
-            let limit = rt.resume.unwrap_or(self.head);
+            let limit = rt.resume.map_or(self.head, |stop| stop.min(self.head));
             let queued = rt.queue.len();
             let failed = rt.read_failed;
             let side = match self.records_from(name, at, queued, read.take()) {
@@ -278,6 +278,10 @@ impl Deliverer {
             at = at.max(next(limit));
             rt.behind = Some(at);
             rt.view = Some((at, view));
+            // What lies between is neither held nor known lost (Q-13249).
+            if rt.resume.is_some_and(|stop| self.head < stop) {
+                return None;
+            }
             // A lost range that the resume would end inside of is told before its resync, not after (Q-13993).
             if let Some(stop) = rt.resume
                 && let Some((&end, above)) = self.resets.range(next(stop)..).next()
