@@ -18383,7 +18383,8 @@ and the damaged regions counted before; the first batch above it ends that. The 
 back, because the last batches it read no longer read: nothing taken is rewritten while the store runs, so its void tells
 of damage, and what is lost is a hole. Taken as a void, it lowered the last position below where a resume ends, which
 then ended past the hole, dropped the reset point of a range recorded before it, and gave live consumers and gates facts
-they had.
+they had. A void for another generation is applied as at a start: the store holds its lock while it runs, so a restore or
+another writer cannot bring one.
 **Settle by.** Review.
 
 ## Q-13250 — A damaged region past a segment's last batch that held no position (lead)

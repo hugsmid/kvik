@@ -813,6 +813,28 @@ fn a_resume_does_not_pass_a_gone_segment_once_the_last_one_read_is_damaged() {
     }
 }
 
+/// Q-13249: as above, the store stopped once the consumer confirmed all it was handed.
+#[test]
+fn a_restart_after_damage_below_a_resume_leaves_no_fact_untold() {
+    for kept in [Kept::Unlisted, Kept::Listed, Kept::Compacted] {
+        let ops = [
+            Op::Seal(0),
+            Op::Emit(0),
+            Op::Seal(0),
+            Op::Harm(7, false),
+            Op::Take(1),
+            Op::Take(1),
+            Op::Harm(9, true),
+            Op::Emit(1),
+            Op::Drain(1, usize::MAX),
+            Op::Drain(1, usize::MAX),
+            Op::Stop(Stop::Clean),
+            Op::Take(1),
+        ];
+        check(kept, false, false, &ops).unwrap();
+    }
+}
+
 /// Q-13249: the batch after the record has the damaged segment, the last one read, checked.
 #[test]
 fn a_loss_recorded_of_the_last_segment_read_is_told_to_a_consumer_behind_it_after_the_next_batch() {

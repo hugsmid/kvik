@@ -315,6 +315,33 @@ mod bounded {
         assert_eq!(d.latch.found().len(), 1);
     }
 
+    /// Q-13249: no other void comes to a store that runs, which holds its lock.
+    #[test]
+    fn a_running_deliverer_keeps_what_it_took_at_a_void_for_damage_and_at_no_other() {
+        use kvik_log::reader::{ReadEvent, VoidCause};
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let head = d.head;
+        let void = |above, cause| vec![ReadEvent::Void { above, cause }];
+        let low = LogPos {
+            sequence: head.sequence - 5,
+            ..head
+        };
+        let recovery = VoidCause::Recovery { entry: low };
+        d.queue_events(void(low, VoidCause::Rewritten));
+        assert_eq!(d.head, head);
+        // A start's entry, met again on the way.
+        d.queue_events(void(low, recovery));
+        assert_eq!(d.head, head);
+        let (from, to) = (head.generation, head.generation + 1);
+        d.queue_events(void(LogPos::default(), VoidCause::Generation { from, to }));
+        assert_eq!(d.head, LogPos::default());
+
+        let mut d = open(&env, dir);
+        d.queue_events(void(low, recovery));
+        assert_eq!(d.head, low);
+    }
+
     #[test]
     fn the_deliverer_holds_its_recent_window_and_reads_older_facts_from_the_log() {
         let (env, dir) = store();

@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use kvik_log::reader::VoidCause;
+
 use super::recent::Unread;
 use super::*;
 use crate::durable::pass_missing::{chunks_now, file_of, pass_missing};
@@ -78,12 +80,23 @@ impl Deliverer {
                     self.holes.again = None;
                     self.pending.push_back(b);
                 }
-                ReadEvent::Void { above, .. } if self.loading => self.void(above),
-                // Nothing taken is rewritten while the store runs: the last batches read were damaged, or are a start's
-                // read again. What was taken stays so, and what is lost is a hole (Q-13249).
-                ReadEvent::Void { .. } => {
+                // No start truncates the log while the store runs: the last batches read were damaged. What was taken
+                // stays so, and what is lost is a hole (Q-13249).
+                ReadEvent::Void {
+                    cause: VoidCause::Rewritten,
+                    ..
+                } if !self.loading => {
                     let taken = self.taken();
                     self.holes.again.get_or_insert(taken);
+                }
+                // A start's, applied when it was first read.
+                ReadEvent::Void {
+                    cause: VoidCause::Recovery { .. },
+                    ..
+                } if self.holes.again.is_some() => {}
+                ReadEvent::Void { above, .. } => {
+                    self.holes.again = None;
+                    self.void(above);
                 }
                 ReadEvent::Hole { first, last, .. } => {
                     let taken = self.taken();
