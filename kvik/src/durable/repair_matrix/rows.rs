@@ -239,8 +239,10 @@ fn a_new_reader_beside_a_damaged_file_is_refused_until_its_loss_once_a_log_segme
     assert!(p.w.made.fold.broken());
     kvik_log::directory::void_series(&p.fs, Path::new(DIR)).unwrap();
     assert!(p.refused());
+    // The compare at the damage may have met a directory voided too.
+    let before = p.met.refused.get();
     p.compare();
-    assert_eq!(p.met.refused.get(), 1);
+    assert_eq!(p.met.refused.get(), before + 1);
     // The next start writes none while the file cannot be read (Q-13621).
     p.restart_after(quiet(), |_| ());
     assert!(p.refused());
