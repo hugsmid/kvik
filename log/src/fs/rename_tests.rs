@@ -112,12 +112,13 @@ fn a_link_that_leads_nowhere_is_not_replaced_either() {
 #[test]
 fn a_name_that_does_not_open_is_taken_for_the_default() {
     let fs = Plain(MemFs::new());
-    put(&fs, Path::new("d/from"), b"new");
-    put(&fs, Path::new("d/to"), b"old");
+    let (from, to) = (Path::new("d/from"), Path::new("d/to"));
+    put(&fs, from, b"new");
+    put(&fs, to, b"old");
     fs.0.fail_opens(Some("d/to"));
-    let e = fs.rename_new(Path::new("d/from"), Path::new("d/to"));
+    let e = fs.rename_new(from, to);
     assert_eq!(e.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(fs.0.read(Path::new("d/to")).unwrap(), b"old");
+    assert_eq!(fs.0.read(to).unwrap(), b"old");
 }
 
 #[test]

@@ -207,8 +207,10 @@ fn a_stray_is_named_in_health_until_it_is_removed_and_is_never_deleted() {
     r.close();
     let copy = r.copy(original, r.top() + 1);
     r.reopen();
+    // With `/` on every system.
+    let name = format!("log/{copy}");
     let named = |r: &mut Rig| {
-        assert_eq!(r.named_strays(), [format!("log/{copy}")]);
+        assert_eq!(r.named_strays(), [name.as_str()]);
         assert!(r.store().health().needs_attention());
         r.copies_unchanged();
     };
