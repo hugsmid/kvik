@@ -278,6 +278,15 @@ impl Deliverer {
             at = at.max(next(limit));
             rt.behind = Some(at);
             rt.view = Some((at, view));
+            // A lost range that the resume would end inside of is told before its resync, not after (Q-13993).
+            if let Some(stop) = rt.resume
+                && let Some((&end, above)) = self.resets.range(next(stop)..).next()
+                && *above < stop
+                && end <= self.head
+            {
+                rt.resume = Some(end);
+                continue;
+            }
             if let Some(stop) = rt.resume {
                 // A reset point at the last position is the same delivery as the resync that ends the resume, whose
                 // confirmation then records the reset point in the cursor file.
@@ -341,7 +350,7 @@ impl Deliverer {
         let forget = rt
             .behind
             .and_then(|b| self.resets.range(b..).map(|(_, f)| *f).min());
-        rt.behind = None;
+        rt.passes_from = rt.behind.take();
         rt.owed = None;
         rt.view = None;
         rt.reset_open = false;

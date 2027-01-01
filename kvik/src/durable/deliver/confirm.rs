@@ -15,7 +15,7 @@ use kvik_log::writer::Position as LogPos;
 use kvik_model::condition::ConditionState as MState;
 
 use super::cursors::Due;
-use super::{Deliverer, Out};
+use super::{Deliverer, Out, before};
 use crate::backend::Error;
 use crate::consume::{ConditionState, DeliveryId};
 
@@ -103,7 +103,15 @@ impl Deliverer {
                 rt.forget = None;
                 rt.gate_lost = None;
             }
-            rt.cursor = rt.cursor.max(o.position);
+            let to = match rt.passes_from.filter(|f| *f <= o.position) {
+                Some(_) if matches!(o.id, DeliveryId::Resync { .. }) => {
+                    rt.passes_from = None;
+                    o.position
+                }
+                Some(from) => before(from),
+                None => o.position,
+            };
+            rt.cursor = rt.cursor.max(to);
         }
         rt.touch();
         if forced {

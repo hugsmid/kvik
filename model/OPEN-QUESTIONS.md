@@ -223,7 +223,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13990 | §4 Resync | The `resync` of a range recorded at run time, after a crash (settled) |
 | Q-13991 | §4 Resync; Q-13990 | Facts of a recorded lost range that memory or a file that is back still holds (provisional, lead) |
 | Q-13992 | §6 Gates, Resume; Q-1881 | A gate whose seed a hole keeps from being read (provisional, lead) |
+| Q-13993 | §4 Resync | A range recorded lost that reaches past the last position taken (provisional, lead) |
 | Q-13994 | §7 Readers; Q-13453, Q-11662 | A segment gone above a damaged one that compacted files serve (provisional, lead) |
+| Q-13917 | §4 Resync, Cursors; §6 Gates | A transition confirmed before the `CursorBehindLog` that follows it (provisional, lead) |
 | Q-1393 | §6 Gates, Clock; `api.md` Gates | The clock live gate timers run on (OWNER) |
 | Q-1560 | §6 Gates, Transitions; Q-1390 | Facts inside the seed's look-back that were never the live value: what the seed reads (decided by the lead, provisional) |
 | Q-1880 | §6 Gates; Q-1560 | What the gates core's history reads must return, and what they cost (decided by the lead, provisional) |
@@ -9170,7 +9172,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-13990 | Settled | Best effort: nothing is missed |
 | Q-13991 | 1.0 | Provisional: none after the reset point |
 | Q-13992 | 1.0 | Provisional: tried again, no checkpoint until it passes |
+| Q-13993 | 1.0 | Provisional: waited for as a hole, and told before the resume's resync |
 | Q-13994 | 1.0 | Provisional: served positions need not be recorded |
+| Q-13917 | 1.0 | Provisional: the cursor stays below what the `resync` passes over |
 | Q-2002 | cond2 step 6 | Decided at review, provisional: buffered while behind; a quiet catch-up ends with a resync |
 | Q-2003 | cond2 step 5 | Decided by the lead, provisional: states as handed out; the cursor at the resync's position |
 | Q-2080 | cond2 review | Decided by the builder, provisional: field 4 and block 0x31; replay at the first take |
@@ -21528,6 +21532,17 @@ one in the cursor file stays. Each try that fails counts in `gate_errors`.
 `a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start`.
 **Settle by.** 1.0.
 
+## Q-13993 — A range recorded lost that reaches past the last position taken (lead)
+**Scenario.** Two neighbouring segments are gone, the newer one the newest sealed, and one range is recorded lost over
+both. It ends above the last position the deliverer took, so its reset point is queued only once the deliverer comes to
+that end. A consumer behind it caught up meanwhile as if the range had been told, and its resume ended inside the range:
+it got the `resync` of the resume with no reset point for the facts below it.
+**Provisional default (recommended).** Where the range of a reset point that stands holds the position a resume would
+end at, the resume ends at the range's last position, so that the reset point comes before its `resync`. A reset point
+that does not stand yet follows once the deliverer comes to the range's end.
+**Pinned by.** `a_loss_recorded_across_the_head_is_told_before_the_resume_ends`.
+**Settle by.** 1.0.
+
 ## Q-13994 — A segment gone above a damaged one that compacted files serve (lead)
 **Scenario.** The compacted files serve every position of a segment that no longer reads, and the one above it is gone
 with its loss recorded. Where the gone one began cannot be told from the damaged one (Q-13453), and the end of the damaged
@@ -21536,10 +21551,24 @@ them was never seeded.
 **Provisional default (recommended).** Positions that the caller of a lookup serves need not be recorded lost: both are
 judged from past them. The deliverer's lookups name what the compacted files serve, as queries do. Where nothing serves the
 damaged segment Q-13453 stands: a reader that took facts from the one above it stays incomplete until it is opened again,
-and so a gate that was not seeded before stays without a state until the next start.
+and so a gate that was not seeded before stays without a state until the next start. Each try to seed it counts in
+`gate_errors`, and health names the loss.
 **Pinned by.** `a_recorded_loss_above_a_damaged_segment_at_the_bound_does_not_hold_back_a_bounded_lookup`,
-`a_damaged_segment_that_is_served_is_read_complete_beside_a_listed_one_that_is_lost` and
-`a_gate_is_seeded_over_damage_that_the_compacted_files_serve_to_their_end`.
+`a_damaged_segment_that_is_served_is_read_complete_beside_a_listed_one_that_is_lost`,
+`a_gate_is_seeded_over_damage_that_the_compacted_files_serve_to_their_end`,
+`a_loss_above_a_damaged_segment_that_is_served_leaves_the_gates_whole` and
+`a_gate_that_stays_without_a_state_is_counted_and_its_cause_named_in_health`.
+**Settle by.** 1.0.
+
+## Q-13917 — A transition confirmed before the `CursorBehindLog` that follows it (lead)
+**Scenario.** A consumer with a gate is behind the log: its next facts are in segments that are gone and that compacted
+files serve. The transitions its gate made over those facts are queued first, each at its fact's position, and then the
+`resync` of cause `CursorBehindLog` that passes over the facts. The consumer confirms a transition, which moved its
+cursor to that position, and is taken again before it confirms the `resync`. It went on above the transition and was
+never told of the facts below it.
+**Provisional default (recommended).** Until that `resync` is confirmed, no other confirmation moves the cursor to a
+position it passes over. The gate cursor moves with each transition as before, so none is sent again.
+**Pinned by.** `a_transition_confirmed_before_a_resync_does_not_pass_the_facts_that_resync_passes`.
 **Settle by.** 1.0.
 
 ## Q-13883 — The week fixture took the seal of a definition's segment for its fact's

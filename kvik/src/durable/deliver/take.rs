@@ -137,6 +137,7 @@ impl Deliverer {
             rt.emitted.clear();
             rt.evaluated.clear();
             rt.reset_open = false;
+            rt.passes_from = None;
             rt.paused = false;
             rt.read_failed = None;
             rt.closing = None;

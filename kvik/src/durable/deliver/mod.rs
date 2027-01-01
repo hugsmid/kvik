@@ -284,6 +284,9 @@ struct Rt {
     view: Option<(LogPos, View)>,
     /// A resume replays up to this position, then sends its resync.
     resume: Option<LogPos>,
+    /// A queued `CursorBehindLog` passes over every position from here on: the confirmation of a transition before it
+    /// does not move the cursor past one (Q-13917).
+    passes_from: Option<LogPos>,
     /// A reset point's resync is queued and nothing routed has followed it yet.
     reset_open: bool,
     /// When its last read of the log failed, until it may read again ([`catch_read`]).
