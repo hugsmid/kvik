@@ -336,3 +336,38 @@ fn a_segment_passed_over_below_a_hole_is_not_listed_for_again_at_each_lookup() {
         assert_eq!(seen.take().2, 0, "released: {released}");
     }
 }
+
+/// The reader knows from before where the third segment, which reads no more, began. It is not told of the restore, so
+/// that nothing says where the damaged end of the first lies.
+#[test]
+fn a_loss_at_the_marks_head_does_not_hold_a_segment_gone_in_an_older_generation() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let sealed = w.sealed();
+    let first = times_of(&w, sealed[0]);
+    let all: Vec<_> = (0..4).map(all_of).collect();
+    remove(&w, &sealed[1..2]);
+    let (mut w, _) = restore(w, 1);
+    w.advance(10);
+    let ones = |w: &World, n: SegmentName, back: Option<usize>| {
+        let path = w.path(n);
+        let len = w.fs.read(&path).unwrap().len();
+        let from = back.map_or(0, |b| len - b);
+        w.fs.poke(&path, from, &vec![0xFF; len - from]);
+    };
+    ones(&w, sealed[0], Some(END_MARKER_LEN + 40));
+    let mut r = w.reader();
+    assert_eq!(r.lookup(&all, &NONE).unwrap().complete, [false; 4]);
+    ones(&w, sealed[2], None);
+    let mark = w.mark().file_id;
+    let open = SegmentName {
+        generation: 1,
+        file_id: mark,
+        sealed: false,
+    };
+    ones(&w, open, None);
+    for _ in 0..2 {
+        let got = r.lookup(&first, &|f, _, _| f == mark).unwrap();
+        assert_eq!(got.complete, [false; 4]);
+    }
+}

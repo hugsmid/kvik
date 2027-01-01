@@ -235,7 +235,7 @@ impl LogReader {
     }
 
     /// Whether a segment of the generation of `n` with an id from `from` up to its own is there, one the summary lacks.
-    pub(super) fn there_below(&self, n: SegmentName, from: u64) -> Result<bool, ReaderError> {
+    fn there_below(&self, n: SegmentName, from: u64) -> Result<bool, ReaderError> {
         let released = self.manifest.released.as_ref();
         for id in (from..n.file_id).rev().take(TRIED) {
             if released.is_none_or(|r| !r.segments.contains(&(n.generation, id)))
@@ -248,10 +248,11 @@ impl LogReader {
         Ok(false)
     }
 
-    /// Whether a segment is there again between those of `pair`, which the summary holds side by side.
+    /// Whether a segment of the generation of the upper one of `pair` is there again between the two, which the summary
+    /// holds side by side.
     pub(super) fn back_between(&self, pair: &[SegmentName; 2]) -> Result<bool, ReaderError> {
         let [p, n] = pair;
-        Ok(p.generation == n.generation && self.there_below(*n, p.file_id + 1)?)
+        self.there_below(*n, p.file_id + 1)
     }
 
     /// The lowest segment of `generation` that the summary, else `tail`, holds; `None` once the summary was given up.

@@ -268,6 +268,70 @@ fn a_segment_damaged_whole_is_one_loss_to_a_lookup_that_kept_the_index_of_the_on
     check(&shapes, &[seal, place_of(2, true)], false, false);
 }
 
+/// Whether each of `wanted` is complete to a caller that holds the head of the mark's segment lost and nothing else.
+fn told_the_marks(r: &Rig, reader: &mut LogReader, wanted: &[Wanted]) -> Vec<bool> {
+    let mark = r.mark().file_id;
+    let found = reader.lookup(wanted, &|f, a, _| f == mark && a >= HEADER);
+    found.unwrap().complete
+}
+
+/// The reader holds the index of segment 1, whose end is damaged since: no series asked for there is complete, nor any
+/// beside it.
+#[test]
+fn the_loss_at_the_marks_head_does_not_hold_one_below_a_segment_that_reads() {
+    let shapes = [(vec![1, 1], true), (vec![1], true), (vec![1], false)];
+    let mut r = written(&shapes, false);
+    let mut live = r.reader();
+    assert!(look_up(&mut live, &[]).1);
+    let spans = spans_of(
+        &r,
+        &[
+            Place {
+                batch: 1,
+                ..place_of(0, false)
+            },
+            place_of(2, true),
+        ],
+    )
+    .0;
+    for ((file_id, from, to), fill) in spans {
+        damage(&r, file_id, (from, to), fill);
+    }
+    // Of times past those of segment 1.
+    let later = every().into_iter().map(|w| Wanted { from: T0 + 3, ..w });
+    let wanted: Vec<_> = every().into_iter().chain(later).collect();
+    for _ in 0..2 {
+        assert_eq!(told_the_marks(&r, &mut live, &wanted), [false; 6]);
+    }
+}
+
+/// Segment 1 is whole with its seal and not renamed yet; segment 2 is gone, and segment 3 reads.
+#[test]
+fn the_loss_at_the_marks_head_does_not_hold_a_segment_gone_after_a_whole_one() {
+    let mut r = written(
+        &[
+            (vec![1], true),
+            (vec![1], true),
+            (vec![1], true),
+            (vec![1], false),
+        ],
+        false,
+    );
+    let (n, path) = r.segment(1);
+    assert!(n.sealed);
+    let open = kvik_log::name::SegmentName { sealed: false, ..n };
+    r.fs.rename(&path, &path.with_file_name(open.to_string()))
+        .unwrap();
+    let whole = r.reader();
+    assert!(look_up(&mut { whole }, &[]).1);
+    r.fs.remove_file(&r.segment(2).1).unwrap();
+    damage(&r, 4, (0, u64::MAX), Fill::Ones);
+    let mut reader = r.reader();
+    for _ in 0..2 {
+        assert_eq!(told_the_marks(&r, &mut reader, &every()), [false; 3]);
+    }
+}
+
 proptest! {
     #[test]
     fn every_way_to_read_a_damaged_log_names_the_same_lost_positions(

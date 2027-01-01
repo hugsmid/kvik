@@ -651,6 +651,43 @@ fn a_time_in_the_first_segment_after_a_restore_that_is_back_is_answered_as_a_new
     }
 }
 
+/// Q-13864: as above, with the clock set back at the restore, so that the time is asked down to a segment lost above one
+/// that no longer reads. The next lookup has the one that is back too.
+#[test]
+fn a_time_in_the_first_segment_after_a_restore_that_is_back_is_answered_over_a_lost_one() {
+    let mut h = History::new();
+    let old = h.w.sealed();
+    let mut l = Lives::new(h.w.reader());
+    h = h.apply(Op::Restore);
+    h.w.clock
+        .wall
+        .fetch_sub(1_000_000 * MINUTE, Ordering::SeqCst);
+    h = h.apply(Op::Seal).apply(Op::Remove(3));
+    let back = *h.removed.first().unwrap();
+    assert!(old.iter().all(|n| n.file_id < back));
+    // It takes facts from the first segment alone.
+    let first = h.facts[0];
+    let wanted = [Wanted {
+        series_id: first.series_id,
+        from: first.t,
+        to: first.t,
+    }];
+    assert_eq!(l.r.lookup(&wanted, &NONE).unwrap().facts.len(), 1);
+    for op in [Op::Damage(1, Part::Trailer, 0), Op::Lose(2), Op::Return(0)] {
+        h = h.apply(op);
+    }
+    assert!(h.damaged.contains(&old[1].file_id) && h.lost.contains(&old[2].file_id));
+    let of: Vec<_> = h.facts.iter().filter(|f| f.file_id == back).collect();
+    let at = of[0].committed;
+    let want = h.w.reader().position_at(at, &NONE).unwrap();
+    assert!(want.complete && want.position >= Some(of[0].at));
+    assert_eq!(l.r.position_at(at, &NONE).unwrap(), want);
+    let all: Vec<_> = (0..4).map(all_of).collect();
+    let got = l.r.lookup(&all, &NONE).unwrap();
+    let found = got.facts.iter().filter(|f| f.position.generation == 1);
+    assert!(found.count() >= of.len());
+}
+
 /// The one released had no end that reads, one above it was gone before the summary was built, and one below it, which
 /// facts were taken from, stays: only the end of the release says that positions are missing past it.
 #[test]
