@@ -502,12 +502,16 @@ impl Case {
         ends.filter(|q| **q <= p).max().copied().unwrap_or_default()
     }
 
-    /// Waits for the loss of a hole that a read met: a thread of the store records it.
-    fn found(&self) {
-        let end = std::time::Instant::now() + Duration::from_secs(60);
-        while self.w.store().losses().is_empty() {
-            assert!(std::time::Instant::now() < end, "no loss known");
+    /// Waits for the loss of a hole that a read met: a thread of the store records it. With an older loss known, that
+    /// of this hole may still be missing, so the read is made again until `end`.
+    fn found(&self, end: std::time::Instant) {
+        loop {
             std::thread::sleep(Duration::from_millis(1));
+            let losses = self.w.store().losses();
+            assert!(std::time::Instant::now() < end, "{losses:?}");
+            if !losses.is_empty() {
+                return;
+            }
         }
     }
 
@@ -517,9 +521,10 @@ impl Case {
         let start = Start::Time(crate::Timestamp(at + 1));
         let job = self.on(follows, |d| d.start_job("nobody", start, None));
         let mut read = job.as_ref().map(|j| self.hub().read_start(j));
-        if self.damaged && matches!(read, Some(Err(crate::backend::Error::NotAvailable(_)))) {
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while self.damaged && matches!(read, Some(Err(crate::backend::Error::NotAvailable(_)))) {
             // Until the store has found the damage, no start is taken where it may hide the batch.
-            self.found();
+            self.found(end);
             read = job.as_ref().map(|j| self.hub().read_start(j));
         }
         let read = read.map(Result::unwrap);
@@ -553,8 +558,9 @@ impl Case {
         let start = Start::Time(crate::Timestamp(t + d));
         let take = || block_on(self.w.store().consumer(&name, start, Select::None));
         let mut c = take();
-        if self.damaged && matches!(c, Err(crate::ConsumerError::NotAvailable { .. })) {
-            self.found();
+        let end = std::time::Instant::now() + Duration::from_secs(60);
+        while self.damaged && matches!(c, Err(crate::ConsumerError::NotAvailable { .. })) {
+            self.found(end);
             c = take();
         }
         let c = c.unwrap();
