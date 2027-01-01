@@ -358,9 +358,8 @@ impl World {
         if !r.last || r.part != 1 {
             return Err(format!("a resync in parts: {r:?}"));
         }
-        if let Some(g) = r.gates.first() {
-            self.told[c].gate = Some(g.state.clone());
-        }
+        // It carries every gate's state now: with none listed, the gate has none.
+        self.told[c].gate = r.gates.first().map(|g| g.state.clone());
         let live = *self.facts.last_key_value().unwrap().0;
         match (r.cause, r.forget_above) {
             (ResyncCause::CursorBehindLog, _) => {
@@ -794,6 +793,19 @@ fn a_transition_confirmed_before_a_resync_does_not_pass_the_facts_that_resync_pa
         ];
         check(Kept::Compacted, false, false, &ops).unwrap();
     }
+}
+
+/// Q-13453: with nothing that serves the damaged segment the gate has no state until the next start, and the resync
+/// that ends the catch-up says so, after the transitions judged before the loss.
+#[test]
+fn a_gate_left_without_a_state_by_a_loss_is_told_so_and_has_one_after_the_next_start() {
+    let ops = [
+        Op::Take(0),
+        Op::Harm(0, true),
+        Op::Seal(7),
+        Op::Beside(true),
+    ];
+    check(Kept::Unlisted, false, false, &ops).unwrap();
 }
 
 /// Q-13994: a segment gone above a damaged one, both below or just above what the compacted files hold.
