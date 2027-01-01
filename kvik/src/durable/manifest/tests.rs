@@ -557,7 +557,11 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
             assert!(names_a_failed_clean_up(&w), "compaction off, {op:?}");
             w.shutdown().unwrap();
         } else {
-            assert!(w.manifest.is_none(), "{op:?}");
+            // Q-13121: it shows what the manifest names, and appends nothing.
+            assert!(
+                w.manifest.as_ref().is_none_or(|m| m.slot.is_none()),
+                "{op:?}"
+            );
             assert!(matches!(w.health(), Health::ReadOnly { .. }), "{op:?}");
         }
         let _ = w.shutdown();
