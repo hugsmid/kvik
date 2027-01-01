@@ -4,7 +4,7 @@
 use super::*;
 use crate::consume::{DeliveryKind, Funnel, ResyncCause, Select, Start};
 use crate::durable::Writer;
-use crate::durable::read::chunk_rig::{SEAL, wait};
+use crate::durable::read::chunk_rig::{SEAL, acked};
 use crate::durable::repair_copy::COPY_WAIT;
 use crate::types::{Intent, Reading, SeriesId, Value};
 use crate::{Timestamp, View};
@@ -136,7 +136,7 @@ impl Run {
     }
 
     /// Moves the store's time on, half a second at a turn of its threads, until `f`.
-    fn until(&self, what: &str, mut f: impl FnMut(&Run) -> bool) {
+    pub(super) fn until(&self, what: &str, mut f: impl FnMut(&Run) -> bool) {
         for _ in 0..4_000 {
             if f(self) {
                 return;
@@ -158,23 +158,39 @@ impl Run {
 
     /// Records one reading at `t` and returns its sequence.
     pub(super) fn emit(&self, t: i64) -> u64 {
+        self.emit_at(t, t as f64)
+    }
+
+    /// As [`Run::emit`], of value `v`, now.
+    pub(super) fn emit_value(&self, v: f64) -> u64 {
+        self.emit_at(0, v)
+    }
+
+    fn emit_at(&self, t: i64, v: f64) -> u64 {
         let id = SeriesId(self.b.series[0]);
         let at = Timestamp(crate::env::Clock::wall(&self.b.clock).0 + t);
-        let r = Reading::new(id, at, Value::F64(t as f64));
-        assert!(wait(
-            self.w.emit(&[r], Intent::Normal, true).unwrap(),
-            &self.b.clock,
-            Duration::from_millis(1),
-        ));
+        let r = Reading::new(id, at, Value::F64(v));
+        let e = self.w.emit(&[r], Intent::Normal, true).unwrap();
+        let ack = acked(e, &self.b.clock, Duration::from_millis(1));
+        assert!(ack.recorded() > 0, "{ack:?}");
         self.w.log().as_ref().unwrap().stats().durable.sequence
     }
 
     /// As [`Run::emit`], in a segment of its own above those before it, which seal.
     pub(super) fn seal_then(&self, t: i64) -> u64 {
+        self.sealing(|| self.emit(t))
+    }
+
+    /// As [`Run::emit_value`], likewise.
+    pub(super) fn seal_value(&self, v: f64) -> u64 {
+        self.sealing(|| self.emit_value(v))
+    }
+
+    fn sealing(&self, emit: impl FnOnce() -> u64) -> u64 {
         let sealed = || self.w.log().as_ref().unwrap().stats().sealed_segments;
         let before = sealed();
         self.b.clock.advance(SEAL + Duration::from_secs(1));
-        let at = self.emit(t);
+        let at = emit();
         self.until("sealed", |_| sealed() > before);
         at
     }
@@ -186,7 +202,8 @@ impl Run {
             to: Timestamp(i64::MAX / 2),
         };
         for &id in &self.b.series {
-            let r = self.w.reader().unwrap();
+            // A kill may have come before.
+            let Ok(r) = self.w.reader() else { return };
             let facts = crate::durable::reader::facts::facts(r, SeriesId(id), all, View::History);
             if let Ok(facts) = facts {
                 facts.for_each(drop);

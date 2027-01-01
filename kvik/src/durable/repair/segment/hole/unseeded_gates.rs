@@ -103,3 +103,44 @@ fn a_gate_is_seeded_over_damage_that_the_compacted_files_serve_to_their_end() {
     until_whole(&b, &s);
     s.shut();
 }
+
+/// Q-13453: nothing serves either of the two, and where the one gone began cannot be told.
+#[test]
+fn a_gate_that_stays_without_a_state_is_counted_and_its_cause_named_in_health() {
+    let names = ["low", "mid", "level"];
+    let b = whole_base("unseeded-untold", Kept::Unlisted, names, 16, gate);
+    let s = Run::try_open(&b, Kept::Unlisted, false, false).unwrap();
+    let (damaged, gone) = (b.segments[0], b.segments[1]);
+    b.zero(damaged.0);
+    s.w.take_consumer("low", Start::Now, &Select::None).unwrap();
+    b.remove(gone.0);
+    let on = |polls| {
+        for _ in 0..polls {
+            while let Some(d) = s.w.poll_delivery("low", None).unwrap() {
+                match &d.kind {
+                    DeliveryKind::Transition(t) => panic!("{t:?}"),
+                    DeliveryKind::Resync(r) => assert!(r.gates.is_empty(), "{r:?}"),
+                    _ => {}
+                }
+                s.w.confirm("low", d.id).unwrap();
+            }
+            b.clock.advance(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        s.emit(1);
+        s.w.stats().delivery.gate_errors
+    };
+    let lost = [(damaged.1.0, gone.1.1)];
+    s.until("the record", |_| b.lost() == lost);
+    let before = on(20);
+    assert!(on(20) > before);
+    let crate::Health::Degraded { reasons } = s.w.health() else {
+        panic!("healthy")
+    };
+    let named = |r: &crate::health::Reason| {
+        matches!(r, crate::health::Reason::DataLost(l)
+            if l.file_id.is_some_and(|f| [damaged.0, gone.0].contains(&f)))
+    };
+    assert!(reasons.iter().any(named), "{reasons:?}");
+    s.shut();
+}

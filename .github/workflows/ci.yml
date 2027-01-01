@@ -328,6 +328,8 @@ jobs:
     #   - The property of consumers at holes in the log (kvik-holes-consumers)
     #     runs at most 1,024 cases, about 1.2 s a case locally on a busy
     #     machine, two thirds of it waits: about 20 minutes. The one of a
+    #     whole store with consumers and gates (kvik-holes-store) runs as
+    #     many at about 1.1 s: about 20 minutes. The one of a
     #     reader kept across restores (kvik-reader-restores) runs at most
     #     2,048, about a third of a second a case: about 11 minutes.
     #     The one of the bounded commit times (kvik-commit-times) runs at

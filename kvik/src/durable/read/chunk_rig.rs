@@ -24,7 +24,7 @@ use crate::durable::{Emitted, Writer};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
-use crate::types::{Intent, Reading, SeriesId, Value};
+use crate::types::{Ack, Intent, Reading, SeriesId, Value};
 
 pub(crate) const SEAL: Duration = Duration::from_secs(3_600);
 pub(crate) const T0: i64 = 1_767_614_400_000_000_000;
@@ -45,7 +45,12 @@ pub(crate) struct ChunkRig {
 
 /// Whether the emit wrote a batch to the log; one of only duplicates writes none. `clock` moves by `step` a poll.
 pub(crate) fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
-    let ack = match e {
+    acked(e, clock, step).recorded() > 0
+}
+
+/// As [`wait`], what the emit answered.
+pub(crate) fn acked(e: Emitted, clock: &ManualClock, step: Duration) -> Ack {
+    match e {
         Emitted::Ready(ack) => ack,
         Emitted::Queued(mut q) => {
             let mut cx = Context::from_waker(Waker::noop());
@@ -57,8 +62,7 @@ pub(crate) fn wait(e: Emitted, clock: &ManualClock, step: Duration) -> bool {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-    };
-    ack.recorded() > 0
+    }
 }
 
 /// Runs `f` while another thread moves `clock`. A call that blocks until its entry commits (a define, a retirement)
