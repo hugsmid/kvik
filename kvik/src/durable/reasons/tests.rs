@@ -39,8 +39,17 @@ pub(crate) fn agree(w: &Writer) {
         }
         reasons
     };
-    let kept = w.sources.kept().expect("no reasons for the status file");
-    assert_eq!(but_space(kept), but_space(listed(w)));
+    // The store's own threads may add a reason between two looks: what stands on both sides of the hook's is compared.
+    let until = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let before = but_space(listed(w));
+        let kept = w.sources.kept().expect("no reasons for the status file");
+        if before == but_space(listed(w)) {
+            assert_eq!(but_space(kept), before);
+            return;
+        }
+        assert!(Instant::now() < until, "the reasons never stood still");
+    }
 }
 
 fn listed(w: &Writer) -> Vec<Reason> {
