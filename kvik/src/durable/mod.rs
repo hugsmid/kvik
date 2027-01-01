@@ -21,6 +21,8 @@ mod by_id;
 mod cached_fs;
 #[cfg(test)]
 mod caller_commit_tests;
+#[cfg(test)]
+mod capped;
 mod clock;
 // Wired into the maintenance loop once the running store writes the manifest (Q-1853); until then only its tests
 // call it.

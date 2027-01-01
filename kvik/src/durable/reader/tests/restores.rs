@@ -10,6 +10,7 @@ use kvik_backup::fake::{MemSink, block_on};
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 use proptest::prelude::*;
 
+use crate::durable::capped::capped;
 use crate::durable::lock;
 use crate::durable::read::cut;
 use crate::durable::read::live::tests::{Held, apply};
@@ -594,11 +595,13 @@ fn run(ops: &[Op]) {
     shut(s.unwrap());
 }
 
-proptest! {
-    // A case takes over a second.
-    #![proptest_config(ProptestConfig::with_cases((ProptestConfig::default().cases / 8).clamp(16, 512)))]
-    #[test]
-    fn a_kept_reader_answers_as_a_new_one_over_restores_into_the_same_directory(ops in history()) {
-        run(&ops);
-    }
+#[test]
+fn a_kept_reader_answers_as_a_new_one_over_restores_into_the_same_directory() {
+    // About a third of a second a case.
+    capped(2_048)
+        .run(&history(), |ops| {
+            run(&ops);
+            Ok(())
+        })
+        .unwrap();
 }

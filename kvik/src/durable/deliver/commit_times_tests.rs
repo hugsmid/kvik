@@ -8,12 +8,13 @@ use kvik_log::fs::Fs as _;
 use kvik_log::reader::LogReader;
 use kvik_log::writer::Position as LogPos;
 use proptest::prelude::*;
-use proptest::test_runner::{TestCaseError, TestRunner};
+use proptest::test_runner::TestCaseError;
 
 use super::age::{Committed, unconfirmed_after};
 use super::*;
 use crate::StoreConfig;
 use crate::consume::{Funnel, Select, Start};
+use crate::durable::capped::capped;
 use crate::durable::index::{KEEP_AT_OPEN, Known};
 use crate::durable::manifest::listing::LISTS;
 use crate::durable::manifest::tests::released_start::release_below;
@@ -565,14 +566,9 @@ fn before_first(p: LogPos) -> LogPos {
 
 #[test]
 fn a_bounded_index_answers_as_the_whole_one() {
-    let cases = std::env::var("PROPTEST_CASES").ok();
     // Half a second a case.
-    let cases: u32 = cases.and_then(|v| v.parse().ok()).unwrap_or(32).min(2_048);
-    let mut runner = TestRunner::new(ProptestConfig {
-        cases,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    });
+    let mut runner = capped(2_048);
+    let cases = runner.config().cases;
     let reach = std::cell::Cell::new(Reach::default());
     let picks = prop::collection::vec(any::<usize>(), 2);
     let step = (history(), 1usize..=8, any::<bool>(), picks);
