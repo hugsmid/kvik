@@ -504,6 +504,8 @@ pub struct LogReader {
     /// The update counter of the mark the last refresh read, under `state.stamp`; 0 when that refresh left some unread.
     mark_counter: u64,
     mark_file: std::sync::Mutex<Option<Box<dyn crate::fs::FsFile>>>,
+    /// Whether an open file tells here that it was removed, asked of the first mark opened.
+    tells_removed: std::sync::OnceLock<bool>,
     /// The counter of the last mark a read returned; see `files.rs` `not_older`.
     mark_seen: std::sync::atomic::AtomicU64,
     /// The followed segment's descriptor, kept between refreshes.
@@ -570,6 +572,7 @@ impl LogReader {
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
+            tells_removed: std::sync::OnceLock::new(),
             mark_seen: std::sync::atomic::AtomicU64::new(0),
             segment: None,
             complete: false,

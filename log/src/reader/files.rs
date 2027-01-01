@@ -52,7 +52,8 @@ impl LogReader {
             let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
                 Ok(f) => {
                     let b = read_upto(&*f, MARK_LEN).map_err(io_err(&path))?;
-                    let kept = f.linked().is_ok().then_some(f);
+                    let told = *self.tells_removed.get_or_init(|| f.linked().is_ok());
+                    let kept = told.then_some(f);
                     *self.mark_file.lock().unwrap_or_else(|e| e.into_inner()) = kept;
                     b
                 }
