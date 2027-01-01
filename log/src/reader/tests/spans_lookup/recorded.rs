@@ -1,6 +1,6 @@
 //! What a reader makes of a segment it took facts from once that is gone and its positions are recorded lost (Q-13254).
 
-use super::super::continuity::{record_lost, record_released_unranged};
+use super::super::continuity::{record_lost, record_released, record_released_unranged};
 use super::summary::{look, whole};
 use super::*;
 
@@ -307,4 +307,32 @@ fn a_reader_started_past_a_segment_that_is_gone_looks_up_the_facts_below_it() {
     assert_eq!(got.facts.iter().filter(kept).count(), got.facts.len());
     assert!(got.facts.iter().any(|f| f.position.sequence < span.0));
     assert!(got.facts.len() < before);
+}
+
+/// The segment a reader started past is there, or a released one is back, below a hole that stands.
+#[test]
+fn a_segment_passed_over_below_a_hole_is_not_listed_for_again_at_each_lookup() {
+    for released in [false, true] {
+        let mut w = Timed::new();
+        w.seal(7);
+        let all = w.sealed();
+        let (mut r, seen) = watched(&mut w, SetAside::default());
+        let bytes = w.fs.read(&w.path(all[0])).unwrap();
+        if released {
+            record_released(&w.fs, &all[..1]);
+            remove(&w, &all[..1]);
+        } else {
+            assert!(r.start_past(0, all[0].file_id).unwrap().is_some());
+        }
+        remove(&w, &all[1..2]);
+        assert!(!whole(&look(&mut r, &[all_of(1)])));
+        if released {
+            put_back(&w, all[0], &bytes);
+        }
+        seen.take();
+        for _ in 0..3 {
+            assert!(!whole(&look(&mut r, &[all_of(1)])));
+        }
+        assert_eq!(seen.take().2, 0, "released: {released}");
+    }
 }
