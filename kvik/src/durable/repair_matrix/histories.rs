@@ -341,7 +341,7 @@ impl World {
             }
         }
         let lost = (0..self.p.twin.segments.len()).any(|k| !self.p.lost_ranges(k).is_empty());
-        let in_full = !self.hides_a_close() && !self.p.unread_records();
+        let in_full = !self.hides_a_close();
         cover.lost_in_full += usize::from(lost && in_full);
         let losses = self.p.w.losses();
         for l in losses.iter().filter(|l| !self.p.runs_on(l)) {
@@ -629,4 +629,9 @@ fn two_segments_lost_right_above_a_damaged_one_a_compacted_run_holds() {
         Op::Turn,
         Op::Segment(COVERED, Met::Running(By::Check)),
     ]);
+}
+
+#[test]
+fn a_damaged_tail_a_read_found_and_an_acknowledgement_before_a_read_only_start() {
+    agrees(&[Op::Tail(true), Op::AckLosses, Op::ReadOnly(None, 0)]);
 }

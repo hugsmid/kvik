@@ -159,10 +159,6 @@ impl Pair {
         self.fs.read(&Path::new(DIR).join(MANIFEST)).unwrap()
     }
 
-    pub(super) fn records_a_finding(&self) -> bool {
-        !self.records(Quarantine::from_body).is_empty()
-    }
-
     /// What `of` takes of the manifest's records, in order.
     pub(super) fn records<T>(&self, of: impl Fn(&Body) -> Option<T>) -> Vec<T> {
         let image = read_image(&self.manifest(), &self.w.store_id).unwrap();
@@ -466,9 +462,9 @@ fn a_segment_found_damaged_below_a_recorded_loss_met_by_the_same_process_is_repo
     assert_eq!(p.w.losses().len(), 2);
 }
 
-/// Pins Q-13121.
+/// Q-13121: the closing, the finding and its alert are the manifest's.
 #[test]
-fn a_read_only_store_asks_again_for_a_loss_that_closed_and_names_no_corruption() {
+fn a_read_only_store_shows_a_loss_closed_and_its_corruption_as_the_manifest_has_them() {
     let mut p = Pair::new(Base::Sealed, quiet());
     p.damage_segment(BARE);
     p.find_segment(BARE, By::Check);
@@ -478,11 +474,8 @@ fn a_read_only_store_asks_again_for_a_loss_that_closed_and_names_no_corruption()
     let closed = LossState::Closed(Closed::ResendEnded);
     assert_eq!((p.state(), p.alerting()), (closed, 1));
     p.start_read_only();
-    let until = Timestamp(p.clock.wall().0 + DAY.as_nanos() as i64);
-    assert_eq!(p.state(), LossState::AwaitingResend { until });
-    assert_eq!((p.w.resend_requests().len(), p.alerting()), (1, 0));
-    let read = p.reader().unwrap().losses().unwrap();
-    assert_eq!(read[0].state, Some(closed));
+    assert_eq!((p.state(), p.alerting()), (closed, 1));
+    assert!(p.w.resend_requests().is_empty());
     p.start_writable();
     assert_eq!((p.state(), p.alerting()), (closed, 1));
 }

@@ -17969,15 +17969,16 @@ serves (Q-10445): nothing is reported. What a start with no seed still finds is 
 `a_read_of_a_damaged_segment_a_compacted_run_holds_reports_no_loss`.
 
 ## Q-13121 — What a read-only store knows of its own manifest (lead)
-Lead, API. A start that ends read-only holds no manifest slot, and the acknowledgements, closings and findings are read
-through the slot alone. The lost ranges are read by the log's reader. So a loss that closed long ago waits for a re-send
-again, its wait counted from now at every look, its request is offered, and `acknowledged` is false; no corruption is
+Lead, API. A start that ends read-only holds no manifest slot, and the acknowledgements, closings and findings were read
+through the slot alone. The lost ranges are read by the log's reader. So a loss that closed long ago waited for a re-send
+again, its wait counted from now at every look, its request was offered, and `acknowledged` was false; no corruption was
 named and no alert raised, storage suspect included. A reader in another process reads the manifest and says all of it
 right.
-**Provisional default (recommended).** The matrix compares the losses of such a store by range alone, and nothing that
-rests on those records. A read-only store should read them from the manifest as a reader does. Pinned by
-`a_read_only_store_asks_again_for_a_loss_that_closed_and_names_no_corruption`.
-**Settle by.** Before self-repair is announced.
+**Settled.** Such a start reads its manifest as a reader does, and writes nothing. A loss that only a read has found and
+that an operator closed is closed there too: `spec.md` §8 Acknowledging a loss closes it before a start records it. One
+whose manifest cannot be read shows its losses as above. The matrix compares such a store in full.
+`a_read_only_store_shows_a_loss_closed_and_its_corruption_as_the_manifest_has_them`,
+`a_damaged_tail_a_read_found_and_an_acknowledgement_before_a_read_only_start`.
 
 ## Q-13122 — A find that runs on over another loss (lead)
 Lead, durability. A find ends where the next batch is read (Q-12742). Two still take in more than their segment lost:

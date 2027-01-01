@@ -50,7 +50,7 @@ impl Pair {
         // It would find the damage nothing in the store's process has, and need not meet what that has only found.
         let found = |l: &LossReport| !l.recorded && !self.runs_on(l);
         let found = !self.hurt.is_empty() && self.w.losses().iter().any(found);
-        if found || !self.unfound.is_empty() || self.unread_records() {
+        if found || !self.unfound.is_empty() {
             return;
         }
         let Some(r) = self.new_reader() else {

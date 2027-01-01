@@ -137,16 +137,15 @@ pub(crate) struct Rebuilds {
 }
 
 impl Rebuilds {
-    fn of(a: &Appender) -> Self {
-        let c = a.catalogue();
+    fn of(c: &Catalogue, holds: bool) -> Self {
         Self {
             unacknowledged: c
                 .rebuilds()
                 .filter(|r| !r.acknowledged)
                 .max_by_key(|r| r.epoch)
-                .map(|r| (r.identity_epoch, a.holds())),
+                .map(|r| (r.identity_epoch, holds)),
             count: c.rebuilds().count() as u64,
-            holds: a.holds(),
+            holds,
         }
     }
 }
@@ -404,7 +403,7 @@ impl Drop for Driver {
     fn drop(&mut self) {
         if let Some(m) = self.manifest.take() {
             *lock(&m.acks) = super::acks::Acks::of(m.appender.catalogue());
-            *lock(&m.rebuilds) = Rebuilds::of(&m.appender);
+            *lock(&m.rebuilds) = Rebuilds::of(m.appender.catalogue(), m.appender.holds());
             *lock(&m.damaged) = DamagedSegments::of(m.appender.catalogue());
             let last = m.appender.catalogue().last_epoch();
             *lock(&self.slot.state) = State::Free(m);
@@ -499,9 +498,9 @@ pub(crate) struct Manifest {
     pub(crate) slot: Option<Arc<Slot>>,
     /// Set when runs are held in this process.
     pub(crate) hold: Option<Hold>,
-    /// The catalogue's rebuilds; default with no appender.
+    /// The catalogue's rebuilds; default where it could not be read.
     pub(crate) rebuilds: Arc<Mutex<Rebuilds>>,
-    /// The catalogue's damaged segments; empty with no appender.
+    /// The catalogue's damaged segments; empty where it could not be read.
     pub(crate) damaged: Arc<Mutex<DamagedSegments>>,
 }
 
@@ -634,24 +633,12 @@ impl Opening {
         acks: Arc<Mutex<super::acks::Acks>>,
         latch: Arc<Latch>,
     ) -> Manifest {
-        let rebuilds = Arc::new(Mutex::new(
-            self.appender.as_ref().map(Rebuilds::of).unwrap_or_default(),
-        ));
-        let damaged = Arc::new(Mutex::new(
-            self.appender
-                .as_ref()
-                .map(|a| DamagedSegments::of(a.catalogue()))
-                .unwrap_or_default(),
-        ));
+        let (rebuilds, damaged) = match &self.appender {
+            Some(a) => read(a.catalogue(), a.holds(), &acks, &latch),
+            None => Default::default(),
+        };
         Manifest {
             slot: self.appender.map(|appender| {
-                *lock(&acks) = super::acks::Acks::of(appender.catalogue());
-                let losses = appender.catalogue().losses();
-                let records = losses.flat_map(|l| {
-                    let files = l.files.iter().map(|f| &f.record);
-                    l.log.iter().chain(files)
-                });
-                latch.seed_recorded(records.map(|r| (log_pos(r.first), log_pos(r.last))));
                 Slot::new(StoreManifest {
                     appender,
                     synced,
@@ -664,6 +651,42 @@ impl Opening {
                 })
             }),
             hold: self.hold,
+            rebuilds,
+            damaged,
+        }
+    }
+}
+
+/// Gives `acks` and `latch` what the catalogue names, and what health says of it.
+fn read(
+    c: &Catalogue,
+    holds: bool,
+    acks: &Mutex<super::acks::Acks>,
+    latch: &Latch,
+) -> (Arc<Mutex<Rebuilds>>, Arc<Mutex<DamagedSegments>>) {
+    *lock(acks) = super::acks::Acks::of(c);
+    let records = c.losses().flat_map(|l| {
+        let files = l.files.iter().map(|f| &f.record);
+        l.log.iter().chain(files)
+    });
+    latch.seed_recorded(records.map(|r| (log_pos(r.first), log_pos(r.last))));
+    (
+        Arc::new(Mutex::new(Rebuilds::of(c, holds))),
+        Arc::new(Mutex::new(DamagedSegments::of(c))),
+    )
+}
+
+impl Manifest {
+    /// Of a start that ends read-only before it opens the manifest: what it names, with no slot (Q-13121).
+    pub(crate) fn unopened(
+        c: &Catalogue,
+        acks: &Mutex<super::acks::Acks>,
+        latch: &Latch,
+    ) -> Manifest {
+        let (rebuilds, damaged) = read(c, false, acks, latch);
+        Manifest {
+            slot: None,
+            hold: None,
             rebuilds,
             damaged,
         }

@@ -57,12 +57,6 @@ impl Pair {
         self.cut.iter().filter(named).count()
     }
 
-    /// Whether the store is read-only over a manifest that names a finding or a loss: it reads no closing,
-    /// acknowledgement or finding of it (Q-13121).
-    pub(super) fn unread_records(&self) -> bool {
-        !self.tasks.writes && (!self.recorded_lost().is_empty() || self.records_a_finding())
-    }
-
     /// What the store shows, in the model's positions and by role.
     pub(super) fn seen(&self) -> Seen {
         assert_eq!(self.clock.wall().0, self.twin.model.wall);
@@ -324,17 +318,6 @@ impl Seen {
         if self.reasons.is_empty() && self.level == Level::Degraded {
             self.level = Level::Ok;
         }
-    }
-
-    /// Leaves out what a read-only store does not read of its manifest (Q-13121): each loss keeps its range.
-    pub(super) fn blind(&mut self) {
-        for l in &mut self.losses {
-            (l.state, l.acknowledged) = (None, false);
-        }
-        self.requests.clear();
-        self.corruptions.clear();
-        self.attention.clear();
-        self.reasons.clear();
     }
 }
 

@@ -739,13 +739,9 @@ impl Pair {
             let lost = lost.iter().any(|(g, ..)| *g == f.twin);
             assert_ne!(live, lost, "{f:?}: live {live}, lost {lost}");
         }
-        let (mut store, mut twin) = (self.seen(), self.seen_twin());
+        let (store, mut twin) = (self.seen(), self.seen_twin());
         for h in self.hidden(&self.w.losses()) {
             twin.hide(self.twin.span(h));
-        }
-        if self.unread_records() {
-            store.blind();
-            twin.blind();
         }
         let sides = "the store on the left, the model on the right";
         assert_eq!(store.losses, twin.losses, "{sides}");

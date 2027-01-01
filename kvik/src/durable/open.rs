@@ -534,19 +534,25 @@ impl Writer {
         maintenance::follow(&hole_log, log.watch(), own_fault.clone());
         let published = kvik_log::published::Published::new();
         let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
-        let manifest = opening.map(|o| {
-            let watch = log.watch();
-            o.start(
-                Box::new(move || {
-                    let m = watch.mark_synced();
-                    (m.generation, m.sequence)
-                }),
-                own_fault.clone(),
-                published.clone(),
-                acks.clone(),
-                latch.clone(),
-            )
-        });
+        let manifest = opening
+            .map(|o| {
+                let watch = log.watch();
+                o.start(
+                    Box::new(move || {
+                        let m = watch.mark_synced();
+                        (m.generation, m.sequence)
+                    }),
+                    own_fault.clone(),
+                    published.clone(),
+                    acks.clone(),
+                    latch.clone(),
+                )
+            })
+            .or_else(|| {
+                let c = super::acks::catalogue(&*env.fs, &dir, &descriptor.store_id)?;
+                driver.note_catalogue(&c);
+                Some(manifest::Manifest::unopened(&c, &acks, &latch))
+            });
         // Corruption-ack design 4, W2: before the job can plan, with compaction off too; a failure is the store's fault.
         let made = super::repair_copy::MadeWithout {
             fs: env.fs.clone(),
