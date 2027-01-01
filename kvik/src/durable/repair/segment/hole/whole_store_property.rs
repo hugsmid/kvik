@@ -422,6 +422,10 @@ impl World {
             Err(_) if self.b.fs.crashed() => return Ok(false),
             Err(e) => return Err(e.to_string()),
         }
+        let at = self.s().w.consumer_stats(NAMES[c]).unwrap().cursor.sequence;
+        if let Some(p) = first_in(&self.facts, at, to) {
+            return Err(format!("{}'s cursor {at} is below {p}", NAMES[c]));
+        }
         let t = &mut self.told[c];
         for (_, to, reset) in t.open.drain(..n) {
             if reset {

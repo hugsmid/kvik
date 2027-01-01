@@ -615,6 +615,9 @@ fn a_recorded_loss_above_a_damaged_segment_at_the_bound_does_not_hold_back_a_bou
         for _ in 0..2 {
             assert!(asked(), "by walk: {by_walk}");
         }
+        // The next lookup does not meet it again.
+        let kept = r.caches.spans().and_then(|s| s.slot_of(all[4].file_id));
+        assert_eq!(kept, None);
     }
 }
 

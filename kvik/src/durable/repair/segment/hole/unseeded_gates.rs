@@ -66,7 +66,14 @@ fn a_gate_that_a_hole_kept_from_its_seed_stands_once_the_loss_is_recorded() {
 #[test]
 fn a_gate_that_a_hole_kept_from_its_seed_leaves_no_checkpoint_for_the_next_start() {
     let (b, f, bytes) = holed("unseeded-stopped");
+    let saved = || {
+        let all = kvik_log::cursor::read_all_cursors(&*b.env.fs, &b.dir, &b.store_id).unwrap();
+        let low = all.into_iter().find(|c| c.0 == "low").unwrap();
+        low.1.unwrap().checkpoint
+    };
+    let before = saved();
     taken(&b).shut();
+    assert_eq!(saved(), before);
     b.put(f, &bytes);
     let s = taken(&b);
     until_whole(&b, &s);
@@ -124,16 +131,17 @@ fn a_gate_that_stays_without_a_state_is_counted_and_its_cause_named_in_health() 
                 }
                 s.w.confirm("low", d.id).unwrap();
             }
-            b.clock.advance(Duration::from_millis(500));
-            std::thread::sleep(Duration::from_millis(1));
+            b.clock.advance(Duration::from_millis(250));
+            s.emit(1);
         }
-        s.emit(1);
         s.w.stats().delivery.gate_errors
     };
     let lost = [(damaged.1.0, gone.1.1)];
     s.until("the record", |_| b.lost() == lost);
     let before = on(20);
-    assert!(on(20) > before);
+    let tries = on(40) - before;
+    // Ten seconds, each with four facts.
+    assert!((1..=11).contains(&tries), "{tries}");
     let crate::Health::Degraded { reasons } = s.w.health() else {
         panic!("healthy")
     };

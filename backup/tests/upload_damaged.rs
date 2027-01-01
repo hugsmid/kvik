@@ -280,37 +280,42 @@ fn a_given_up_segment_counts_as_backed_up_only_once_its_loss_is_sent() {
     assert_eq!(d.progress().backed_up_through, last(&s3));
 }
 
-/// A sent holder has the end of the segment and a recorded loss its start.
+/// A sent holder has a part of the segment and a recorded loss the rest, be it one position at either end.
 #[test]
 fn a_given_up_segment_held_in_part_counts_as_backed_up_only_once_its_loss_is_sent() {
-    let mut h = Harness::new();
-    let s1 = h.seal(10);
-    let mut d = h.driver();
-    idle(&mut d);
-    let [s2, _s3] = seals(&mut h);
-    h.put_local(&s2, Some(b"damaged"));
-    quarantine(&h, &s2);
-    h.publish(30, &s1);
-    h.publish_run(30, &s2, &[from(&s2, 5)]);
-    failure(&mut d);
-    let (first, end) = s2.range.unwrap();
-    lose(&h, first, (first.0, first.1 + 4));
-    let mut waited = false;
-    loop {
-        let step = block_on(d.step(NOW));
-        let through = d.progress().backed_up_through;
-        if !sent(&h, |b| matches!(b, Body::LostRange(_))) {
-            assert_eq!(through, last(&s1), "{step:?}");
-            waited = true;
+    for (held, lost) in [((5, 9), (0, 4)), ((1, 9), (0, 0)), ((0, 8), (9, 9))] {
+        let mut h = Harness::new();
+        let s1 = h.seal(10);
+        let mut d = h.driver();
+        idle(&mut d);
+        let [s2, _s3] = seals(&mut h);
+        h.put_local(&s2, Some(b"damaged"));
+        quarantine(&h, &s2);
+        let (first, end) = s2.range.unwrap();
+        assert_eq!(end.1, first.1 + 9);
+        let at = |(a, z): (u64, u64)| ((first.0, first.1 + a), (first.0, first.1 + z));
+        h.publish(30, &s1);
+        h.publish_run(30, &s2, &[at(held)]);
+        failure(&mut d);
+        let (from, to) = at(lost);
+        lose(&h, from, to);
+        let mut waited = false;
+        loop {
+            let step = block_on(d.step(NOW));
+            let through = d.progress().backed_up_through;
+            if !sent(&h, |b| matches!(b, Body::LostRange(_))) {
+                assert_eq!(through, last(&s1), "{lost:?}: {step:?}");
+                waited = true;
+            }
+            match step {
+                Step::Progress => {}
+                Step::Idle => break,
+                s => panic!("{s:?}"),
+            }
         }
-        match step {
-            Step::Progress => {}
-            Step::Idle => break,
-            s => panic!("{s:?}"),
-        }
+        assert!(waited);
+        assert!(d.progress().backed_up_through >= Some(end));
     }
-    assert!(waited);
-    assert!(d.progress().backed_up_through >= Some(end));
 }
 
 /// One read that does not match is no finding (Q-10256): the segment stays owed, though compacted files hold it.
