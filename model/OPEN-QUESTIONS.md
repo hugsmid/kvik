@@ -367,7 +367,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13246 | §8 Corrupt block; Q-221 | Which segments are never examined for a hole (lead's default, open) |
 | Q-13247 | `format.md` A.14 `0x23`; Q-13019 | When the loss of a file that is gone counts as recorded (lead's default, open) |
 | Q-13248 | §7 Readers; Q-13020 | Tests that pinned a hole at the bottom of the log as none, and what a generation's lowest segment tells once it left (lead's default, open) |
-| Q-13249 | §4 Resync | What the deliverer drops after its reader starts again (lead's default, open) |
+| Q-13249 | §4 Resync | What the deliverer drops after its reader starts again or goes back (lead's default, open) |
 | Q-13250 | §3 Recovery; Q-937, Q-12742 | A damaged region past a segment's last batch that held no position (lead's default, open) |
 | Q-13251 | §3 Recovery; Q-12742 | Tests that pinned a loss at a segment's end as reported to the mark (lead's default, open) |
 | Q-13252 | §8 Corrupt block; Q-12736, Q-13018 | A test of the check on a store without the chunk job (lead's default, open) |
@@ -18375,11 +18375,15 @@ So a segment that left tells a living reader no more than a new one is told, unl
 `the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_from_it`.
 **Settle by.** Review.
 
-## Q-13249 — What the deliverer drops after its reader starts again (lead)
+## Q-13249 — What the deliverer drops after its reader starts again or goes back (lead)
 Lead, durability. To pass a segment that is gone, the deliverer replaces its log reader with one started after it, which
 may return batches that were taken before.
 **Provisional default (recommended).** Batches that end at or below the last position read are dropped, with the voids
-and the damaged regions counted before; the first batch above it ends that.
+and the damaged regions counted before; the first batch above it ends that. The same holds when the reader itself goes
+back, because the last batches it read no longer read: nothing taken is rewritten while the store runs, so its void tells
+of damage, and what is lost is a hole. Taken as a void, it lowered the last position below where a resume ends, which
+then ended past the hole, dropped the reset point of a range recorded before it, and gave live consumers and gates facts
+they had.
 **Settle by.** Review.
 
 ## Q-13250 — A damaged region past a segment's last batch that held no position (lead)

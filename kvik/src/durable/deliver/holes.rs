@@ -38,7 +38,7 @@ pub(super) struct Holes {
     /// The latch's ranges taken, and those not yet reached by the batches taken.
     seen: usize,
     recorded: Vec<(LogPos, LogPos)>,
-    /// The deliverer's reader was started again: what it returns up to here was taken before (Q-13249).
+    /// The deliverer's reader was started again or went back: what it returns up to here was taken before (Q-13249).
     again: Option<LogPos>,
     /// When to try again to get past a segment that is gone.
     retry: Option<i64>,
@@ -78,9 +78,13 @@ impl Deliverer {
                     self.holes.again = None;
                     self.pending.push_back(b);
                 }
-                // A start's, applied when it was first read: none is made while the store runs.
-                ReadEvent::Void { .. } if self.holes.again.is_some() => {}
-                ReadEvent::Void { above, .. } => self.void(above),
+                ReadEvent::Void { above, .. } if self.loading => self.void(above),
+                // Nothing taken is rewritten while the store runs: the last batches read were damaged, or are a start's
+                // read again. What was taken stays so, and what is lost is a hole (Q-13249).
+                ReadEvent::Void { .. } => {
+                    let taken = self.taken();
+                    self.holes.again.get_or_insert(taken);
+                }
                 ReadEvent::Hole { first, last, .. } => {
                     let taken = self.taken();
                     if !self.loading && last > taken {
