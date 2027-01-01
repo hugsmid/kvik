@@ -197,6 +197,8 @@ struct Back {
     met: Vec<Met>,
     /// The end of the last batch read.
     read: LogPos,
+    /// The segment of a known loss that no batch has followed: the positions missing next are its own.
+    open: Option<u64>,
 }
 
 impl Back {
@@ -204,7 +206,7 @@ impl Back {
     fn take(&mut self, e: &ReadEvent, (through, at): (LogPos, i64), lost: Lost<'_>) {
         match e {
             ReadEvent::Batch(b) if b.last <= through => {
-                self.read = b.last;
+                (self.read, self.open) = (b.last, None);
                 if b.commit_time <= at {
                     self.met.push(Met::Batch(b.last));
                 }
@@ -216,13 +218,20 @@ impl Back {
                 });
                 self.read = self.read.min(*above);
             }
-            ReadEvent::Hole { first, .. } if *first <= through => {
+            // A segment's hole comes after the regions at its head, which do not explain it.
+            ReadEvent::Hole { file_id, first, .. }
+                if *first <= through && self.open.is_none_or(|f| f == *file_id) =>
+            {
                 self.met.push(Met::Missing(self.read));
             }
             ReadEvent::Corruption {
                 file_id, region, ..
-            } if self.read < through && !lost((*file_id, region.start, region.end)) => {
-                self.met.push(Met::Missing(self.read));
+            } if self.read < through => {
+                if !lost((*file_id, region.start, region.end)) {
+                    self.met.push(Met::Missing(self.read));
+                } else if region.first_sequence_after.is_none() {
+                    self.open = self.open.or(Some(*file_id));
+                }
             }
             _ => {}
         }
@@ -391,6 +400,20 @@ mod tests {
             last(&[one.clone(), damage(100)]),
             Some(Met::Batch(p(1))),
             "a known loss"
+        );
+        // The positions after a known loss at the end of segment 7, and not those below the segment it is the head of.
+        let after = [one.clone(), damage(100), hole(2, 3)];
+        assert_eq!(last(&after), Some(Met::Batch(p(1))));
+        let after = [&after[..], &[batch(4, 99), hole(5, 6)]].concat();
+        assert_eq!(last(&after), Some(Met::Missing(p(4))));
+        let of_7 = ReadEvent::Hole {
+            file_id: 7,
+            first: p(2),
+            last: p(3),
+        };
+        assert_eq!(
+            last(&[one.clone(), damage(100), of_7]),
+            Some(Met::Missing(p(1)))
         );
         // Voided with the batches around it, or above what is asked for.
         let voided = [one.clone(), hole(2, 3), batch(4, 99), void(1)];
