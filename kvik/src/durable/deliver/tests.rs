@@ -380,6 +380,20 @@ mod bounded {
         d.queue_events(vec![void, batch(one), batch(two)]);
         let waiting: Vec<_> = d.pending.iter().map(|b| b.last.sequence).collect();
         assert_eq!(waiting, [one, two]);
+
+        // After a void that counts, what is read again is taken again.
+        let (from, to) = (head.generation, head.generation + 1);
+        let generation = ReadEvent::Void {
+            above: LogPos::default(),
+            cause: VoidCause::Generation { from, to },
+        };
+        let void = ReadEvent::Void {
+            above: before(head),
+            cause: VoidCause::Rewritten,
+        };
+        d.queue_events(vec![void, generation, batch(one)]);
+        let waiting: Vec<_> = d.pending.iter().map(|b| b.last.sequence).collect();
+        assert_eq!(waiting, [one]);
     }
 
     #[test]
@@ -1022,6 +1036,8 @@ mod bounded {
             end.sequence
         });
         assert_eq!(drain(), [(true, end - 2), (true, end - 1)]);
+        let behind = hub.run_quiet(|d, _| d.consumers["c"].behind.unwrap());
+        assert_eq!(behind.sequence, end);
         emit(3);
         assert_eq!(drain(), [(false, end), (true, end + 1)]);
         w.shutdown().unwrap();
