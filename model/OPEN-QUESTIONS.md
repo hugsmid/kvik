@@ -10460,6 +10460,12 @@ with only its trailer bad is whole. The gap below the lowest segment is judged a
 released prefix. A segment not read to its end, or whose upper neighbour's header does not read, is still not judged, nor
 is the end of an older generation. A region beside a gap that the caller holds lost keeps the read complete, and the
 lookup names the gap as a hole all the same.
+**Limit, to be lifted before 1.0.** Where a segment is gone just below a damaged one and a consumer is taken, a lookup
+counts the facts of both as lost. If both files are put back while the store runs, consumers are handed those facts, but
+a gate started from then on may leave them out until the next start, and the loss reported may name the positions of the
+damaged segment alone. After the next start the gates are right. Pinned as
+`a_gate_started_over_a_gap_below_a_damaged_segment_is_right_after_the_next_start`; the whole-store property counts the
+gates it lets through by this limit.
 
 ## Q-7545 — A tailing reader's `Hole` and the loss latch (Q-7535)
 Lead, durability. Settled for RC4b (Q-7535); the latch takes holes since (Q-7515).

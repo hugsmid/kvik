@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use kvik_model::gate as mg;
 use kvik_model::types as mt;
@@ -134,6 +135,8 @@ struct Told {
     /// Plain resyncs of this run.
     plain: usize,
     gate: Option<GateState>,
+    /// Its gate was started in this run with [`World::gap`] met.
+    started_by_gap: bool,
     /// A kill came since it was last taken: a confirmation that was not answered may hold, and one that was may not
     /// (Q-13916).
     killed: bool,
@@ -157,6 +160,9 @@ struct World {
     back: bool,
     /// The damaged segments made whole in place, in this run.
     healed: BTreeSet<u64>,
+    /// The positions of a segment gone just below a damaged one and of that one, harmed together in this run: a gate
+    /// started from then on may leave both out until the next start, though both are back (the limit in Q-7517).
+    gap: Option<(u64, u64)>,
     /// Position to series, value and commit time of every fact.
     facts: BTreeMap<u64, (u32, f64, i64)>,
     told: [Told; 3],
@@ -165,6 +171,9 @@ struct World {
 }
 
 type Checked = Result<(), String>;
+
+/// How many gates had a state that is right by the limit of [`World::gap`] alone.
+static BY_GAP: AtomicUsize = AtomicUsize::new(0);
 
 /// The first fact after `to` and up to `upto`.
 fn first_in(facts: &BTreeMap<u64, (u32, f64, i64)>, to: u64, upto: u64) -> Option<u64> {
@@ -210,6 +219,7 @@ impl World {
             met: 0,
             back: false,
             healed: BTreeSet::new(),
+            gap: None,
             told,
             lost_before: 0,
         };
@@ -225,6 +235,7 @@ impl World {
     fn open(&mut self) {
         self.lost_before = self.b.lost().len();
         self.healed.clear();
+        self.gap = self.gap_now();
         let open = || Run::try_open(&self.b, self.kept, self.scrub, self.attached);
         let s = match open() {
             // With a listed segment gone and no seed (Q-13021).
@@ -237,6 +248,7 @@ impl World {
         self.s = Some(s.unwrap());
         for t in &mut self.told {
             t.taken = false;
+            t.started_by_gap = false;
             t.plain = 0;
         }
     }
@@ -287,6 +299,7 @@ impl World {
         (t.taken, t.to, t.last) = (true, t.confirmed, t.confirmed);
         t.open.clear();
         t.resets.clear();
+        t.started_by_gap |= self.gap.is_some();
     }
 
     /// The facts after what `c` was told up to `p` are recorded lost.
@@ -489,6 +502,18 @@ impl World {
             self.met = crate::env::Clock::wall(&self.b.clock).0;
         }
         self.ever_harmed.insert(f);
+        self.gap = self.gap.or(self.gap_now());
+    }
+
+    /// A gone segment and a damaged one just above it.
+    fn gap_now(&self) -> Option<(u64, u64)> {
+        let gone = |f: &&u64| self.b.bytes(**f).is_none();
+        let (gone, damaged): (Vec<_>, Vec<_>) = self.harmed.iter().partition(gone);
+        let (below, above) = (
+            self.segments[gone.first()?].0,
+            self.segments[damaged.first()?].0,
+        );
+        (below.1 + 1 == above.0).then_some((below.0, above.1))
     }
 
     fn put_back(&mut self, which: impl Fn(u64) -> bool) {
@@ -704,11 +729,18 @@ impl World {
         let all = (1u32 << lost.len()) - 1;
         let from = if restarted && !self.back { all } else { 0 };
         let may: Vec<_> = (from..=all).map(|n| self.judged(|p| !gone(p, n))).collect();
+        let gap = self.gap.filter(|_| self.harmed.is_empty());
+        let by_gap = gap.map(|(a, z)| self.judged(|p| !(a..=z).contains(&p)));
         for (n, t) in NAMES.iter().zip(&self.told) {
             if t.gate.is_none() && (!self.healed.is_empty() || !restarted && self.untold()) {
                 continue;
             }
-            if !t.gate.as_ref().is_some_and(|g| may.contains(g)) {
+            if t.gate.as_ref().is_some_and(|g| may.contains(g)) {
+                continue;
+            }
+            if t.started_by_gap && t.gate.is_some() && t.gate == by_gap {
+                BY_GAP.fetch_add(1, Relaxed);
+            } else {
                 return Err(format!("{n}'s gate is {:?}, not {may:?}", t.gate));
             }
         }
@@ -887,6 +919,25 @@ fn a_gate_left_without_a_state_by_a_loss_is_told_so_and_has_one_after_the_next_s
     check(Kept::Unlisted, false, false, &ops).unwrap();
 }
 
+/// The limit in Q-7517: each gate is right again after the next start.
+#[test]
+fn a_gate_started_over_a_gap_below_a_damaged_segment_is_right_after_the_next_start() {
+    let ops = [
+        Op::Harm(6, true),
+        Op::Beside(false),
+        Op::Take(0),
+        Op::Back,
+        Op::Take(2),
+    ];
+    let mut w = World::new(Kept::Unlisted, false, false);
+    w.run(&ops).unwrap();
+    let whole = Some(w.judged(|_| true));
+    assert_eq!(
+        w.told.map(|t| t.gate),
+        [whole.clone(), whole.clone(), whole]
+    );
+}
+
 /// Q-13994: a segment gone above a damaged one, both below or just above what the compacted files hold.
 #[test]
 fn a_loss_above_a_damaged_segment_that_is_served_leaves_the_gates_whole() {
@@ -910,4 +961,5 @@ fn holes_found_while_the_store_runs_leave_each_consumer_whole_and_its_gates_as_t
         check(kept, scrub, attached, &ops).map_err(TestCaseError::fail)
     };
     capped(1_024).run(&case, run).unwrap();
+    eprintln!("{} gates by the limit in Q-7517", BY_GAP.load(Relaxed));
 }
