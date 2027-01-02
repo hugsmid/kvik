@@ -340,6 +340,46 @@ mod bounded {
         let mut d = open(&env, dir);
         d.queue_events(void(low, recovery));
         assert_eq!(d.head, low);
+
+        // One met by the start's own read.
+        let mut d = open(&env, dir);
+        d.loading = true;
+        d.queue_events(void(low, VoidCause::Rewritten));
+        assert_eq!(d.head, low);
+    }
+
+    /// Q-13249: a batch read and not yet taken counts as read.
+    #[test]
+    fn a_batch_still_waiting_when_the_reader_goes_back_is_not_queued_again() {
+        use kvik_log::content::BatchContent;
+        use kvik_log::reader::{ReadBatch, ReadEvent, VoidCause};
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let head = d.head;
+        let batch = |sequence| {
+            let at = LogPos { sequence, ..head };
+            ReadEvent::Batch(ReadBatch {
+                file_id: 1,
+                offset: 0,
+                first: at,
+                last: at,
+                commit_time: 0,
+                content: BatchContent {
+                    first_sequence: sequence,
+                    received_at: 0,
+                    items: Vec::new(),
+                },
+            })
+        };
+        let (one, two) = (head.sequence + 1, head.sequence + 2);
+        d.queue_events(vec![batch(one)]);
+        let void = ReadEvent::Void {
+            above: before(head),
+            cause: VoidCause::Rewritten,
+        };
+        d.queue_events(vec![void, batch(one), batch(two)]);
+        let waiting: Vec<_> = d.pending.iter().map(|b| b.last.sequence).collect();
+        assert_eq!(waiting, [one, two]);
     }
 
     #[test]
