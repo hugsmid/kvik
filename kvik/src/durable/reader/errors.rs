@@ -16,6 +16,8 @@ pub(crate) fn open_error(dir: &Path, e: ReaderError) -> OpenError {
             OpenError::unsupported(dir.join(kvik_log::store::MANIFEST), &error)
         }
         ReaderError::Io { path, source } => OpenError::Io { path, source },
+        // Restored between the reads of an open: the next open reads its record.
+        ReaderError::OtherGeneration { .. } => OpenError::MarkUnreadable,
         other => OpenError::Corrupt {
             file: PathBuf::from(format!("{}: {other}", dir.display())),
         },
@@ -115,7 +117,10 @@ pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
             QueryError::unsupported(dir.join(kvik_log::store::MANIFEST), &error)
         }
         ReaderError::Io { path, source } => QueryError::Io { path, source },
-        ReaderError::CutEnded(_) | ReaderError::Unsettled => QueryError::CutExpired,
+        // The next refresh takes the restored store ([`super::adopt`]).
+        ReaderError::CutEnded(_) | ReaderError::Unsettled | ReaderError::OtherGeneration { .. } => {
+            QueryError::CutExpired
+        }
         ReaderError::Uncovered { through, bytes } => QueryError::DirectoryUnavailable {
             through: through.map(crate::durable::index::pos),
             bytes,

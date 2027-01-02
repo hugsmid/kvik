@@ -123,7 +123,7 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
             next_file_id: listed
                 .files()
                 .filter(|f| f.description.kind == kind::LOG_SEGMENT)
-                .map(|f| f.description.file_id + 1)
+                .map(|f| f.description.file_id.saturating_add(1))
                 .max()
                 .unwrap_or(0),
         },
@@ -396,7 +396,11 @@ mod tests {
             inputs: Vec::new(),
         };
         let name = segment_name(&d);
-        for side in [format!("{name}.copy.tmp"), format!("{name}.damaged-4")] {
+        for side in [
+            format!("{name}.copy.tmp"),
+            format!("{name}.damaged-4"),
+            kvik_log::fs::aside_name(&name, 0),
+        ] {
             drop(
                 fs.open(&log.join(&side), kvik_log::fs::OpenMode::CreateNew)
                     .unwrap(),

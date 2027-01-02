@@ -154,6 +154,9 @@ impl LogReader {
             }
             // What lies below the floor is not asked for.
             let begun = |generation| floor.is_some_and(|f| generation <= f.last.generation);
+            for &(n, base) in lows.iter().filter(|l| l.1 > 0) {
+                self.verified.set_base((n.generation, n.file_id), base);
+            }
             let unexplained: Vec<_> = lows
                 .into_iter()
                 .filter(|&(n, base)| !begun(n.generation) && !self.explained(n, base))

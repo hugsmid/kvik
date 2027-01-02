@@ -57,7 +57,7 @@ fn reads_across_a_released_gap_return_the_kept_rows_and_the_loss() {
 #[test]
 fn a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row() {
     for k in 0..5 {
-        let r = on17(&format!("gap-power-{k}"));
+        let mut r = on17(&format!("gap-power-{k}"));
         let (_, _, d, id) = seal_and_release_as(&r, true);
         let rows = everything(&r, id);
         let lost = losses(&reader(&r));
@@ -69,7 +69,7 @@ fn a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row() {
         }
         drop(rel);
         drop(a);
-        r.fs.power_loss();
+        r.power_loss();
         let w = Writer::open(&r.config).unwrap();
         w.shutdown().unwrap();
         drop(w);

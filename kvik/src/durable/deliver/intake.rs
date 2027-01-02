@@ -2,6 +2,7 @@
 //! acknowledged.
 
 use super::catch_read::{Job, ReadBack};
+use super::holes::Read;
 use super::recent::{ReadFact, Span, Unread};
 use super::*;
 
@@ -9,41 +10,26 @@ impl Deliverer {
     pub(super) fn take_events(&mut self, events: Vec<ReadEvent>, durable: LogPos) {
         self.finder.follow(&self.latch);
         let found = self.finder.apply(&events, durable);
+        self.latch.narrow(&self.finder.take_ended());
+        self.latch.note_holes(&events);
         if !found.is_empty() {
             self.latch.note(&found);
         }
-        for e in events {
-            match e {
-                ReadEvent::Batch(b) => self.pending.push_back(b),
-                ReadEvent::Void { above, .. } => self.void(above),
-                // A region below the mark: the writer's next start records the loss; positions in it are never
-                // delivered.
-                ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption {
-                    file_id, region, ..
-                } => {
-                    self.stats.corruptions += 1;
-                    self.damaged.insert(file_id, region.start, region.end);
-                    self.gate_starts_void();
-                }
-            }
-        }
+        self.queue_events(events);
     }
 
     /// Takes the batches acknowledged since the last call, up to the turn's [`Bound`].
     pub(crate) fn pump(&mut self, ctx: &Ctx<'_>) {
         // Ranges found lost before the batches are taken apply to them, wherever and whenever they are read back.
         self.forget_latched();
-        let Some(r) = self.reader.get_mut().as_mut() else {
+        if self.reader.get_mut().is_none() {
             return;
-        };
-        // A refresh that fails changes nothing the reader holds; the next one reads it again. It is counted.
-        match read_new(r, ctx.watch.map(|w| w.stats().durable)) {
-            Ok(Some(u)) => self.take_events(u.events, u.state.durable),
-            Ok(None) => {}
-            Err(_) => self.stats.refresh_errors += 1,
         }
+        self.take_recorded(self.head);
+        self.read_own(ctx);
         self.take_pending(ctx);
+        self.take_recorded(self.head);
+        self.wake_waiting(ctx);
         self.forget_latched();
         self.gate_starts_due(ctx);
         self.gate_timers(ctx);
@@ -189,9 +175,10 @@ impl Deliverer {
             // Of a log rewritten since, or no longer adjoining what is kept, it is dropped and asked for again.
             let stands = job.at == at
                 && job.voids == self.voids
+                && job.seen == self.ranges_seen()
                 && (!job.restore || (fits && job.end == self.items_from));
             match got {
-                Err(Unread::Failed) => return Err(Unread::Failed),
+                Err(e @ Unread::Failed(_)) => return Err(e),
                 Err(e) if stands => return Err(e),
                 Ok(read) if stands => return Ok(self.install(&job, read)),
                 _ => {}
@@ -216,27 +203,32 @@ impl Deliverer {
         Ok(Catch::Read(self.read_job(at, end, false)))
     }
 
-    /// Takes in the records of a read: its facts, and the entries of the same positions.
+    /// Takes in the records of a read: its facts, and the entries of the same positions. Of one that a hole ended, the
+    /// records below the hole are held beside the kept ones.
     pub(super) fn install(&mut self, job: &Job, read: Span<ReadFact>) -> Catch {
         let Span {
             mut facts,
             commits,
             after,
+            until,
         } = read;
         // Committed since it was asked for, so perhaps not taken yet, nor its entries: the next read covers them.
         facts.retain(|(s, ..)| s.position <= job.head);
-        if job.restore {
+        if job.restore && until.is_none() {
             self.restore(job.at, facts, commits);
             return Catch::Held;
         }
-        // The commit times of a chunk are left out of the index, which would have a gap up to the batches it holds.
+        // Without the batch ends, which only a gate's replay reads, from the kept records.
         let mut side: BTreeMap<LogPos, Rec> = self
             .entries
-            .range(job.at..job.end)
+            .range(job.at..until.unwrap_or(job.end))
             .map(|(p, e)| (*p, Rec::Entry(e.clone())))
             .collect();
         side.extend(facts.into_iter().map(fact_rec));
         self.note_held(side.len());
+        if let Some(hole) = until {
+            return Catch::Side((side, before(hole).min(job.head)));
+        }
         // Where nothing of `at`'s generation is left from `end`, the read covers the rest of it, and the next starts at
         // the first position of the generation that follows.
         let mut entries = self.entries.range(job.end..);
@@ -271,26 +263,42 @@ impl Deliverer {
     }
 
     /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts, read in the
-    /// caller's turn. A read of the log that fails changes nothing and is counted (`refresh_errors`).
-    pub(super) fn restore_items(&mut self, at: LogPos, ctx: &Ctx<'_>) -> Result<(), Unread> {
+    /// caller's turn. A read of the log that fails changes nothing and is counted (`refresh_errors`). Returns whether
+    /// they are held: not where a hole lies between.
+    pub(super) fn restore_items(&mut self, at: LogPos, ctx: &Ctx<'_>) -> Result<bool, Unread> {
         if at >= self.items_from {
-            return Ok(());
+            return Ok(true);
         }
-        let Span { facts, commits, .. } = self
-            .facts_between(at, self.items_from, ctx)
-            .inspect_err(|e| self.stats.refresh_errors += u64::from(*e == Unread::Failed))?;
-        self.restore(at, facts, commits);
-        Ok(())
+        let read = self.facts_between(at, self.items_from, ctx);
+        self.note_catch_up(read.as_ref().err(), ctx);
+        let read = read?;
+        if read.until.is_some() {
+            return Ok(false);
+        }
+        self.restore(at, read.facts, read.commits);
+        Ok(true)
     }
 
-    /// Keeps the entries and `facts` from `at` up to the records kept.
+    /// Notes how a catch-up's read of the log ended.
+    pub(super) fn note_catch_up(&mut self, e: Option<&Unread>, ctx: &Ctx<'_>) {
+        let failed = match e {
+            Some(Unread::Failed(file_id)) => Some(*file_id),
+            _ => None,
+        };
+        self.stats.refresh_errors += u64::from(failed.is_some());
+        self.note_read(Read::CatchUp, failed, ctx);
+    }
+
+    /// Keeps the entries, `facts` and batch ends from `at` up to the records kept.
     fn restore(&mut self, at: LogPos, facts: Vec<ReadFact>, commits: Vec<(LogPos, i64)>) {
-        // The index holds every batch from the lowest it has to the head, those of `items_from` on among them.
-        self.index.take_commits(commits);
-        let entries = self.entries.range(at..self.items_from);
+        let from = self.items_from;
+        let entries = self.entries.range(at..from);
         self.items
             .extend(entries.map(|(p, e)| (*p, Rec::Entry(e.clone()))));
         self.items.extend(facts.into_iter().map(fact_rec));
+        for (p, t) in commits.into_iter().filter(|(p, _)| *p < from) {
+            self.items.entry(p).or_insert(Rec::End(t));
+        }
         self.items_from = at;
         self.note_held(0);
     }
@@ -298,6 +306,7 @@ impl Deliverer {
     pub(super) fn void(&mut self, above: LogPos) {
         self.voids += 1;
         self.pending.retain(|b| b.last <= above);
+        self.void_holes(above);
         self.index.apply(
             &[ReadEvent::Void {
                 above,
@@ -331,6 +340,7 @@ impl Deliverer {
         ctx: &Ctx<'_>,
         read: &mut HashMap<crate::durable::history::Key, (Vec<kvik_log::reader::FoundFact>, bool)>,
     ) {
+        self.before_batch(b.first);
         self.index.batch(&b);
         // Versioned facts below the recent window: their keys' earlier facts are read from the log, once per pass.
         let mut keys: Vec<crate::durable::history::Key> = b
@@ -506,6 +516,9 @@ impl Deliverer {
                 }
                 _ => {}
             }
+        }
+        if !self.loading && !self.items.contains_key(&b.last) {
+            self.hold(b.last, Rec::End(commit));
         }
         self.head = self.head.max(b.last);
         self.last_commit_time = self.last_commit_time.max(commit);

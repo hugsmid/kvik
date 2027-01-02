@@ -6,6 +6,7 @@ use super::copy_histories::{Op, restored, run};
 use super::histories::{Cover, Op as Fault, World};
 use super::seen::{Finding, Name};
 use super::*;
+use crate::durable::repair::copy::CopyAnswer;
 use crate::durable::repair_copy::COPY_WAIT;
 
 /// The third file with a range of its own.
@@ -204,9 +205,9 @@ fn lost_on_the_store(p: &mut Pair, role: usize) {
     p.copies.as_ref().unwrap().refresh(&p.w);
 }
 
-/// Q-13131, on the store alone.
+/// Q-13131 (a), on the store alone.
 #[test]
-fn a_damaged_file_whose_object_is_gone_holds_up_the_upload_behind_it() {
+fn a_damaged_file_whose_object_is_gone_stays_owed_and_holds_up_no_upload_behind_it() {
     let mut p = Pair::new(Base::Copied, RepairConfig::default());
     let mut copies = p.copies.take().unwrap();
     let files = [ONE, TWO].map(|r| p.file_ref(r));
@@ -223,7 +224,8 @@ fn a_damaged_file_whose_object_is_gone_holds_up_the_upload_behind_it() {
     for _ in 0..3 {
         p.clock.advance(MIN);
         assert_eq!(copies.upload(&p.w), Some(files[0]));
-        assert!(!copies.bucket.holds(&copies.key(files[1])));
+        assert!(copies.bucket.holds(&copies.key(files[1])));
+        assert!(!copies.bucket.holds(&copies.key(files[0])));
     }
 }
 
@@ -344,4 +346,14 @@ fn a_loss_whose_finding_was_seen_first_is_gone_once_the_copy_is_back() {
     p.tasks.repair_turn();
     p.w.tick();
     assert_eq!(p.w.losses(), []);
+}
+
+/// Q-13121: no backup is attached to the start, which has the manifest alone to know of one.
+#[test]
+fn a_store_with_a_backup_that_starts_read_only_still_expects_a_copy() {
+    let mut p = World::new(Base::Copied).p;
+    p.bucket = None;
+    p.start_read_only();
+    let answer = p.w.driver.copy_answer(p.file_ref(THREE));
+    assert_eq!(answer, CopyAnswer::MayCome);
 }

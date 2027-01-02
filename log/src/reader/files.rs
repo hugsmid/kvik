@@ -23,9 +23,26 @@ pub(super) struct HeldSegment {
 }
 
 impl LogReader {
-    /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`].
+    /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`] where it can tell that its
+    /// file was removed.
     pub(super) fn read_mark(&self) -> Result<MarkSlot, ReaderError> {
+        self.of_generation(self.read_mark_any()?)
+    }
+
+    /// [`LogReader::read_mark`] whatever the mark's generation.
+    pub(super) fn read_mark_any(&self) -> Result<MarkSlot, ReaderError> {
         self.not_older(|| self.read_mark_tries(MARK_RETRIES + 1))
+    }
+
+    /// `m`, unless it is of another generation than the reader's restored ends were read for.
+    fn of_generation(&self, m: MarkSlot) -> Result<MarkSlot, ReaderError> {
+        match self.cfg.generation {
+            Some(held) if held != m.generation => Err(ReaderError::OtherGeneration {
+                held,
+                found: m.generation,
+            }),
+            _ => Ok(m),
+        }
     }
 
     /// [`LogReader::read_mark`] with at most `tries` reads (`format.md` A.10: 8 more after the first).
@@ -35,7 +52,9 @@ impl LogReader {
             let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
                 Ok(f) => {
                     let b = read_upto(&*f, MARK_LEN).map_err(io_err(&path))?;
-                    *self.mark_file.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+                    let told = *self.tells_removed.get_or_init(|| f.linked().is_ok());
+                    let kept = told.then_some(f);
+                    *self.mark_file.lock().unwrap_or_else(|e| e.into_inner()) = kept;
                     b
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -54,6 +73,11 @@ impl LogReader {
     /// design's section 3.1; the mark is written in place, `format.md` A.10); by path when there is none or it does
     /// not give a valid mark. A full refresh opens it by path again, so a replaced file is followed within one.
     pub(super) fn read_mark_held(&self) -> Result<MarkSlot, ReaderError> {
+        self.of_generation(self.read_mark_held_any()?)
+    }
+
+    /// [`LogReader::read_mark_held`] whatever the mark's generation.
+    pub(super) fn read_mark_held_any(&self) -> Result<MarkSlot, ReaderError> {
         self.not_older(|| {
             let bytes = {
                 let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
@@ -98,11 +122,10 @@ impl LogReader {
         Ok(m)
     }
 
-    /// Whether the mark's kept handle is of a file that no longer has a name.
+    /// Whether the mark's kept handle is of a file that no longer has a name, or there is none.
     pub(super) fn mark_unlinked(&self) -> bool {
         let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
-        held.as_deref()
-            .is_some_and(|f| !f.linked().unwrap_or(false))
+        held.as_deref().is_none_or(|f| !f.linked().unwrap_or(false))
     }
 
     /// The bytes of the sealed segments the reader reads from where it starts. Placed by [`LogReader::start_after`]:

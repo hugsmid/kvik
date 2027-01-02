@@ -151,7 +151,8 @@ impl Sources {
                 c.start_unreadable.clone(),
             )
         };
-        for file_id in unreadable {
+        // Holes, until the records speak for them (Q-13018).
+        for file_id in unreadable.into_iter().chain(r.latch.unreadable_holes()) {
             let u = Reason::SegmentUnreadable { file_id };
             if !out.contains(&u) {
                 out.push(u);
@@ -192,7 +193,8 @@ impl Sources {
         let recorded = self.damaged.as_ref();
         let recorded = recorded.map(|d| lock(d).reasons(attached, &r.latch));
         let checked = self.scrub.as_ref().map(|s| s.reasons());
-        for r in recorded.into_iter().chain(checked).flatten() {
+        let absent = Some(self.backup.absent());
+        for r in recorded.into_iter().chain(checked).chain(absent).flatten() {
             if !out.contains(&r) {
                 out.push(r);
             }

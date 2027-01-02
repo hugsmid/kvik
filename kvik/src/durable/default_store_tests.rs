@@ -466,7 +466,8 @@ fn a_reader_holding_a_cut_keeps_its_segments_and_merged_inputs_until_its_lease_e
         }
     }
     let since = Duration::from_nanos((w.clock.wall().0 - merged.unwrap()) as u64);
-    w.clock.advance((DAY * 7).saturating_sub(since + RETRY * 3));
+    // The merge is known to a pass of five retries: three at least are left before the release is due.
+    w.clock.advance((DAY * 7).saturating_sub(since + RETRY * 8));
     let files = |s: &Store| -> Vec<FileRef> {
         catalogue(s)
             .live()
@@ -485,6 +486,11 @@ fn a_reader_holding_a_cut_keeps_its_segments_and_merged_inputs_until_its_lease_e
     let (before, segments, inputs) = (all(), w.segments("default/cut"), files(&s));
     assert_eq!(before.len(), 48);
     assert_eq!(s.stats().maintenance.released_segments, 0);
+    let recorded = catalogue(&s).released().len();
+    assert_eq!(
+        recorded, 0,
+        "the release holds for no cut taken after its record"
+    );
     let mut waited = false;
     // Within the reader's `cut_max_age` of half an hour.
     for _ in 0..5 {

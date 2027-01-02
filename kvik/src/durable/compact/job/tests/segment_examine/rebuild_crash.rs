@@ -83,7 +83,10 @@ fn crashed(base: &Rig, id: &[u8; 16], d: &FileDescription, old: &[u8], n: usize)
         let kept = r.dir.join(LOG_DIR).join(&names(&r, d)[0]);
         assert_eq!(r.fs.read(&kept).unwrap(), old, "after {n}");
     }
-    let w = r.open(Job::ReleaseOff);
+    let w = match n % 3 {
+        0 => r.open(Job::ReleaseOff),
+        _ => r.open_rebooted(Job::ReleaseOff),
+    };
     // Under an hour in all, or a merge falls due beside the shutdown; ever slower, so that some are left for a back-off
     // met late.
     let (start, mut moved) = (Instant::now(), 0);

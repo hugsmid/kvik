@@ -72,39 +72,43 @@ rest_tests() {
     done
 }
 
+# Runs every test binary whatever one before it gives, and fails if any did.
+tests() { cargo test --locked --no-fail-fast "$@"; }
+
 run_kvik() {
-    local t part=$1 args=(-p kvik)
+    local t red=0 part=$1 args=(-p kvik)
     shift
     args+=("$@")
     case $part in
     a)
-        cargo test --locked "${args[@]}" --lib -- durable::read::
+        tests "${args[@]}" --lib -- durable::read:: || red=1
         for t in $PART_A_TESTS; do args+=(--test "$t"); done
-        cargo test --locked "${args[@]}"
+        tests "${args[@]}" || red=1
         ;;
     b)
-        cargo test --locked "${args[@]}" --lib -- durable::compact::
+        tests "${args[@]}" --lib -- durable::compact:: || red=1
         for t in $PART_B_TESTS; do args+=(--test "$t"); done
-        cargo test --locked "${args[@]}"
+        tests "${args[@]}" || red=1
         ;;
     c)
-        cargo test --locked "${args[@]}" --lib -- --skip durable::read:: --skip durable::compact:: \
-            --skip durable::tree::
+        tests "${args[@]}" --lib -- --skip durable::read:: --skip durable::compact:: \
+            --skip durable::tree:: || red=1
         ;;
     d)
-        cargo test --locked "${args[@]}" --lib -- durable::tree::
+        tests "${args[@]}" --lib -- durable::tree:: || red=1
         ;;
     e)
-        cargo test --locked "${args[@]}" --doc
+        tests "${args[@]}" --doc || red=1
         for t in $(rest_tests); do args+=(--test "$t"); done
-        cargo test --locked "${args[@]}"
+        tests "${args[@]}" || red=1
         ;;
     f)
         for t in $PART_F_TESTS; do args+=(--test "$t"); done
-        cargo test --locked "${args[@]}"
+        tests "${args[@]}" || red=1
         ;;
     *) echo "unknown kvik part: $part" >&2; exit 2 ;;
     esac
+    return "$red"
 }
 
 package_of() { sed -n 's/^name = "\(.*\)"$/\1/p' "$1/Cargo.toml" | head -n 1; }
@@ -145,7 +149,7 @@ run)
     args=()
     if [[ $crates == kvik#* ]]; then run_kvik "${crates#kvik#}" "${@:3}"; exit; fi
     for c in $crates; do args+=(-p "$(package_of "$c")"); done
-    cargo test --locked "${args[@]}"
+    tests "${args[@]}"
     ;;
 *)
     sed -n '4,7s/^#  *//p' "$0" >&2

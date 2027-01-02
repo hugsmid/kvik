@@ -78,6 +78,9 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
     assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
         SinkError::Transient { reason: "x".into() }
     ))));
+    assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
+        SinkError::ChecksumMissing { key: "k".into() }
+    ))));
 }
 
 /// Steps in order, each with the `failing_since` its `progress` then reports; then `Held` for good.

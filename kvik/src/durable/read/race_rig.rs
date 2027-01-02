@@ -5,6 +5,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake};
+use std::time::{Duration, Instant};
 
 use crate::env::{DirEntry, Env, Fs, FsFile, ManualClock, MemFs, OpenMode};
 use crate::series::{Kind, SeriesSpec, ValueType};
@@ -13,7 +14,7 @@ use crate::types::{Reading, SeriesId, Value};
 use crate::{Store, StoreConfig};
 
 pub(crate) const T0: i64 = 1_767_225_600_000_000_000;
-const SEAL: std::time::Duration = std::time::Duration::from_millis(20);
+const SEAL: Duration = Duration::from_millis(20);
 
 /// One fault served by the next listing of a `log` directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,6 +120,15 @@ impl Fs for RaceFs {
     }
 }
 
+/// The stems of the sealed segments under `dir`; no listing is counted or faulted.
+fn sealed(fs: &RaceFs, dir: &str) -> Vec<String> {
+    let log = Path::new(dir).join(kvik_log::store::LOG_DIR);
+    let names = fs.inner.read_dir(&log).unwrap().into_iter();
+    names
+        .filter_map(|e| e.name.strip_suffix(".kvl").map(str::to_owned))
+        .collect()
+}
+
 /// A shut-down store of one series and `facts` facts on a [`RaceFs`].
 pub(crate) struct RaceRig {
     pub(crate) dir: PathBuf,
@@ -156,8 +166,13 @@ impl RaceRig {
         let series = block_on(store.define_series(spec)).unwrap();
         for k in 1..=facts {
             let r = Reading::new(series, Timestamp(T0 + k), Value::F64(k as f64));
+            let before = sealed(&fs, dir).len();
             block_on(store.emit(&[r])).unwrap();
-            std::thread::sleep(SEAL * 3);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while sealed(&fs, dir).len() == before {
+                assert!(Instant::now() < deadline, "no segment was sealed");
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
         block_on(store.shutdown()).unwrap();
         RaceRig {
@@ -199,15 +214,7 @@ mod tests {
     #[test]
     fn a_segment_sealed_while_listed_is_read_under_its_new_name() {
         let rig = RaceRig::new("/race-sealed-listed", 8);
-        let log = rig.dir.join(kvik_log::store::LOG_DIR);
-        let sealed: Vec<String> = rig
-            .fs
-            .inner
-            .read_dir(&log)
-            .unwrap()
-            .into_iter()
-            .filter_map(|e| e.name.strip_suffix(".kvl").map(str::to_owned))
-            .collect();
+        let sealed = sealed(&rig.fs, "/race-sealed-listed");
         assert!(sealed.len() >= 3, "{sealed:?}");
         let r = Reader::open(ReaderConfig::new(&rig.dir).env(rig.env.clone())).unwrap();
         r.refresh().unwrap();

@@ -36,7 +36,6 @@ use std::time::Duration;
 use kvik_log::block::MAX_BLOCK_FILE;
 use kvik_log::fs::{Fs, OpenMode, is_sharing_error};
 use kvik_log::header::FileHeader;
-use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
@@ -48,9 +47,10 @@ pub use rebuild::{Rebuild, Runs, backfill_cover, rollup_entries, series_entries}
 pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, SeriesAt, WORK_MEMORY};
 
 use crate::frame::EncodeError;
+use crate::left_out::LeftOut;
 use crate::level::{LEVELS, Level, day_of};
 use crate::part::{self, Class, Entry, Part, Run};
-use crate::root::{self, Covered, PartRef, Root, lost_at};
+use crate::root::{self, Covered, PartRef, Root};
 use crate::set::DAY;
 
 /// The tree's directory under the store directory (section 3).
@@ -157,8 +157,9 @@ pub struct Opening<'a> {
     pub now: Duration,
     /// This start's reset, if the log's start wrote or adopted a recovery entry.
     pub reset_after: Option<PriorReset>,
-    /// The manifest's lost ranges, those this start recorded among them, less those the caller has read whole (T.12).
-    pub lost: &'a [LostRange],
+    /// What nodes written now would leave out: the manifest's lost ranges, those this start recorded among them, and
+    /// the losses found, less what the caller has read whole (T.12).
+    pub lost: &'a LeftOut,
     /// The log may have released a segment, ever: a root that is not [`Root::checked`] is then discarded (T.12).
     pub released: bool,
 }
@@ -195,9 +196,8 @@ pub struct TreeFiles {
     dir: PathBuf,
     id: Identity,
     root: Root,
-    /// The lost ranges as `root` was last compared with them; the facts of the next root are read at a cut
-    /// that has these.
-    lost: Vec<LostRange>,
+    /// What is left out, as `root` was last compared with it: the facts of the next root are read without it.
+    lost: LeftOut,
     /// The root before `root`, on disk; its live parts are kept with the current root's (T6).
     prev: Option<Root>,
     /// The next root `seq` and part `file_id`: past every name renamed, even by a failed job (T6).
@@ -232,11 +232,11 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
 
 impl TreeFiles {
     /// Starts on the files under `store_dir` (section 5 Start): removes temporary files, continues from the newest
-    /// root that decodes, is named by its own `seq`, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
-    /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
-    /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
-    /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose count of lost ranges is
-    /// not that of `at.lost` (Q-13286), with another loss below its K (`lost_below`), or not checked over a log that
+    /// root that decodes, is named by its own `seq`, is of `id` (or of the stamp before `reset_after` with K at or
+    /// below it, then republished under `id`'s, Q-12457), names its parts at their lengths and has K at or below
+    /// `mark`; removes parts neither that root nor the one before it lists, and older roots. With no root, the tree
+    /// starts empty, covering everything when `fresh` (the store holds no fact) and nothing otherwise. A root whose nodes do not leave out
+    /// what `at.lost` says (Q-13286), with another loss below its K (`lost_below`), or not checked over a log that
     /// has released (`at.released`), is replaced at once by a root that raises the global floor and covers nothing
     /// (Q-1429).
     pub fn start(
@@ -350,7 +350,7 @@ impl TreeFiles {
             header: FileHeader::new(root::KIND, id.generation, max_seq, wall, id.store_id),
             seq: max_seq,
             checkpoint: Position::default(),
-            lost: lost_at(lost, Position::default()),
+            lost: lost.hash_at(Position::default()),
             reset: id.reset,
             next_file_id: max_file + 1,
             floor: 0,
@@ -372,7 +372,7 @@ impl TreeFiles {
             dir,
             id,
             root,
-            lost: lost.to_vec(),
+            lost: lost.clone(),
             prev,
             unlinked: BTreeSet::new(),
             grace: GRACE,
@@ -380,7 +380,7 @@ impl TreeFiles {
         let k = files.root.checkpoint;
         let unchecked = released && !files.root.checked();
         if report.continued.is_some()
-            && (unchecked || files.root.lost != lost_at(lost, k) || lost_below(k))
+            && (unchecked || files.root.lost != lost.hash_at(k) || lost_below(k))
         {
             files.discard(wall, now)?;
             report.discarded = true;
@@ -498,7 +498,7 @@ impl TreeFiles {
     ) -> Root {
         let mut next = self.root.clone();
         next.checkpoint = k;
-        next.lost = lost_at(&self.lost, k);
+        next.lost = self.lost.hash_at(k);
         for &series in rebuilding {
             let open = root::Floor {
                 series,
@@ -572,34 +572,34 @@ impl TreeFiles {
         f
     }
 
-    /// Takes `lost`, the lost ranges the caller counts (T.12) at the cut the next root's facts are read at, before any
-    /// is read. The tree is discarded when its root was folded without other losses at or below K (Q-13286), or when
-    /// `also`; true then, and when an empty tree's count changed: nothing read before this call may enter the next
-    /// root. On an error before the discarding root is on disk the old ranges are kept, so the next call discards.
+    /// Takes `lost`, what the facts of the next root leave out (T.12), before any is read. The tree is discarded when
+    /// its root was folded without other losses at or below K (Q-13286), or when `also`; true then, and when what an
+    /// empty tree leaves out changed: nothing read before this call may enter the next root. On an error before the
+    /// discarding root is on disk the old set is kept, so the next call discards.
     pub fn meet_losses(
         &mut self,
-        lost: &[LostRange],
+        lost: &LeftOut,
         also: bool,
         wall: i64,
         now: Duration,
     ) -> Result<bool, WriteError> {
-        let count = lost_at(lost, self.root.checkpoint);
-        let changed = count != self.root.lost;
+        let hash = lost.hash_at(self.root.checkpoint);
+        let changed = hash != self.root.lost;
         if self.root.parts.is_empty() && self.root.covered.is_empty() {
-            self.root.lost = count;
+            self.root.lost = hash;
         } else if changed || also {
-            self.discard_at(count, wall, now)?;
-            self.lost = lost.to_vec();
+            self.discard_at(hash, wall, now)?;
+            self.lost = lost.clone();
             return Ok(true);
         }
-        self.lost = lost.to_vec();
+        self.lost = lost.clone();
         Ok(changed)
     }
 
     /// Raises the global floor to the next root's `seq`, retires every live part and covers nothing: the tree is
     /// rebuilt and reads take facts meanwhile (section 5 Start, Q-1429).
     pub fn discard(&mut self, wall: i64, now: Duration) -> Result<(), WriteError> {
-        self.discard_at(lost_at(&self.lost, self.root.checkpoint), wall, now)
+        self.discard_at(self.lost.hash_at(self.root.checkpoint), wall, now)
     }
 
     fn discard_at(&mut self, lost: u32, wall: i64, now: Duration) -> Result<(), WriteError> {

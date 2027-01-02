@@ -31,6 +31,8 @@ pub(crate) struct Job {
     pub(super) head: LogPos,
     /// [`Deliverer::void`] calls until then.
     pub(super) voids: u64,
+    /// [`Deliverer::ranges_seen`] then.
+    pub(super) seen: usize,
     store_id: [u8; 16],
     past: Option<(u32, u64)>,
     damaged: Regions,
@@ -57,6 +59,7 @@ impl Job {
         let got = read_facts(
             (dir, env, &self.store_id),
             (self.at, self.end),
+            (&self.latch, self.seen),
             &mut |file_id, start, end| {
                 if !self.damaged.covers(file_id, start, end) {
                     met.push((file_id, start, end));
@@ -109,6 +112,7 @@ impl Deliverer {
             restore,
             head: self.head,
             voids: self.voids,
+            seen: self.ranges_seen(),
             store_id: self.store_id,
             past: self.past,
             damaged: self.damaged.clone(),
@@ -117,9 +121,9 @@ impl Deliverer {
     }
 
     /// Counts a read made, whether or not its records are then used.
-    fn note_read(&mut self, read: &ReadBack) {
+    fn count_read(&mut self, read: &ReadBack, ctx: &Ctx<'_>) {
         self.slow.set(self.slow.get() + read.reads);
-        self.stats.refresh_errors += u64::from(matches!(read.got, Err(Unread::Failed)));
+        self.note_catch_up(read.got.as_ref().err(), ctx);
         for &(file_id, start, end) in &read.met {
             self.note_unread(file_id, start, end);
         }
@@ -156,7 +160,7 @@ impl Hub {
         let one = lock(&self.reading);
         let read = job.run(self.dir(), self.env());
         let r = self.run_quiet(|d, c| {
-            d.note_read(&read);
+            d.count_read(&read, c);
             f(d, read, c)
         });
         // No waker runs under it.

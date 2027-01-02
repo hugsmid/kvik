@@ -18,6 +18,7 @@ impl SealHook for Current {
             through: limit,
             judged_at: written_at,
             entries: Vec::new(),
+            lost: None,
         })
     }
 }

@@ -89,3 +89,27 @@ Targets (one series ≤ 10 ms warm; every series a call each ≤ 400 ms) are met
 quarter-hours, path unchanged) read the same bytes before and after. Their warm times varied more between runs
 than between builds: run with no day charts, the year chart was 62 to 115 ms warm on base and 87 to 96 ms on
 head, and the process peak 64 MiB on base and 50 MiB on head.
+
+## A tree many small segments behind (Q-13735)
+
+A reader's stretch was bounded by 2^20 positions only. At a reading a minute that is weeks of log in thousands of
+sealed segments, all of which a new reader opened before its first chart. A tree with more than 64 sealed segments
+above its checkpoint is now passed over.
+
+- Store: 38 gauges, a reading a minute for 10 days, a segment about every 5 minutes, compaction on and the log kept:
+  4,937 sealed segments. The tree was on for the first day and off for the rest, so 4,573 of them lie above its checkpoint.
+  "No tree" is a copy with the files under `tree/` removed.
+- Read: one `buckets_of` call for the last day of every series on a new `Reader`, timed from after its open. The guest's
+  page cache was dropped before each open, in the same way for every row; the host's cannot be. Median of 8, two rounds,
+  the builds and stores in turn, in one container with four cores. The program is not in the repository.
+- Before is the commit this change is based on.
+
+| Chart | Tree | Before, ms | After, ms |
+|---|---|---:|---:|
+| a day at 15 min | 4,573 segments behind | 431, 405 | 63, 63 |
+| | none | 68, 65 | 66, 67 |
+| a day at 10 min | 4,573 segments behind | 462, 418 | 79, 72 |
+| | none | 71, 70 | 72, 71 |
+
+With the stale tree a chart now takes 0.95 to 1.10 times as long as with none; before, 6.0 to 6.5 times. The second read
+of a reader is much the same in every row (28 to 39 ms): once read, the stretch was kept.

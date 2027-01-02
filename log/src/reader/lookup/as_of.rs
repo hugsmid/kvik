@@ -5,6 +5,7 @@ use super::gaps::{Gaps, Left};
 use super::plan::past_mark;
 use super::slots::{Seen, Step};
 use super::*;
+use crate::mark::MarkSlot;
 use crate::reader::commits::{AsOf, CommitFind, Said};
 
 impl LogReader {
@@ -74,6 +75,12 @@ impl LogReader {
                 }
                 Said::Later => {}
                 Said::Unread if self.slot_there(slot, &Seen::none()) => {
+                    // One that is back above it may decide, and the summary lacks it.
+                    if !self.judge_above(n.file_id, asked, &seen, &mut out)?
+                        || self.back_at_a_bottom(&mark, &seen.tail)?
+                    {
+                        return Ok(None);
+                    }
                     out.complete = false;
                     return Ok(Some(out));
                 }
@@ -85,6 +92,13 @@ impl LogReader {
                     }
                     Left::Forgotten => {}
                     Left::Below(_) | Left::Stays => {
+                        // Also one below it that is back, by which its loss may be judged (Q-13864).
+                        let from = self.kept_below(n.file_id).map_or(0, |b| b.file_id);
+                        if !self.judge_above(from, asked, &seen, &mut out)?
+                            || self.back_at_a_bottom(&mark, &seen.tail)?
+                        {
+                            return Ok(None);
+                        }
                         out.complete = false;
                         return Ok(Some(out));
                     }
@@ -99,21 +113,69 @@ impl LogReader {
         }
         // A segment missing above the one that decides may hold a later position.
         let above = from.map_or(0, |n| n.file_id);
-        match self.judge_slots(&mark, asked.lost, above, None, &seen)? {
-            Gaps::Explained => {}
-            Gaps::Stand => out.complete = false,
-            Gaps::Again => {
-                self.caches.drop_slots();
-                return Ok(None);
-            }
-            Gaps::GivenUp => return Ok(None),
+        if !self.judge_above(above, asked, &seen, &mut out)? {
+            return Ok(None);
         }
-        self.learn_released_since(&mark)?;
         let held = |r: &LogReader, id| r.holds_slot(id, &seen.tail);
         out.released = match from {
             Some(n) => self.released_past(n, None, &held),
             None => self.released_of(self.lowest(&mark, &seen.tail), None, &held),
         };
         Ok(Some(out))
+    }
+
+    /// Whether a segment that the summary lacks is there just below the lowest one it or `tail` holds of a generation: no
+    /// gap is noted between generations (Q-13864). The summary is then given up.
+    fn back_at_a_bottom(
+        &mut self,
+        mark: &MarkSlot,
+        tail: &[SegmentName],
+    ) -> Result<bool, ReaderError> {
+        for n in self.lows(tail) {
+            let below = self.caches.spans().and_then(|s| {
+                let at = s.slot_of(n.file_id).unwrap_or(s.slots());
+                s.name(s.neighbours(at).0?)
+            });
+            // None where it is the lowest of all: what is below the summary is not asked for here.
+            let Some(below) = below.filter(|_| !past_mark(&n, mark)) else {
+                continue;
+            };
+            if self.back_between(&[below, n])? {
+                self.caches.drop_slots();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Judges what is missing after segment `above`; `false` if the summary, given up then, lacks one that is there.
+    fn judge_above(
+        &mut self,
+        above: u64,
+        asked: &AsOf<'_>,
+        seen: &Seen,
+        out: &mut CommitFind,
+    ) -> Result<bool, ReaderError> {
+        match self.judge_slots(&asked.mark, asked.lost, above, None, seen, &mut out.hole)? {
+            Gaps::Explained => {}
+            Gaps::Stand => out.complete = false,
+            Gaps::Again => {
+                self.caches.drop_slots();
+                return Ok(false);
+            }
+            Gaps::GivenUp => return Ok(false),
+        }
+        self.learn_released_since(&asked.mark)?;
+        let mut ends = self.verified.all_scanned();
+        ends.retain(|e| e.1 >= above);
+        for pair in self.end_pairs(&ends, &seen.tail) {
+            let whole = out.complete;
+            self.judge_as_of(&pair, asked, out)?;
+            if whole && !out.complete && self.back_between(&pair)? {
+                self.caches.drop_slots();
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }

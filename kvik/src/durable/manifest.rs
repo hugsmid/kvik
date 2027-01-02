@@ -19,10 +19,11 @@ use kvik_files::record::Body;
 use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
 use kvik_log::store::{LEASES_DIR, MANIFEST};
-use kvik_log::writer::{Fault as LogFault, FaultOp};
+use kvik_log::writer::{Fault as LogFault, FaultOp, Position as LogPos};
 
 use super::compact::{Output, PublishError, clean_data, publish, retiring};
 use super::lock;
+use super::loss::Latch;
 
 /// The synced mark as `(generation, sequence)`.
 pub(crate) type MarkSource = Box<dyn Fn() -> RecordPosition + Send>;
@@ -77,6 +78,13 @@ impl Hold {
     }
 }
 
+pub(crate) fn log_pos((generation, sequence): RecordPosition) -> LogPos {
+    LogPos {
+        generation,
+        sequence,
+    }
+}
+
 /// The highest position `body` names, if any (M-2).
 pub(crate) fn highest_named(body: &Body) -> Option<RecordPosition> {
     let ranges = |d: &[kvik_files::desc::FileDescription]| {
@@ -113,6 +121,8 @@ pub(crate) struct StoreManifest {
     rebuilds: Arc<Mutex<Rebuilds>>,
     /// The damaged segments health names, refreshed with `acks`.
     damaged: Arc<Mutex<DamagedSegments>>,
+    /// Told of each lost range recorded.
+    latch: Arc<Latch>,
 }
 
 /// The rebuilds the catalogue holds, for health and stats (restore design Amendment 3 C.2 step 6).
@@ -127,16 +137,15 @@ pub(crate) struct Rebuilds {
 }
 
 impl Rebuilds {
-    fn of(a: &Appender) -> Self {
-        let c = a.catalogue();
+    fn of(c: &Catalogue, holds: bool) -> Self {
         Self {
             unacknowledged: c
                 .rebuilds()
                 .filter(|r| !r.acknowledged)
                 .max_by_key(|r| r.epoch)
-                .map(|r| (r.identity_epoch, a.holds())),
+                .map(|r| (r.identity_epoch, holds)),
             count: c.rebuilds().count() as u64,
-            holds: a.holds(),
+            holds,
         }
     }
 }
@@ -153,9 +162,16 @@ impl StoreManifest {
     /// Appends `body` and syncs it; refused when it names a position above the synced mark (M-2).
     pub(crate) fn append(&mut self, body: Body, written_at: i64) -> Result<u64, DriveError> {
         self.check_mark(&body)?;
+        let lost = match &body {
+            Body::LostRange(l) => Some((log_pos(l.first), log_pos(l.last))),
+            _ => None,
+        };
         let r = self.appender.append(body, written_at);
         let epoch = self.on_result(r)?;
         self.published.announce(epoch);
+        if let Some((first, last)) = lost {
+            self.latch.note_recorded(first, last);
+        }
         Ok(epoch)
     }
 
@@ -188,6 +204,7 @@ impl StoreManifest {
         let Some(e) = c
             .file(f)
             .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash == hash)
+            .filter(|_| !c.released().contains_key(&f))
         else {
             return Ok(None);
         };
@@ -386,12 +403,13 @@ impl Drop for Driver {
     fn drop(&mut self) {
         if let Some(m) = self.manifest.take() {
             *lock(&m.acks) = super::acks::Acks::of(m.appender.catalogue());
-            *lock(&m.rebuilds) = Rebuilds::of(&m.appender);
+            *lock(&m.rebuilds) = Rebuilds::of(m.appender.catalogue(), m.appender.holds());
             *lock(&m.damaged) = DamagedSegments::of(m.appender.catalogue());
             let last = m.appender.catalogue().last_epoch();
             *lock(&self.slot.state) = State::Free(m);
             self.slot.freed.notify_all();
-            if self.slot.epoch.swap(last, Ordering::SeqCst) != last {
+            // The next driver may have given the slot back already, with a later epoch.
+            if self.slot.epoch.fetch_max(last, Ordering::SeqCst) < last {
                 self.slot.moved.ring();
             }
         }
@@ -480,9 +498,9 @@ pub(crate) struct Manifest {
     pub(crate) slot: Option<Arc<Slot>>,
     /// Set when runs are held in this process.
     pub(crate) hold: Option<Hold>,
-    /// The catalogue's rebuilds; default with no appender.
+    /// The catalogue's rebuilds; default where it could not be read.
     pub(crate) rebuilds: Arc<Mutex<Rebuilds>>,
-    /// The catalogue's damaged segments; empty with no appender.
+    /// The catalogue's damaged segments; empty where it could not be read.
     pub(crate) damaged: Arc<Mutex<DamagedSegments>>,
 }
 
@@ -613,19 +631,14 @@ impl Opening {
         fault: Arc<Mutex<Option<LogFault>>>,
         published: kvik_log::published::Published,
         acks: Arc<Mutex<super::acks::Acks>>,
+        latch: Arc<Latch>,
     ) -> Manifest {
-        let rebuilds = Arc::new(Mutex::new(
-            self.appender.as_ref().map(Rebuilds::of).unwrap_or_default(),
-        ));
-        let damaged = Arc::new(Mutex::new(
-            self.appender
-                .as_ref()
-                .map(|a| DamagedSegments::of(a.catalogue()))
-                .unwrap_or_default(),
-        ));
+        let (rebuilds, damaged) = match &self.appender {
+            Some(a) => read(a.catalogue(), a.holds(), &acks, &latch),
+            None => Default::default(),
+        };
         Manifest {
             slot: self.appender.map(|appender| {
-                *lock(&acks) = super::acks::Acks::of(appender.catalogue());
                 Slot::new(StoreManifest {
                     appender,
                     synced,
@@ -634,6 +647,7 @@ impl Opening {
                     acks,
                     rebuilds: rebuilds.clone(),
                     damaged: damaged.clone(),
+                    latch,
                 })
             }),
             hold: self.hold,
@@ -643,14 +657,51 @@ impl Opening {
     }
 }
 
+/// Gives `acks` and `latch` what the catalogue names, and what health says of it.
+fn read(
+    c: &Catalogue,
+    holds: bool,
+    acks: &Mutex<super::acks::Acks>,
+    latch: &Latch,
+) -> (Arc<Mutex<Rebuilds>>, Arc<Mutex<DamagedSegments>>) {
+    *lock(acks) = super::acks::Acks::of(c);
+    let records = c.losses().flat_map(|l| {
+        let files = l.files.iter().map(|f| &f.record);
+        l.log.iter().chain(files)
+    });
+    latch.seed_recorded(records.map(|r| (log_pos(r.first), log_pos(r.last))));
+    (
+        Arc::new(Mutex::new(Rebuilds::of(c, holds))),
+        Arc::new(Mutex::new(DamagedSegments::of(c))),
+    )
+}
+
+impl Manifest {
+    /// Of a start that ends read-only before it opens the manifest: what it names, with no slot (Q-13121).
+    pub(crate) fn unopened(
+        c: &Catalogue,
+        acks: &Mutex<super::acks::Acks>,
+        latch: &Latch,
+    ) -> Manifest {
+        let (rebuilds, damaged) = read(c, false, acks, latch);
+        Manifest {
+            slot: None,
+            hold: None,
+            rebuilds,
+            damaged,
+        }
+    }
+}
+
 mod corrupt_start;
+mod hole_loss;
 pub(crate) mod listing;
 mod local_scan;
 mod sealed_losses;
 pub(crate) mod segment_loss;
 pub(crate) mod unlisted;
 pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
-pub(crate) use segment_loss::{DamagedSegments, findings};
+pub(crate) use segment_loss::{DamagedSegments, findings, segment_findings};
 
 #[cfg(test)]
-mod tests;
+pub(in crate::durable) mod tests;

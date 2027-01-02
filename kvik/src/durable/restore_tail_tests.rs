@@ -41,13 +41,6 @@ fn range((from, to, _): (Position, Position, u64)) -> impl Iterator<Item = Posit
     (from.sequence..=to.sequence).map(move |q| Position::new(from.generation, q))
 }
 
-fn copy(whole: &Rig) -> Rig {
-    Rig {
-        fs: whole.fs.snapshot(),
-        clock: whole.clock.clone(),
-    }
-}
-
 /// The facts of `ids` in `DST` while its log is whole.
 fn whole_facts(r: &Rig, ids: [SeriesId; 2]) -> Vec<Position> {
     let s = r.open(DST).unwrap();
@@ -70,7 +63,7 @@ fn the_lost_end_of_a_segment_from_before_a_restore_is_reported_at_a_start() {
         for (i, segment) in long(&whole, end).iter().enumerate() {
             for (back, fill) in [(3, 0xff), (1, 0xff), (2, 0)] {
                 let case = format!("{new} new facts, segment {i}, last {back}, fill {fill}");
-                let r = copy(&whole);
+                let r = whole.copy();
                 let gone = damage_from(&r, segment, segment.len() - back, fill);
                 for start in 0..2 {
                     let s = r.open(DST).unwrap();
@@ -121,7 +114,7 @@ fn the_lost_end_is_reported_with_two_restores() {
     // One older generation at a time, then both.
     for hit in [&[0][..], &[1], &[0, 1]] {
         for i in [0, 1] {
-            let r = copy(&whole);
+            let r = whole.copy();
             let gone: Vec<_> = hit
                 .iter()
                 .map(|&g| damage_from(&r, &old[g][i], old[g][i].len() - 2, 0xff))
@@ -160,7 +153,7 @@ fn two_adjacent_damaged_segments_from_before_a_restore_are_one_loss_and_no_posit
         (true, Some(0), last),
     ] {
         let case = format!("header {header}, from {from:?}");
-        let r = copy(&whole);
+        let r = whole.copy();
         let gone = damage_from(&r, &a, a.len() - 2, 0xff);
         if header {
             r.fs.poke(&segment_path(file), 0, &[0xff; 64]);
@@ -217,7 +210,7 @@ fn health_counts_the_lost_end_once() {
     for segment in long(&whole, end) {
         // Damage inside the segment, which an older generation always reported, counts alike.
         for inside in [false, true] {
-            let r = copy(&whole);
+            let r = whole.copy();
             let (from, to) = if inside {
                 let hit = in_segment(&segment, Place::Middle);
                 damage(&r, hit);
@@ -269,7 +262,7 @@ fn a_reader_process_reports_the_lost_end_and_answers_no_query_over_it_as_whole()
     let held = whole_facts(&whole, ids);
     for segment in long(&whole, end) {
         for before in [false, true] {
-            let r = copy(&whole);
+            let r = whole.copy();
             let open = || Reader::open(ReaderConfig::new(DST).env(r.env())).unwrap();
             let early = before.then(|| {
                 let (s, rd) = (r.open(DST).unwrap(), open());
@@ -356,7 +349,7 @@ fn a_consumer_behind_the_lost_end_gets_every_kept_fact_once_and_the_loss_is_repo
                 .unwrap(),
         ] {
             let case = format!("segment {i}, {seen} taken before");
-            let r = copy(&whole);
+            let r = whole.copy();
             if seen > 0 {
                 let s = open_in_chunks(&r);
                 let (facts, _) = take(&s, Start::Time(Timestamp(0)), seen);
@@ -396,7 +389,7 @@ fn a_consumer_behind_meets_a_lost_end_no_scanning_reader_has_reported() {
     let (ids, end) = with_consumer(&whole, 12);
     let held = whole_facts(&whole, ids);
     for segment in long(&whole, end) {
-        let r = copy(&whole);
+        let r = whole.copy();
         let s = open_in_chunks(&r);
         s.writer().unwrap().wait_scan();
         let gone = damage_from(&r, &segment, segment.len() - 6, 0xff);
@@ -442,7 +435,7 @@ fn a_segment_with_a_lost_end_is_examined_and_not_withdrawn() {
     let whole = Rig::new();
     let (_, end) = restored(&whole, 4);
     for segment in long(&whole, end) {
-        let r = copy(&whole);
+        let r = whole.copy();
         let gone = damage_from(&r, &segment, segment.len() - 2, 0xff);
         let s = r.open(DST).unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -466,7 +459,7 @@ fn a_recorded_lost_end_stays_one_recorded_loss() {
     let (ids, end) = restored(&whole, 4);
     let held = whole_facts(&whole, ids);
     for segment in long(&whole, end) {
-        let r = copy(&whole);
+        let r = whole.copy();
         let gone = damage_from(&r, &segment, segment.len() - 2, 0xff);
         record_lost(&r, gone.0, gone.1, end.generation + 1);
         for _ in 0..2 {
@@ -531,7 +524,7 @@ proptest! {
         files.dedup();
         files.retain(|f| f.0 < newest);
         let file = files[pick.index(files.len())];
-        let r = copy(whole);
+        let r = whole.copy();
         let len = r.fs.read(&segment_path(file)).unwrap().len() as f64;
         overwrite(&r, file, (len * at) as u64, fill);
 
@@ -601,7 +594,7 @@ fn a_missing_last_segment_from_before_a_restore_is_reported_once_or_refused_as_m
     let whole = Rig::new();
     let (ids, end) = restored(&whole, 4);
     let held = whole_facts(&whole, ids);
-    let r = copy(&whole);
+    let r = whole.copy();
     let gone = remove_last(&r, end.generation, false);
     assert_eq!(gone.1, end);
     let open = || Reader::open(ReaderConfig::new(DST).env(r.env())).unwrap();
@@ -630,7 +623,7 @@ fn a_missing_last_segment_from_before_a_restore_is_reported_once_or_refused_as_m
         shut(s);
     }
 
-    let r = copy(&whole);
+    let r = whole.copy();
     let (_, _, file) = remove_last(&r, end.generation, true);
     let refused = r.open(DST).map(|_| ()).unwrap_err();
     assert!(
@@ -649,7 +642,7 @@ fn a_consumer_behind_a_missing_last_segment_gets_every_kept_fact_once_and_the_lo
     let held = whole_facts(&whole, ids);
     // Gone before the start, then under a store that runs.
     for running in [false, true] {
-        let r = copy(&whole);
+        let r = whole.copy();
         let early = running.then(|| {
             let gone = remove_last(&r, end.generation, false);
             let path = segment_path((end.generation, gone.2));

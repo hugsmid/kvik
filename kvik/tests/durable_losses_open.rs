@@ -281,8 +281,13 @@ fn a_reading_with_its_key_and_reference_unreadable_is_counted_once() {
     )
     .unwrap();
     let bytes = |v: f64| v.to_bits().to_le_bytes();
+    let other = block_on(s.define_series(gauge("a/b/other"))).unwrap();
     block_on(s.emit(&[num(g, -100, 1_234.5), num(g, -40, 1_235.5)])).unwrap();
+    // The loss watch reads the newest readable batch again whenever the store asks for its health, so a batch between
+    // the two damaged ones keeps it off the first.
+    block_on(s.emit(&[num(other, -40, 1_236.5)])).unwrap();
     sealed_with(&w, &bytes(1_235.5));
+    sealed_with(&w, &bytes(1_236.5));
     block_on(s.emit(&[num(g, 0, 777.25)])).unwrap();
     sealed_with(&w, &bytes(777.25));
     damage(&w, &bytes(777.25));

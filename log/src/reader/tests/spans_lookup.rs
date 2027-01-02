@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 
 use super::continuity::{record_lost_in, record_released, record_released_through};
 use super::lookup_properties::World;
@@ -21,6 +21,7 @@ use crate::writer::{
 };
 
 mod floor;
+mod recorded;
 pub(super) mod replaced;
 mod summary;
 mod vanished;
@@ -162,8 +163,11 @@ fn restore(w: Timed, generation: u32) -> (Timed, SetAside) {
     let Timed { w, clock, .. } = w;
     let end = w
         .sealed()
-        .last()
-        .map_or((generation - 1, 0), |&n| (n.generation, w.sequences(n).1));
+        .iter()
+        .rev()
+        .map(|&n| (n.generation, w.sequences(n).1))
+        .find(|end| end.1 > 0)
+        .unwrap_or((generation - 1, 0));
     let World {
         fs,
         log,
@@ -229,6 +233,8 @@ pub(super) struct Seen {
     fleeting: Mutex<Option<(String, bool)>>,
     /// The mark as every reader finds it.
     mark: Mutex<Option<Vec<u8>>>,
+    /// Opening a segment name with no file is refused rather than not found.
+    pub(super) refusing: AtomicBool,
     at_open: AtOpen,
     /// Once asked for: the file, the offset and the length of each read.
     reads: Mutex<Option<Vec<(String, u64, usize)>>>,
@@ -261,7 +267,7 @@ impl Seen {
 
 #[derive(Debug)]
 pub(super) struct Watching {
-    pub(super) inner: Arc<MemFs>,
+    pub(super) inner: Arc<dyn Fs>,
     pub(super) seen: Arc<Seen>,
 }
 
@@ -315,7 +321,8 @@ impl FsFile for Watched {
 impl Fs for Watching {
     fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        if SegmentName::parse(&name).is_some() {
+        let segment = SegmentName::parse(&name).is_some();
+        if segment {
             self.seen.opens.fetch_add(1, Ordering::SeqCst);
         }
         if let Some((_, opened)) =
@@ -327,9 +334,13 @@ impl Fs for Watching {
         if let Some(f) = &mut *self.seen.at_open.0.lock().unwrap() {
             f(&name);
         }
+        let refusing = segment && self.seen.refusing.load(Ordering::SeqCst);
         let mark = self.seen.mark.lock().unwrap().clone();
         Ok(Box::new(Watched {
-            inner: self.inner.open(path, mode)?,
+            inner: self.inner.open(path, mode).map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound if refusing => io::ErrorKind::PermissionDenied.into(),
+                _ => e,
+            })?,
             seen: self.seen.clone(),
             mark: mark.filter(|_| name == MARK),
             name: name.into_owned(),

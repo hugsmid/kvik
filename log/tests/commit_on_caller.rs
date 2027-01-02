@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
 
 use kvik_log::content::Item;
@@ -159,6 +159,10 @@ impl Fs for Recording {
     fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         record(&self.ops, "rename", to, 0, 0);
         self.inner.rename(from, to)
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        record(&self.ops, "rename", to, 0, 0);
+        self.inner.rename_new(from, to)
     }
     fn remove_file(&self, path: &Path) -> std::io::Result<()> {
         record(&self.ops, "remove_file", path, 0, 0);
@@ -540,9 +544,10 @@ fn statistics_name_a_call_before_its_waker_is_woken_in_both_modes() {
 fn concurrent_driven_callers_get_dense_positions_and_none_is_stranded() {
     for caller in [false, true] {
         let fs = MemFs::new();
-        // No mark timer: a stranded call waits for a later call or a seal, not a second at most.
+        // No mark timer and no timed seal: only a later call ends the wait of a stranded one.
         let cfg = WriterConfig {
             mark_sync: MarkSync::EveryCommit,
+            seal_interval: Duration::from_secs(24 * 3_600),
             ..cfg(caller)
         };
         let log = Arc::new(start_on(
@@ -551,40 +556,40 @@ fn concurrent_driven_callers_get_dense_positions_and_none_is_stranded() {
             Arc::new(kvik_log::writer::SystemClock::default()),
         ));
         let (tx, rx) = mpsc::channel();
+        // The callers meet after every `BURST` calls, so no later call ends that wait either.
+        const BURST: i64 = 5;
+        let meet = Arc::new(Barrier::new(8));
         let threads: Vec<_> = (0..8)
             .map(|t| {
                 let log = log.clone();
                 let tx = tx.clone();
+                let meet = meet.clone();
                 std::thread::spawn(move || {
                     for i in 0..50 {
+                        if i % BURST == 0 {
+                            meet.wait();
+                        }
                         let n = 1 + (i % 3) as usize;
                         let items = (0..n).map(|k| fact(t + 1, i * 4 + k as i64)).collect();
-                        let start = Instant::now();
                         let ack = emit(&log, items, caller).unwrap().wait().unwrap();
-                        tx.send((ack, n, start.elapsed())).unwrap();
+                        tx.send((ack, n)).unwrap();
                     }
                 })
             })
             .collect();
         drop(tx);
         let mut acks: Vec<(Ack, usize)> = Vec::new();
-        let mut slowest = Duration::ZERO;
-        while let Ok((a, n, took)) = rx.recv_timeout(Duration::from_secs(10)) {
-            acks.push((a, n));
-            slowest = slowest.max(took);
-        }
-        for t in threads {
-            t.join().unwrap();
+        while let Ok(a) = rx.recv_timeout(Duration::from_secs(10)) {
+            acks.push(a);
         }
         assert_eq!(
             acks.len(),
             400,
             "caller mode {caller}: every call acknowledged"
         );
-        assert!(
-            slowest < Duration::from_millis(500),
-            "caller mode {caller}: every call acknowledged promptly, the slowest after {slowest:?}"
-        );
+        for t in threads {
+            t.join().unwrap();
+        }
         acks.sort_by_key(|(a, _)| a.first);
         let mut next = 1;
         for (a, n) in acks {

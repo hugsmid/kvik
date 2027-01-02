@@ -39,8 +39,17 @@ pub(crate) fn agree(w: &Writer) {
         }
         reasons
     };
-    let kept = w.sources.kept().expect("no reasons for the status file");
-    assert_eq!(but_space(kept), but_space(listed(w)));
+    // The store's own threads may add a reason between two looks: what stands on both sides of the hook's is compared.
+    let until = Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let before = but_space(listed(w));
+        let kept = w.sources.kept().expect("no reasons for the status file");
+        if before == but_space(listed(w)) {
+            assert_eq!(but_space(kept), before);
+            return;
+        }
+        assert!(Instant::now() < until, "the reasons never stood still");
+    }
 }
 
 fn listed(w: &Writer) -> Vec<Reason> {
@@ -477,7 +486,8 @@ fn a_known_loss_is_read_again_only_at_a_change_or_an_interval() {
     fs.fail_reads(None);
     assert!(failed(), "read again before the interval");
     r.clock.advance(STATUS_INTERVAL);
-    assert!(!failed(), "not read again after the interval");
+    // The hook may hold the watch, and the answer is then the last one.
+    until("not read again after the interval", || !failed());
     w.shutdown().unwrap();
 }
 

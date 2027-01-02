@@ -282,7 +282,7 @@ fn a_marked_unquarantined_file_that_reads_back_clean_loses_its_mark_and_writes_n
 
 #[test]
 fn a_clean_read_back_releases_nothing_while_the_record_is_torn() {
-    let r = released_store("lost-w7-torn");
+    let mut r = released_store("lost-w7-torn");
     let w = Writer::open(&r.config).unwrap();
     let f = live_compacted(&w).remove(0);
     quarantine_by_hand(&w, &f);
@@ -302,7 +302,7 @@ fn a_clean_read_back_releases_nothing_while_the_record_is_torn() {
         ),
         "W7 claimed though not synced: {out:?}"
     );
-    r.fs.power_loss();
+    r.power_loss();
     drop(w);
     let w = Writer::open(&r.config).unwrap();
     assert!(epoch(&w, &f).is_some(), "the torn W7 lifted the quarantine");

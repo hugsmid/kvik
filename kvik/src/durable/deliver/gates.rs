@@ -67,6 +67,9 @@ pub(super) struct GateRun {
     pub(super) names: BTreeMap<u32, String>,
     /// A core call failed: the core was rebuilt by a reseed (Q-1881).
     pub(super) failed: bool,
+    /// That reseed failed too, last tried at this instant of the commit clock: the core is empty, judges nothing and
+    /// gives no checkpoint until one passes (Q-13992).
+    pub(super) unseeded: Option<Nanos>,
 }
 
 impl GateRun {
@@ -83,6 +86,7 @@ impl GateRun {
             reseeded: BTreeMap::new(),
             names: BTreeMap::new(),
             failed: false,
+            unseeded: None,
         }
     }
 
@@ -264,6 +268,7 @@ impl Deliverer {
         self.stats.gate_errors += u64::from(failed);
         let mut run = GateRun::new(core.unwrap_or_default());
         run.failed = failed;
+        run.unseeded = failed.then(|| self.gate_now());
         run.names = self.gate_names_of(name);
         run.reseeded = run
             .core
@@ -273,6 +278,12 @@ impl Deliverer {
             .collect();
         self.stats.gates_reseeded += u64::from(gated);
         run
+    }
+
+    /// The commit clock as far as the timers have seen it.
+    fn gate_now(&self) -> Nanos {
+        self.last_commit_time
+            .max(self.gate_floor.unwrap_or(Nanos::MIN))
     }
 
     /// The names of the gates of `name` in force, by id.
@@ -504,7 +515,8 @@ impl Deliverer {
 
     /// Runs one core call for `name` on the item at `at.0` (committed at `at.1`), or the head for a timer, and
     /// queues what it emits. A failed call rebuilds the core by a reseed there (Q-1881): what it would have emitted
-    /// is lost, counted; the item's deliveries are already queued, so the catch-up starts after it.
+    /// is lost, counted; the item's deliveries are already queued, so the catch-up starts after it. Where the reseed
+    /// failed, it is tried again in place of a call, a second after the last try at the earliest (Q-13992).
     fn gate_call(
         &mut self,
         name: &str,
@@ -518,11 +530,21 @@ impl Deliverer {
         let Some(mut run) = self.consumers.get_mut(name).and_then(|rt| rt.gates.take()) else {
             return;
         };
+        let tried = run.unseeded;
+        if tried.is_some_and(|t| self.gate_now().saturating_sub(t) < super::SECOND) {
+            if let Some(rt) = self.consumers.get_mut(name) {
+                rt.gates = Some(run);
+            }
+            return;
+        }
         run.ready();
-        let r = f(&mut run.core, &self.history());
+        let r = match tried {
+            None => Some(f(&mut run.core, &self.history())),
+            Some(_) => None,
+        };
         self.stats.instances_refused += run.core.take_refused();
         match r {
-            Ok(ts) => {
+            Some(Ok(ts)) => {
                 if let Some(rt) = self.consumers.get_mut(name) {
                     rt.gates = Some(run);
                 }
@@ -530,9 +552,16 @@ impl Deliverer {
                     self.gate_emit(name, t, placed);
                 }
             }
-            Err(_) => {
-                self.stats.gate_errors += 1;
+            failed => {
+                self.stats.gate_errors += u64::from(failed.is_some());
                 let mut fresh = self.reseeded(name, at.0, at.1);
+                if tried.is_some() && fresh.unseeded.is_some() {
+                    run.unseeded = fresh.unseeded;
+                    if let Some(rt) = self.consumers.get_mut(name) {
+                        rt.gates = Some(run);
+                    }
+                    return;
+                }
                 fresh.names.extend(run.names);
                 fresh.outstanding = run.outstanding;
                 fresh.held = run.held;

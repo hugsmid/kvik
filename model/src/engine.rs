@@ -4244,7 +4244,9 @@ impl Model {
             let mut released = false;
             let mut flush = None;
             for (p, e) in v.entries.range(next..) {
-                if !local.contains(p) {
+                // One recorded lost is passed over for its reset point.
+                let gone = lost.iter().any(|(a, b)| a <= p && p <= b);
+                if !local.contains(p) && !gone {
                     released = true;
                     break;
                 }
@@ -4255,7 +4257,7 @@ impl Model {
                 let fact = e
                     .fact()
                     .filter(|f| routed(&c.decl, &v.routes, f))
-                    .filter(|_| !lost.iter().any(|(a, b)| a <= p && p <= b));
+                    .filter(|_| !gone);
                 if fact.is_some()
                     && let Some(rp) = pending
                 {
@@ -4279,6 +4281,11 @@ impl Model {
             }
             if released {
                 c.pending = pending;
+                // The resync that ended the resume holds back the one due here (invariant 25).
+                if c.awaiting.is_some() {
+                    c.mode = Mode::CatchUp { next };
+                    return Ok(());
+                }
                 let cursor = Position::new(next.generation, next.sequence.saturating_sub(1));
                 self.behind_log(i, cursor);
                 return Ok(());
@@ -4330,39 +4337,66 @@ impl Model {
                 continue;
             }
             if let Some(rp) = flush {
-                c.queue.push_back(Envelope {
-                    position: rp.id,
-                    replayed: false,
-                    outranked: false,
-                    kind: DeliveryKind::Resync(Resync {
-                        funnels: Vec::new(),
-                        replaced: None,
-                        issued: 0,
-                        forget_above: Some(rp.forget_above),
-                        cause: ResyncCause::ResetPoint,
-                    }),
-                });
                 c.awaiting = Some(rp.id);
                 c.mode = Mode::CatchUp { next: rp.id.next() };
-                let signals = self.signals.entry(id).or_default();
-                let issued = signals
-                    .iter()
-                    .filter(|x| matches!(x, Signal::ResyncDue))
-                    .count();
-                signals.push(Signal::ResyncDue);
-                let c = &mut self.vol.as_mut().expect("up").consumers[i];
-                if let Some(Envelope {
-                    kind: DeliveryKind::Resync(r),
-                    ..
-                }) = c.queue.back_mut()
-                {
-                    r.issued = issued;
-                }
+                self.queue_reset(i, rp.id, Some(rp.forget_above));
                 return Ok(());
             }
             c.mode = Mode::Live;
             self.reattach(i);
             return Ok(());
+        }
+    }
+
+    /// Queues a `resync` of cause `ResetPoint`, which carries no funnel state (§4 Resync).
+    fn queue_reset(&mut self, i: usize, position: Position, forget_above: Option<Position>) {
+        let c = &mut self.vol.as_mut().expect("up").consumers[i];
+        let signals = self.signals.entry(c.decl.id).or_default();
+        let issued = signals
+            .iter()
+            .filter(|x| matches!(x, Signal::ResyncDue))
+            .count();
+        signals.push(Signal::ResyncDue);
+        c.queue.push_back(Envelope {
+            position,
+            replayed: false,
+            outranked: false,
+            kind: DeliveryKind::Resync(Resync {
+                funnels: Vec::new(),
+                replaced: None,
+                issued,
+                forget_above,
+                cause: ResyncCause::ResetPoint,
+            }),
+        });
+    }
+
+    /// Ranges recorded lost while the engine runs: a consumer past one gets a plain `resync` after what is queued for
+    /// it, one for ranges recorded together; one that has yet to read it meets its reset point (§4 Resync).
+    fn resync_past(&mut self, lost: &[(Position, Position)]) {
+        let head = self.head().unwrap_or(Position::ORIGIN);
+        let Some(v) = &self.vol else { return };
+        let past: Vec<(usize, Position)> = v
+            .consumers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let at = match c.mode {
+                    Mode::Live => head,
+                    Mode::CatchUp { next } => *v
+                        .entries
+                        .range(..next)
+                        .next_back()
+                        .map_or(&Position::ORIGIN, |(p, _)| p),
+                    Mode::Dormant => return None,
+                };
+                let last = c.queue.back().and_then(Envelope::resync);
+                let told = last.is_some_and(|r| r.cause == ResyncCause::ResetPoint);
+                (!told && lost.iter().any(|(_, to)| *to <= at)).then_some((i, at))
+            })
+            .collect();
+        for (i, at) in past {
+            self.queue_reset(i, at, None);
         }
     }
 

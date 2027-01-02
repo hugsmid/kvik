@@ -15,11 +15,22 @@ use sha2::Digest;
 enum At {
     Head,
     Middle,
+    /// The last batch, with nothing written after the start but its recovery entry (`spec.md` §3 Recovery rule 3).
+    BeforeEntry,
+    /// The last batch, with nothing after it: only a start on the same boot, which writes no entry (rule 1), leaves
+    /// this, so the file system is remounted and the machine not booted again.
     Tail,
 }
 
+impl At {
+    /// Whether a fact follows the start in the segment.
+    fn written_after(self) -> bool {
+        matches!(self, At::Head | At::Middle)
+    }
+}
+
 /// A store whose writer wrote `A` and `B` durably, then lost one batch of the segment in use at a power loss: the
-/// first (`Head`) or the last (`Middle`, `Tail`), zero-filled (`zero`) or with a byte of its commit block flipped.
+/// first (`Head`) or the last, zero-filled (`zero`) or with a byte of its commit block flipped.
 /// Returns the lost batch's positions.
 fn lost_batch(name: &str, at: At, zero: bool) -> (Rig, (u64, u64)) {
     let mut lost = (0, 0);
@@ -42,7 +53,7 @@ fn lost_batch(name: &str, at: At, zero: bool) -> (Rig, (u64, u64)) {
             assert!(report.batches.len() >= 2, "{:?}", report.batches.len());
             let victim = match at {
                 At::Head => &report.batches[0],
-                At::Middle | At::Tail => report.batches.last().unwrap(),
+                At::Middle | At::BeforeEntry | At::Tail => report.batches.last().unwrap(),
             };
             lost = (victim.commit.first_sequence, victim.commit.last_sequence);
             if zero {
@@ -53,7 +64,10 @@ fn lost_batch(name: &str, at: At, zero: bool) -> (Rig, (u64, u64)) {
                 r.fs.poke(&p, at, &[!b[at]]);
             }
         },
-        |r| r.fs.power_loss(),
+        |r| match at {
+            At::Tail => r.fs.power_loss(),
+            _ => r.power_loss(),
+        },
     );
     (r, lost)
 }
@@ -66,7 +80,7 @@ fn compacts_over_the_recorded_loss(at: At) {
 
 fn compacts_over(at: At, zero: bool) {
     let (r, (a, z)) = lost_batch(&format!("reseal-p1-{at:?}-{zero}"), at, zero);
-    let (logged, _, d, _) = seal_and_release_from(&r, false, !matches!(at, At::Tail));
+    let (logged, _, d, _) = seal_and_release_from(&r, false, at.written_after());
     assert!(
         logged.iter().any(|(f, l)| f.1 <= a && z <= l.1),
         "{at:?} {zero}: the lost batch {a}..={z} is recorded: {logged:?}"
@@ -84,6 +98,10 @@ fn compacts_over(at: At, zero: bool) {
         At::Head => assert!(z < t.first_sequence, "{at:?} {zero}: {t:?}"),
         At::Middle => assert!(
             t.first_sequence < a && z < t.last_sequence,
+            "{at:?} {zero}: {t:?}"
+        ),
+        At::BeforeEntry => assert!(
+            t.first_sequence < a && t.last_sequence == z + 1,
             "{at:?} {zero}: {t:?}"
         ),
         At::Tail => assert!(t.last_sequence < a, "{at:?} {zero}: {t:?}"),
@@ -130,10 +148,15 @@ fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_at_its_tail() 
     compacts_over_the_recorded_loss(At::Tail);
 }
 
+#[test]
+fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_below_its_recovery_entry_alone() {
+    compacts_over_the_recorded_loss(At::BeforeEntry);
+}
+
 /// The job compacts a start-sealed segment re-sealed by the plan to the same outputs, with the same positions left out.
 fn takes_the_rebuilt_file(at: At, zero: bool) -> bool {
     let (r, _) = lost_batch(&format!("reseal-job-{at:?}-{zero}"), at, zero);
-    let (_, _, d, _) = seal_and_release_from(&r, false, !matches!(at, At::Tail));
+    let (_, _, d, _) = seal_and_release_from(&r, false, at.written_after());
     let before = run_over(&r, &d, 0).unwrap();
     for o in &before {
         r.fs.remove_file(&o.path).unwrap();
@@ -204,4 +227,8 @@ fn the_job_compacts_a_re_sealed_segment_as_it_compacts_the_start_sealed_one() {
         }
     }
     assert!(restated >= 3, "{restated} shapes changed bytes");
+    for zero in [false, true] {
+        // The plan zeroes what no batch holds, so a zeroed batch is its own plan.
+        assert_eq!(takes_the_rebuilt_file(At::BeforeEntry, zero), !zero);
+    }
 }

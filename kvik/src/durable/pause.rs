@@ -19,7 +19,7 @@ pub(crate) enum Point {
     EntryPrepared,
     /// An entry is queued and in progress, before its acknowledgement is waited for, with no lock held.
     EntryQueued,
-    /// In `take_consumer`, once the start point is read, under the deliverer's lock.
+    /// In `take_consumer`, before the read for a start at a time, with no lock held.
     StartRead,
     /// In `take_consumer`, once its routing change is committed, if it has one, with no lock held.
     TakeCommitted,

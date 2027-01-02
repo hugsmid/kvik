@@ -192,7 +192,7 @@ impl Stepped {
     /// One release step, a minute after the last one that waited.
     fn release(&mut self) -> Step {
         let (rec, unl) = (self.released(), self.unlinked());
-        self.job.release_step();
+        when_free(&mut self.job, Compactor::release_step);
         let now = kvik_log::writer::Clock::monotonic(&*self.job.clock);
         if self.unlinked() > unl {
             Step::Unlinked

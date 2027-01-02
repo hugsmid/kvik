@@ -622,6 +622,44 @@ fn a_forgotten_slot_is_never_chosen_and_its_gap_joins_its_neighbours() {
 }
 
 #[test]
+fn a_released_slot_let_go_alone_leaves_the_gap_after_it_to_the_slot_below() {
+    let summary = || {
+        let mut s = SealedSpans::within(SPANS_BYTES);
+        for (generation, id) in [(1, 1), (1, 3), (1, 5), (2, 8), (2, 10)] {
+            let at = Sealed {
+                generation,
+                base_sequence: id * 10,
+                last_sequence: Some(id * 10 + 9),
+                ..sealed(id, Some((0, &[])))
+            };
+            assert_eq!(s.push(&at, &mut |_| true), Pushed::Taken);
+        }
+        s
+    };
+    let hole = |generation, prev, file_id, first| Hole {
+        generation,
+        prev,
+        file_id,
+        first,
+        last: file_id * 10 - 1,
+    };
+    let [a, b, c] = [hole(1, 1, 3, 20), hole(1, 3, 5, 40), hole(2, 8, 10, 90)];
+    let go = |slot| {
+        let mut s = summary();
+        assert_eq!(s.holes(), [a, b, c]);
+        assert_eq!(s.let_go(slot, &mut |_| true), Pushed::Taken);
+        let end = s.end().map(|e| (e.file_id, e.last_sequence));
+        (s.holes().to_vec(), end)
+    };
+    let end = Some((10, Some(109)));
+    assert_eq!(go(1), (vec![Hole { prev: 1, ..b }, c], end));
+    assert_eq!(go(2), (vec![a, c], end), "none before another generation");
+    assert_eq!(go(0), (vec![b, c], end), "none below the lowest");
+    assert_eq!(go(3), (vec![a, b], end), "none across generations");
+    assert_eq!(go(4), (vec![a, b], Some((8, Some(109)))));
+}
+
+#[test]
 fn a_slot_that_ends_elsewhere_has_its_gap_noted_again() {
     let mut s = SealedSpans::within(SPANS_BYTES);
     let at = |id: u64| Sealed {

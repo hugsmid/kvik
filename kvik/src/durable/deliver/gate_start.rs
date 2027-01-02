@@ -41,6 +41,9 @@ pub(super) struct Judging {
     /// The tests' oracle: every start is judged under the lock.
     #[cfg(test)]
     here: bool,
+    /// Every delivery not yet begun waits, as while a gate starts.
+    #[cfg(test)]
+    withhold: bool,
     /// Jobs that failed, whose starts were judged under the lock.
     #[cfg(test)]
     failed: u64,
@@ -140,6 +143,12 @@ impl Deliverer {
         self.judging.here = here;
     }
 
+    /// Polls take everything but the delivery, until it is `false` again.
+    #[cfg(test)]
+    pub(crate) fn withhold(&mut self, withhold: bool) {
+        self.judging.withhold = withhold;
+    }
+
     fn start_of(&mut self, name: &str) -> Option<&mut Start> {
         self.consumers.get_mut(name)?.gate_start.as_mut()
     }
@@ -174,6 +183,10 @@ impl Deliverer {
     /// Whether the next delivery of `name` must wait for a start: a transition of it may come before, or it is a resync,
     /// which carries the states as it is handed out (Q-2003). Every such transition is at or above the core's frontier.
     pub(super) fn gate_withholds(&self, name: &str) -> bool {
+        #[cfg(test)]
+        if self.judging.withhold {
+            return true;
+        }
         let Some(rt) = self.consumers.get(name) else {
             return false;
         };

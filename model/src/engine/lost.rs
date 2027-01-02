@@ -261,6 +261,16 @@ impl Disk {
         last.is_some_and(|finding| finding != e)
     }
 
+    /// The lowest identity of the losses that name `f`, listed again since or not: one lost again keeps it, even beside
+    /// a lower loss (Q-13109).
+    pub(super) fn loss_naming(&self, f: FileId) -> Option<Position> {
+        let named = |r: &ManifestRecord| match r.op {
+            ManifestOp::FileLost { file, identity, .. } if file == f => Some(identity),
+            _ => None,
+        };
+        self.manifest.iter().filter_map(named).min()
+    }
+
     /// The time of the first `FileLost` record naming `f`.
     pub fn lost_at(&self, f: FileId) -> Option<Nanos> {
         self.manifest.iter().find_map(|r| match r.op {
@@ -377,7 +387,7 @@ impl Model {
             .collect();
         let finding = self.finding(f);
         let lost: Vec<Position> = mine.iter().copied().collect();
-        self.record_runs(&lost, LossCause::Corruption);
+        self.record_runs_of(self.disk.loss_naming(f), &lost, LossCause::Corruption);
         self.push_file_lost(f, &mine, finding);
         let epoch = self
             .disk
@@ -425,14 +435,12 @@ impl Model {
         let (Some(lo), Some(hi)) = (mine.first().copied(), mine.last().copied()) else {
             return;
         };
-        let Some(identity) = self
-            .disk
-            .lost_records()
-            .iter()
-            .filter(|r| r.from <= hi && lo <= r.to)
-            .map(|r| r.identity)
-            .min()
-        else {
+        let meeting = || {
+            let records = self.disk.lost_records();
+            let met = records.iter().filter(|r| r.from <= hi && lo <= r.to);
+            met.map(|r| r.identity).min()
+        };
+        let Some(identity) = self.disk.loss_naming(f).or_else(meeting) else {
             return;
         };
         let epoch = self.disk.epoch();
@@ -468,7 +476,7 @@ impl Model {
         let held = self.held_without(f, false);
         let lost: Vec<Position> = mine.difference(&held).copied().collect();
         let finding = self.finding(f);
-        self.record_runs(&lost, LossCause::Corruption);
+        self.record_runs_of(self.disk.loss_naming(f), &lost, LossCause::Corruption);
         self.push_file_lost(f, &mine, finding);
     }
 }

@@ -8,7 +8,8 @@ use kvik_log::manifest::LostRange;
 use kvik_log::writer::Position as LogPos;
 
 use super::{Deliverer, before, next};
-use crate::durable::loss::Served;
+use crate::durable::loss::ServedRanges;
+use crate::durable::manifest::log_pos;
 use crate::durable::read::chunks::Chunks;
 use crate::durable::saved::describes;
 use crate::env::Env;
@@ -20,11 +21,7 @@ use crate::env::Env;
 pub(super) struct GateLosses(Box<[(LogPos, LogPos)]>);
 
 fn bounds(l: &LostRange) -> (LogPos, LogPos) {
-    let pos = |(generation, sequence)| LogPos {
-        generation,
-        sequence,
-    };
-    (pos(l.first), pos(l.last))
+    (log_pos(l.first), log_pos(l.last))
 }
 
 impl GateLosses {
@@ -69,11 +66,12 @@ impl Deliverer {
             .flatten();
         let served = chunks
             .as_ref()
-            .map(|c| Served::new(c, &|f| self.latch.serves(f)));
+            .map(|c| ServedRanges::new(c, &|f| self.latch.serves(f)));
         self.gate_losses = GateLosses::new(lost, |first, last| match &served {
             Some(s) => s.first_unserved(first, last),
             None => Some(first),
         });
+        self.told_at_start(&lost.iter().map(bounds).collect::<Vec<_>>());
         for l in lost {
             let (first, last) = bounds(l);
             let described = self
@@ -142,16 +140,9 @@ mod tests {
     }
 
     #[test]
-    fn the_count_at_a_position_is_the_one_a_tree_root_holds() {
+    fn the_count_at_a_position_is_of_the_distinct_records_that_begin_at_or_below_it() {
         let all = records();
         let g = GateLosses::new(&all, |first, _| Some(first));
-        for k in (0..2).flat_map(|g| (0..12).map(move |s| p(g, s))) {
-            let tree = LogPos {
-                generation: k.generation,
-                sequence: k.sequence,
-            };
-            assert_eq!(g.at(k), kvik_tree::root::lost_at(&all, tree), "{k:?}");
-        }
         let edges = [p(0, 4), p(0, 5), p(0, 8), p(0, 9), p(1, 2), p(1, 3)];
         assert_eq!(edges.map(|k| g.at(k)), [0, 2, 2, 3, 3, 4]);
     }

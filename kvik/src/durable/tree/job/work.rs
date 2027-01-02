@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use kvik_log::writer::Position as LogPos;
+use kvik_log::writer::share::MOST_CHARGED;
 use kvik_tree::set::{DAY, QUARTER};
 use kvik_tree::write::{Checkpoint, Planned, SeriesAt};
 
@@ -136,7 +137,8 @@ pub(crate) struct InHand {
     pub(crate) began: Duration,
     /// Steps it has run in.
     pub(crate) steps: u32,
-    /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`] (M6).
+    /// The longest unit it has run, which a stopping step does not start past [`CLOSE_WORK`]; see
+    /// [`InHand::ran`].
     pub(crate) unit: Duration,
     stopping: bool,
     #[cfg(feature = "unstable-tree-gauges")]
@@ -162,6 +164,14 @@ impl InHand {
         }
     }
 
+    /// Takes in a unit that took `took`. One over [`MOST_CHARGED`] spans a jump of the clock and says nothing of the
+    /// units to come (Q-13733).
+    pub(crate) fn ran(&mut self, took: Duration) {
+        if took <= MOST_CHARGED {
+            self.unit = self.unit.max(took);
+        }
+    }
+
     /// Marks the task as given up, for the gauge's line.
     pub(crate) fn abandon(self) {
         #[cfg(feature = "unstable-tree-gauges")]
@@ -178,8 +188,8 @@ impl InHand {
 pub(crate) enum Unit {
     More,
     Done,
-    /// It published nothing: what it read showed a recorded region read whole or lost again, so the next checkpoint
-    /// meets the losses anew (Q-13773).
+    /// It published nothing: a loss was found, or a lost region read whole or lost again, since it met the losses, so the
+    /// next checkpoint meets them anew (Q-13773).
     Stale,
 }
 
@@ -236,7 +246,7 @@ pub(crate) fn near(at: LogPos, mark: LogPos) -> bool {
 }
 
 impl Job {
-    /// The clock a step's work is measured on: monotonic, or in tests the count of units (M6).
+    /// The clock a step's work is measured on: monotonic, or in tests the count of units.
     pub(crate) fn work_now(&self) -> Duration {
         // Tests move the manual clock by minutes under a running step; their work is counted in units only.
         #[cfg(test)]
@@ -280,7 +290,7 @@ impl Job {
         // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
         // Before the cut: it may hold facts of a loss found after it, which the discard below then leaves unanswered.
-        let found = (self.latch.found_ranges(), self.latch.held_cleared());
+        let found = (self.latch.found_ranges(), self.latch.reads_doubted());
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
         #[cfg(test)]

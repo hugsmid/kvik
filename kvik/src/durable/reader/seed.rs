@@ -19,21 +19,42 @@ fn checked<T: Default>(r: Result<T, CheckedRead>) -> Result<T, ReaderError> {
     }
 }
 
+/// What a failed round asks of the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// Nothing: a first round may settle in another try.
+    Open,
+    /// The answer is final.
+    Final,
+    /// The mark is of another generation than the reader's: it takes the restored store.
+    OtherGeneration,
+}
+
 impl DurableReader {
     pub(super) fn round(
         &self,
-        current: Option<Arc<View>>,
+        mut current: Option<Arc<View>>,
         quick: bool,
     ) -> Result<Arc<View>, Arc<QueryError>> {
         let mut tries = 0;
         loop {
             let first = self.lock().latest.is_none();
-            let mut terminal = false;
-            let r = self.round_once(current.clone(), quick, &mut terminal);
+            let ended = Cell::new(Ended::Open);
+            let r = self.round_once(current.clone(), quick, &ended);
             let Err(e) = r.as_ref() else {
                 self.note_missing(None);
                 return r;
             };
+            if ended.get() == Ended::OtherGeneration {
+                self.adopt()?;
+                current = None;
+                tries += 1;
+                if tries >= SETTLE_TRIES {
+                    return r;
+                }
+                continue;
+            }
+            let terminal = ended.get() == Ended::Final;
             // RC-17's answer after its one reseed is final; RC-11 settles only what has not seeded again.
             if first && terminal {
                 self.unlatch();
@@ -77,7 +98,7 @@ impl DurableReader {
         self.seeds.fetch_add(1, Ordering::Relaxed);
         log.reread()?;
         let st = log.state();
-        let lost = lost_entries(log.lost_ranges());
+        let lost = kvik_log::writer::lost_entries(log.lost_ranges());
         let fs = &*self.env.fs;
         let id = self.store_id;
         // Q-2900: the marker voids every directory for a reader as for the start. Each file is a checked read,

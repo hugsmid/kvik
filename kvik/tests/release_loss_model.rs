@@ -667,6 +667,9 @@ fn cases() -> u32 {
         .max(256)
 }
 
+/// The least floor of a common case: 1,024 histories reach it 200 times or more, so 256 of any seed do too.
+const COMMON: u64 = 40;
+
 #[test]
 fn the_engine_and_the_model_agree_on_release_and_file_loss() {
     let cover = RefCell::new(Cover::default());
@@ -690,6 +693,8 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
         .unwrap();
     let c = cover.into_inner();
     eprintln!("{c:?}");
+    // A fresh seed's histories can miss a rare case below 1,024; the fixed ones reach each at any count (Q-13885).
+    let fresh = matches!(RunConfig::default().rng_seed, RngSeed::Fixed(_)) && cases() < 1024;
     // A fifth or less of what three runs at 1,024 measured, scaled to the case count.
     let floor = |at_1024: u64| (at_1024 * u64::from(cases()) / 1024).max(1);
     for (name, got, want) in [
@@ -719,7 +724,7 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
         ),
     ] {
         assert!(
-            got >= floor(want),
+            got >= floor(want) || fresh && want < COMMON,
             "{name}: {got} below {}; {c:?}",
             floor(want)
         );
@@ -730,6 +735,72 @@ fn pinned(ops: &[Op]) -> Cover {
     let mut c = Cover::default();
     history(ops, &mut c);
     c
+}
+
+/// Fixed histories reach every rare case whose floor the property asks of a fresh seed only from 1,024 histories up,
+/// but for two pinned elsewhere: `InputsHeld` by `an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules`, a
+/// lost file listed again by `a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides`.
+#[test]
+fn fixed_histories_reach_the_rare_cases_the_property_counts() {
+    use Op::*;
+    let c = pinned(&[
+        Ingest(0, 3),
+        Ingest(1, 3),
+        Advance(HOUR),
+        Compact,
+        Ingest(0, 1),
+        Ingest(0, 1),
+        Seal,
+        Ingest(1, 1),
+        Compact,
+        Ingest(0, 1),
+        Seal,
+        Ingest(1, 1),
+        Compact,
+        Seal,
+        Compact,
+        Merge,
+        Corrupt(98),
+        Advance(HOUR),
+        RemoveRetired,
+        RecordLost(0, true),
+    ]);
+    assert_eq!(c.file_holds, 1);
+    let c = pinned(&[
+        Seal,
+        Ingest(0, 1),
+        Seal,
+        Compact,
+        Ingest(0, 1),
+        Corrupt(103),
+        Ingest(0, 1),
+        Advance(8 * DAY),
+        Release,
+        RecordLost(0, true),
+        Ingest(0, 1),
+        Ingest(0, 1),
+        Restart,
+        Advance(8 * DAY),
+        Release,
+    ]);
+    assert_eq!((c.abandoning_passed, c.restart_then_release), (1, 1));
+    assert!(c.released_under_loss > 0);
+    let c = pinned(&[
+        Seal,
+        Ingest(0, 3),
+        Seal,
+        Ingest(0, 1),
+        Merge,
+        GapLoss(0),
+        Compact,
+        Advance(8 * DAY),
+        AckLogLoss(132),
+        Release,
+        Ingest(0, 1),
+        Ingest(0, 1),
+        Release,
+    ]);
+    assert!(c.gap_released > 0 && c.released_over_log_loss > 0);
 }
 
 /// A gap inside an acknowledged loss is already held by its record, so the writer records nothing and both sides
@@ -957,6 +1028,68 @@ fn a_lost_file_that_is_back_covers_its_segment_again_on_both_sides() {
     ]);
     assert_eq!(c.files_back, 1);
     assert_eq!((c.released, c.released_under_loss), (2, 0));
+}
+
+/// Q-13109: a file back and lost again beside a lower loss of the log stays under its own loss, whose first record the
+/// hold runs from.
+#[test]
+fn a_file_lost_again_beside_a_lower_loss_keeps_its_identity_and_its_hold_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(1, 1),
+        Ingest(0, 2),
+        Merge,
+        Seal,
+        Ingest(0, 1),
+        GapLoss(0),
+        Seal,
+        Compact,
+        RecordLost(190, false),
+        Ingest(0, 1),
+        Scrub,
+        Advance(8 * DAY),
+        Release,
+        RecordLost(0, true),
+        FileBack(0),
+        Ingest(0, 1),
+        LogLoss(3),
+        Advance(8 * DAY),
+        RecordLost(64, false),
+        AckLogLoss(88),
+        RecordLost(0, true),
+    ]);
+    assert_eq!(c.files_back, 1);
+}
+
+#[test]
+fn a_file_lost_again_beside_a_lower_loss_is_listed_again_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(1, 1),
+        Ingest(0, 2),
+        Merge,
+        Seal,
+        Ingest(0, 1),
+        GapLoss(0),
+        Compact,
+        RecordLost(190, false),
+        Seal,
+        Ingest(0, 1),
+        Scrub,
+        Advance(8 * DAY),
+        Release,
+        RecordLost(0, true),
+        FileBack(0),
+        Ingest(0, 1),
+        LogLoss(3),
+        RecordLost(64, false),
+        RecordLost(0, true),
+        Scrub,
+        FileBack(0),
+    ]);
+    assert_eq!(c.files_back, 2);
 }
 
 #[test]

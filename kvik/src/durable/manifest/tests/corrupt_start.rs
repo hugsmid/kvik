@@ -144,6 +144,55 @@ fn the_log_start_reads_a_manifest_the_rebuild_wrote() {
     w.shutdown().unwrap();
 }
 
+/// No start leaves a rebuild provisional while no copy source exists (Q-8272), so it is set by hand.
+#[test]
+fn no_segment_is_described_as_it_stands_while_a_provisional_rebuild_may_lack_records() {
+    use super::super::super::repair::segment::hole::{Described, Stands};
+    for finality in [Finality::Provisional, Finality::Final] {
+        let provisional = matches!(finality, Finality::Provisional);
+        let (r, store_id) = corrupt_store("describe-provisional");
+        let state = LocalState {
+            files: &[],
+            losses: &[],
+            lease_epoch: 0,
+            mark_file_id: 0,
+        };
+        let (appender, _) =
+            rebuild_manifest(&r.fs, &r.dir, store_id, state, &Unused, finality, 1).unwrap();
+        assert_eq!(appender.holds(), provisional);
+        let opening = super::super::Opening {
+            appender: Some(appender),
+            hold: None,
+        };
+        let m = opening.start(
+            Box::new(|| (0, u64::MAX)),
+            Default::default(),
+            kvik_log::published::Published::new(),
+            Default::default(),
+            Default::default(),
+        );
+        let s = Stands {
+            generation: 0,
+            file_id: 1,
+            hash: [7; 32],
+            range: Some((1, 2)),
+            held: vec![(1, 2)],
+            spans: Vec::new(),
+            sound: false,
+        };
+        let before = manifest_bytes(&r.fs, &r.dir);
+        let mut d = m.slot.as_ref().unwrap().wait().unwrap();
+        let got = d.describe_as_it_stands(&s, Default::default(), Default::default(), 2, &|_| {});
+        let want = if provisional {
+            Described::Refused
+        } else {
+            Described::Listed
+        };
+        assert_eq!(got.unwrap(), want);
+        assert_eq!(manifest_bytes(&r.fs, &r.dir) == before, provisional);
+    }
+}
+
 #[test]
 fn a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts_degraded() {
     let (r, store_id) = corrupt_store("rebuilt");
@@ -261,7 +310,8 @@ fn a_crash_at_each_write_of_the_rebuild_is_finished_by_the_next_open() {
         fs.crash_after(k);
         let _ = rebuild_if_corrupt(&fs, &r.dir, store_id, 1);
         fs.power_loss();
-        let config = config_on(&fs, &r.clock, &r.dir, true);
+        let mut config = config_on(&fs, &r.clock, &r.dir, true);
+        config.env.reboot();
         let w = Writer::open(&config).unwrap();
         read_manifest(&manifest_bytes(&fs, &r.dir), &store_id).unwrap();
         assert!(rebuilt_reason(&w).is_some(), "crash after {k}");
@@ -282,6 +332,20 @@ fn acknowledging_a_rebuild_clears_degraded_health_and_survives_a_restart() {
     assert!(rebuilt_reason(&w).is_none());
     assert_eq!(w.stats().log.manifest_rebuilds, 1);
     w.shutdown().unwrap();
+}
+
+/// Q-13121.
+#[test]
+fn a_start_that_ends_read_only_shows_the_rebuild_recorded_before_it() {
+    let (r, _) = corrupt_store("read-only");
+    let w = Writer::open(&r.config).unwrap();
+    w.shutdown().unwrap();
+    drop(w);
+    let (op, other) = (FaultOp::SyncDir, std::io::ErrorKind::Other);
+    r.fs.fail_nth(op, "/log", 0, other);
+    let w = Writer::open(&r.config).unwrap();
+    assert!(matches!(w.health(), Health::ReadOnly { .. }));
+    assert_eq!(w.stats().log.manifest_rebuilds, 1);
 }
 
 #[test]

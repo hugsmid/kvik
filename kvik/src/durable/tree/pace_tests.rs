@@ -259,3 +259,95 @@ fn a_refused_checkpoint_past_half_the_stretch_is_retried_no_sooner_than_a_minute
     }
     assert!(waited >= 59, "retried after {waited} s");
 }
+
+/// Tells the job of segments sealed at `ends` above `k`.
+fn seal_at(st: &Store, k: LogPos, ends: impl IntoIterator<Item = u64>) {
+    let j = st.w.tree.clone().unwrap();
+    for i in ends {
+        j.sealed(LogPos {
+            sequence: k.sequence + i,
+            ..k
+        });
+    }
+}
+
+fn some_readings(st: &mut Store, n: u64) {
+    let rs: Vec<(u64, Option<f64>)> = (0..n).map(|i| (20 + i, Some(i as f64))).collect();
+    st.emit(Intent::Normal, &rs);
+    st.read_now();
+}
+
+#[test]
+fn a_checkpoint_is_due_at_32_segments_sealed_above_k_and_not_at_31() {
+    let (mut st, k, _) = checkpointed("due-by-segments", 1 << 20);
+    some_readings(&mut st, 40);
+    // One that ends at K holds nothing above it.
+    seal_at(&st, k, 0..32);
+    assert!(!hand_until(&st, 300, |r| r.checkpoint > k), "31 above K");
+    seal_at(&st, k, [32]);
+    assert!(hand_until(&st, 30, |r| r.checkpoint > k), "32 above K");
+    let k = newest_root(&st.fs, &st.dir).checkpoint;
+    some_readings(&mut st, 40);
+    assert!(
+        !hand_until(&st, 300, |r| r.checkpoint > k),
+        "the seals below the new K do not count"
+    );
+    seal_at(&st, k, 1..=31);
+    assert!(!hand_until(&st, 60, |r| r.checkpoint > k), "31 again");
+}
+
+#[test]
+fn a_checkpoint_due_by_segments_comes_no_sooner_than_a_minute_after_the_last() {
+    let (mut st, k, at) = checkpointed("due-by-segments-pace", 1 << 20);
+    some_readings(&mut st, 40);
+    // Handed over out of order, as a restarted seal is.
+    seal_at(&st, k, (1..=32).rev());
+    let j = st.w.tree.clone().unwrap();
+    let mut now = at;
+    while now < at + Duration::from_secs(55) {
+        now = later(Duration::from_secs(5));
+        j.step(st.synced(), now, false);
+        assert_eq!(newest_root(&st.fs, &st.dir).checkpoint, k);
+    }
+    assert!(hand_until(&st, 30, |r| r.checkpoint > k));
+}
+
+#[test]
+fn seals_of_another_generation_make_no_checkpoint_due() {
+    let (mut st, k, _) = checkpointed("due-by-segments-generation", 1 << 20);
+    some_readings(&mut st, 4);
+    let next = LogPos {
+        generation: k.generation + 1,
+        ..k
+    };
+    seal_at(&st, next, 1..=32);
+    assert!(!hand_until(&st, 300, |r| r.checkpoint > k));
+}
+
+#[test]
+fn a_refused_checkpoint_with_32_segments_sealed_above_k_is_retried_no_sooner_than_a_minute() {
+    let (mut st, k, _) = checkpointed("refused-retry-segments", 1 << 20);
+    let rs: Vec<(u64, Option<f64>)> = (1..=40u64)
+        .map(|d| (d * 900 + 60, Some(d as f64)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.read_now();
+    seal_at(&st, k, 1..=32);
+    let critical = crate::config::Limits::default().disk_critical;
+    st.fs.set_free_space(critical + 2048);
+    let j = st.w.tree.clone().unwrap();
+    let mut steps = 0;
+    while j.behind().is_none() {
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+        steps += 1;
+        assert!(steps <= 120, "refused once a minute has passed");
+    }
+    st.fs.set_free_space(critical + (1 << 30));
+    let mut waited = 0;
+    while newest_root(&st.fs, &st.dir).checkpoint == k {
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+        waited += 1;
+        assert!(waited < 120, "lands once it fits");
+    }
+    assert!(waited >= 59, "retried after {waited} s");
+}

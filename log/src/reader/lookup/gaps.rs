@@ -8,6 +8,7 @@ use super::*;
 use crate::header::FileHeader;
 use crate::mark::MarkSlot;
 use crate::reader::continuity::{Judged, passed_over};
+use crate::reader::hole::Between;
 use crate::reader::spans::{Hole, SealedSpans};
 
 /// What became of a slot whose segment is absent by name.
@@ -19,7 +20,8 @@ pub(super) enum Left {
     /// Nothing says why, and every position below this slot is at or below those asked for: the call does not need it,
     /// and it stays for one that may (Q-12942).
     Below(u32),
-    /// It may be needed: a fact was taken from it (Q-1066), or what is around it cannot be told now.
+    /// It may be needed: a fact was taken from it and its loss is not recorded (Q-1066, Q-13254), or what is around it
+    /// cannot be told now.
     Stays,
     /// There is no summary any more, and the call walks.
     GivenUp,
@@ -144,6 +146,7 @@ impl LogReader {
         let mut run = vec![slot];
         let mut beside = [None, None];
         let mut held = false;
+        let mut bottom = false;
         'run: for (down, there) in [true, false].into_iter().zip(&mut beside) {
             let mut at = slot;
             loop {
@@ -151,6 +154,11 @@ impl LogReader {
                     return Left::GivenUp;
                 };
                 if spans.name(at).is_none_or(|n| stays(self, n)) {
+                    if bottom && at != slot {
+                        // No gap is noted at the bottom, so it need not go too.
+                        run.pop();
+                        break;
+                    }
                     if released && at != slot {
                         held = true;
                         break 'run;
@@ -168,9 +176,7 @@ impl LogReader {
                 run.push(next);
                 at = next;
             }
-            if there.is_none() {
-                break;
-            }
+            bottom |= down && there.is_none();
         }
         let names = run
             .iter()
@@ -196,6 +202,7 @@ impl LogReader {
         let ends = (!held)
             .then(|| self.ends_beside((below, above), (gap, gap)))
             .flatten();
+        let alone = ends.is_none();
         let ends = match ends {
             Some(ends) => ends,
             None if released || vanished.is_empty() => {
@@ -206,6 +213,14 @@ impl LogReader {
                 });
                 (None, None)
             }
+            None if vanished
+                .iter()
+                .all(|n| matches!(self.wholly_lost(n.file_id, n.generation, mark), Ok(true))) =>
+            {
+                // Nothing is missing that the summary would have to note: it is built again without them (Q-13994).
+                self.caches.drop_slots();
+                return Left::GivenUp;
+            }
             None => return Left::Stays,
         };
         for (i, &k) in run.iter().enumerate() {
@@ -215,8 +230,15 @@ impl LogReader {
             } else {
                 (None, None)
             };
+            if alone && !self.end_as_released(k) {
+                return Left::GivenUp;
+            }
             let forget = |spans: &mut SealedSpans, room: &mut dyn FnMut(usize) -> bool| {
-                spans.forget(k, ends, room)
+                if alone {
+                    spans.let_go(k, room)
+                } else {
+                    spans.forget(k, ends, room)
+                }
             };
             if !self.caches.change(0, forget) {
                 return Left::GivenUp;
@@ -231,6 +253,25 @@ impl LogReader {
         Left::Forgotten
     }
 
+    /// Notes the gap after a slot whose last sequence never read, from past the end of the released prefix it is part of;
+    /// `false` if there is no summary any more.
+    fn end_as_released(&mut self, slot: u32) -> bool {
+        let Some(spans) = self.caches.spans() else {
+            return false;
+        };
+        let through = self.manifest.released.as_ref().and_then(|r| r.through);
+        let of = spans.name(slot).map(|n| n.generation);
+        let Some(last) = through.filter(|t| Some(t.generation) == of && !spans.knows(slot).1)
+        else {
+            return true;
+        };
+        let next = spans.neighbours(slot).1.and_then(|k| spans.name(k));
+        let above = next.and_then(|n| self.base_by_name(n).ok().flatten());
+        self.caches.change(0, |spans, room| {
+            spans.reend(slot, Some(last.sequence), above, room)
+        })
+    }
+
     /// Whether the segment of `slot` is there: by name, unless this call has read it.
     pub(super) fn slot_there(&self, slot: u32, seen: &Seen) -> bool {
         let name = self.caches.spans().and_then(|s| s.name(slot));
@@ -239,7 +280,7 @@ impl LogReader {
 
     /// Judges the gaps between neighbouring slots, and the one from the last slot to the first segment of the tail, as
     /// [`LogReader::range_hole`] does with `above`, but for those below segment `from`. One that recorded losses cover is
-    /// dropped for good.
+    /// dropped for good. `noted` takes the first that stands, else the first that the caller holds lost.
     pub(super) fn judge_slots(
         &mut self,
         mark: &MarkSlot,
@@ -247,6 +288,7 @@ impl LogReader {
         from: u64,
         above: Option<Position>,
         seen: &Seen,
+        noted: &mut Option<LookupHole>,
     ) -> Result<Gaps, ReaderError> {
         let next = match seen.tail.first() {
             Some(&n) => self.base_by_name(n)?.map(|base| (n, base)),
@@ -275,30 +317,35 @@ impl LogReader {
                 file_id: hole.file_id,
                 sealed: held.is_some(),
             };
-            match self.judge_between(hole.prev, n, (hole.first, hole.last), lost) {
-                Ok(Some(Judged::Covered)) if held.is_some() => {
+            let gap = (hole.first, hole.last);
+            let stands = match self.judge_between(Some(hole.prev), n, gap, lost)? {
+                Between::Explained(Judged::Covered) if held.is_some() => {
                     if let Some(slots) = &mut self.caches.slots {
                         slots.spans.explain(&hole);
                     }
                     continue;
                 }
-                Ok(None | Some(Judged::Covered | Judged::Released { .. })) => {
+                Between::Served | Between::Explained(_) => {
                     k += 1;
                     continue;
                 }
-                Ok(Some(Judged::Hole { .. })) => {}
-                Err(ReaderError::SegmentMissing { file_id }) => {
-                    // With the slot below it gone too, that one is judged first: told alone, this would be the answer
-                    // to every lookup.
-                    let below = self.caches.spans().and_then(|s| s.slot_of(hole.prev));
-                    if below.is_none_or(|k| self.slot_there(k, seen))
-                        && let Err(e) = self.unless_released(file_id, hole.generation)
-                    {
-                        self.release_slots(mark.segment());
-                        return Err(e);
-                    }
+                Between::Stands(s) => s,
+            };
+            if let Some(file_id) = stands.missing {
+                // With the slot below it gone too, that one is judged first: told alone, this would be the answer to
+                // every lookup.
+                let below = self.caches.spans().and_then(|s| s.slot_of(hole.prev));
+                if below.is_none_or(|k| self.slot_there(k, seen))
+                    && let Err(e) = self.unless_released(file_id, hole.generation)
+                {
+                    self.release_slots(mark.segment());
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
+            }
+            if stands.held_lost {
+                noted.get_or_insert(stands.hole);
+                k += 1;
+                continue;
             }
             // A segment beside it may have left since: the gap is then another, or none.
             let mut left = false;
@@ -326,6 +373,7 @@ impl LogReader {
                     return Ok(Gaps::Again);
                 }
             }
+            *noted = Some(stands.hole);
             return Ok(Gaps::Stand);
         }
     }
@@ -334,7 +382,6 @@ impl LogReader {
     /// notes the gap after it again from the files as they are.
     pub(super) fn end_moved(&mut self, n: SegmentName) {
         self.verified.forget((n.generation, n.file_id));
-        self.verified.uncover_above((n.generation, n.file_id));
         self.caches.drop_index(n.file_id);
         let Some(spans) = self.caches.spans() else {
             return;
@@ -355,13 +402,15 @@ impl LogReader {
     /// Whether nothing is missing between the sealed segment `n`, once [`LogReader::end_moved`], and the next one
     /// present up to `mark`, the mark's generation and segment, but what recorded losses hold or a hole at or
     /// below `above` (RC-8). An end that does not
-    /// read is not judged, as in a new reader (Q-7517); where a read fails it cannot be told.
+    /// read is not judged, as in a new reader (Q-7517); where a read fails it cannot be told. `noted` takes one that is
+    /// missing, or that the caller holds lost.
     pub(super) fn end_explained(
         &mut self,
         n: SegmentName,
         mark: (u32, u64),
         above: Option<Position>,
         lost: &dyn Fn(u64, u64, u64) -> bool,
+        noted: &mut Option<LookupHole>,
     ) -> Result<bool, ReaderError> {
         let (generation, mark_file) = mark;
         let mut next = None;
@@ -396,18 +445,20 @@ impl LogReader {
             // The last of an older generation has no gap after it.
             return Ok(n.generation < generation);
         };
-        match self.range_hole(&[n, next], above, lost) {
-            Ok(hole) => Ok(hole.is_none()),
-            Err(ReaderError::SegmentMissing { file_id }) => {
-                if let Err(e) = self.unless_released(file_id, n.generation) {
-                    self.release_slots(mark);
-                    return Err(e);
-                }
-                Ok(false)
-            }
-            Err(ReaderError::Io { .. }) => Ok(false),
-            Err(e) => Err(e),
+        let s = match self.range_hole(&[n, next], false, above, lost) {
+            Ok(None) => return Ok(true),
+            Ok(Some(s)) => s,
+            Err(ReaderError::Io { .. }) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if let Some(file_id) = s.missing
+            && let Err(e) = self.unless_released(file_id, n.generation)
+        {
+            self.release_slots(mark);
+            return Err(e);
         }
+        noted.get_or_insert(s.hole);
+        Ok(s.held_lost)
     }
 
     /// Marks incomplete each range that could need the segment of `slot`, which is gone (Q-12696).

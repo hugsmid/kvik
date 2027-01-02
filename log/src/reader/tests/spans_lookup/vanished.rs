@@ -74,7 +74,7 @@ fn a_chosen_segment_its_held_index_rules_out_is_not_opened() {
 
 /// Q-1066, Q-8100: nothing was taken from it, so only its gap counts, between the nearest that are there.
 #[test]
-fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
+fn a_vanished_segment_nothing_was_taken_from_is_a_gap_in_the_middle_and_at_the_bottom() {
     for interior in [true, false] {
         let mut w = Timed::new();
         w.seal(8);
@@ -87,8 +87,8 @@ fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
         remove(&w, &all[gone]);
         assert!(whole(&look(&mut r, &others)), "not noticed yet");
         let got = look(&mut r, &needs);
-        assert_eq!((whole(&got), got.vanished), (!interior, 1));
-        assert_eq!(whole(&look(&mut r, &others)), !interior);
+        assert_eq!((whole(&got), got.vanished), (false, 1));
+        assert!(!whole(&look(&mut r, &others)));
         assert!(got.facts.is_empty());
         let fresh = look(&mut w.reader(), &needs);
         assert_eq!((fresh.complete, fresh.facts), (got.complete, got.facts));
@@ -114,7 +114,7 @@ fn a_vanished_segment_that_is_back_is_read_by_a_reader_that_forgot_it() {
         } else {
             look(&mut r, &needs)
         };
-        assert_eq!((whole(&got), got.vanished), (k == 0 || covered, 1));
+        assert_eq!((whole(&got), got.vanished), (covered, 1));
         assert!(got.facts.is_empty());
         if released {
             record_released(&w.fs, &all[..k]);
@@ -331,7 +331,10 @@ fn a_reader_that_forgot_many_segments_tries_a_bounded_number_of_them_a_lookup_an
     let (mut r, seen) = watched(&mut w, SetAside::default());
     look(&mut r, &[all_of(9)]);
     let (bytes, needs) = (w.fs.read(&w.path(all[0])).unwrap(), times_of(&w, all[0]));
+    let (first, last) = w.sequences(all[0]);
     remove(&w, &all[..1]);
+    // No hole says where to look.
+    record_lost(&w.fs, all[0].file_id, first, last);
     assert_eq!(look(&mut r, &needs).vanished, 1);
     let none = [all_of(9)];
     seen.take();
@@ -503,7 +506,9 @@ fn a_segment_gone_unnoticed_is_not_forgotten_by_builds_that_fail() {
     let ((low, first), (needs, third), (_, last)) = (of(0), of(3), of(5));
     remove(&w, &all[3..=3]);
     assert_eq!(look(&mut r, &needs).complete, [false; 4]);
+    let (from, to) = w.sequences(all[0]);
     remove(&w, &all[..1]);
+    record_lost(&w.fs, all[0].file_id, from, to);
     assert_eq!(r.caches.away.len(), 1, "the other is not noticed");
     put_back(&w, all[3], &third);
     let mut misnamed = last.clone();
@@ -752,4 +757,213 @@ fn a_segment_gone_before_the_summary_took_it_is_read_once_it_is_back() {
         assert!(whole(&got), "{sealed}");
         assert_eq!(got.facts, look(&mut w.reader(), &wanted).facts);
     }
+}
+
+/// Q-13248: the hole stands while the lowest segment, though recorded released, is there, and is none once it left.
+#[test]
+fn a_hole_below_a_released_generation_stands_until_its_segments_leave() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let restored = w.sealed();
+    let (mut w, _) = restore(w, 1);
+    w.seal(5);
+    let recent = times_of(&w, w.sealed()[4]);
+    let mut r = w.reader();
+    assert!(whole(&look(&mut r, &[all_of(9)])));
+    let gone = times_of(&w, restored[0]);
+    remove(&w, &restored[..1]);
+    assert!(!whole(&look(&mut r, &gone)));
+    let last = w.sequences(restored[2]).1;
+    record_released_through(&w.fs, &[(restored[1], 0), (restored[2], last)]);
+    let got = look(&mut r, &recent);
+    assert_eq!(got.complete, [false; 4]);
+    assert_eq!(got.hole.unwrap().file_id, restored[1].file_id);
+    remove(&w, &restored[1..]);
+    let got = r.lookup(&recent, &NONE);
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    let got = look(&mut r, &recent);
+    assert!(whole(&got) && got.hole.is_none());
+    let fresh = look(&mut w.reader(), &recent);
+    assert_eq!((got.released, got.facts), (fresh.released, fresh.facts));
+}
+
+/// Q-13248: a fact was taken from the segment gone above it, so that one's slot stays; its index says that it holds
+/// nothing asked for (Q-12696).
+#[test]
+fn a_released_segment_below_one_that_stays_is_said_once() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let (mut w, one) = restore(w, 1);
+    w.seal(6);
+    let (mut w, two) = restore(w, 2);
+    w.seal(8);
+    let all = w.sealed();
+    let (b0, b1, b2) = (all[3], all[4], all[5]);
+    let recent = times_of(&w, all[7]);
+    let ends = one.ends().iter().chain(two.ends()).cloned().collect();
+    let (mut r, _) = watched(&mut w, SetAside::new(ends));
+    assert!(whole(&look(&mut r, &[all_of(9)])));
+    let taken = times_of(&w, b2);
+    assert!(!look(&mut r, &taken).facts.is_empty());
+    let gone = times_of(&w, b0);
+    let last = w.sequences(b1).1;
+    remove(&w, &[b0]);
+    assert!(!whole(&look(&mut r, &gone)));
+    record_released_through(&w.fs, &[(b1, last)]);
+    remove(&w, &[b1, b2]);
+    let got = r.lookup(&recent, &NONE);
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    let fresh = look(&mut w.reader(), &recent);
+    for _ in 0..3 {
+        let got = look(&mut r, &recent);
+        assert!(whole(&got) && got.hole.is_none());
+        assert_eq!((got.released, &got.facts), (fresh.released, &fresh.facts));
+        assert_eq!(look(&mut r, &taken).complete, [false; 4]);
+    }
+}
+
+/// Q-13248: a slot of a later generation, let go while one that stays is judged, is not judged as if it were there.
+#[test]
+fn a_released_segment_let_go_beside_one_that_stays_is_said_once() {
+    let mut w = Timed::new();
+    let mut ends = Vec::new();
+    for generation in 1..=3 {
+        w.seal(3 * generation as usize);
+        let aside;
+        (w, aside) = restore(w, generation);
+        ends.extend(aside.ends().iter().cloned());
+    }
+    w.seal(12);
+    let all = w.sealed();
+    let recent = times_of(&w, all[11]);
+    let (mut r, _) = watched(&mut w, SetAside::new(ends));
+    assert!(whole(&look(&mut r, &[all_of(9)])));
+    let taken = times_of(&w, all[5]);
+    look(&mut r, &taken);
+    let lasts = [4, 10].map(|k| (all[k], w.sequences(all[k]).1));
+    for k in [3, 9] {
+        let gone = times_of(&w, all[k]);
+        remove(&w, &[all[k]]);
+        assert!(!whole(&look(&mut r, &gone)));
+    }
+    record_released_through(&w.fs, &lasts);
+    remove(&w, &[all[4], all[5], all[10]]);
+    let got = r.lookup(&recent, &NONE);
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    let fresh = look(&mut w.reader(), &recent);
+    for _ in 0..2 {
+        let got = look(&mut r, &recent);
+        assert!(whole(&got) && got.hole.is_none());
+        assert_eq!((got.released, &got.facts), (fresh.released, &fresh.facts));
+        assert_eq!(look(&mut r, &taken).complete, [false; 4]);
+    }
+}
+
+/// Q-13248: a reader that took nothing from it is told no more than a new one.
+#[test]
+fn the_last_segment_gone_of_a_generation_names_a_hole_only_if_a_fact_was_taken_from_it() {
+    for taken in [false, true] {
+        let mut w = Timed::new();
+        w.seal(3);
+        let restored = w.sealed();
+        let (mut w, _) = restore(w, 1);
+        w.seal(5);
+        let recent = times_of(&w, w.sealed()[4]);
+        let mut r = w.reader();
+        assert!(whole(&look(&mut r, &[all_of(9)])));
+        if taken {
+            assert!(!look(&mut r, &times_of(&w, restored[2])).facts.is_empty());
+        }
+        let gone = times_of(&w, restored[0]);
+        remove(&w, &restored[..2]);
+        assert!(!whole(&look(&mut r, &gone)));
+        remove(&w, &restored[2..]);
+        let fresh = look(&mut w.reader(), &recent);
+        assert!(whole(&fresh) && fresh.hole.is_none());
+        for _ in 0..2 {
+            let got = look(&mut r, &recent);
+            assert_eq!(got.complete, [!taken; 4]);
+            assert_eq!(
+                got.hole.map(|h| h.file_id),
+                taken.then_some(restored[2].file_id)
+            );
+            assert_eq!((got.released, &got.facts), (fresh.released, &fresh.facts));
+        }
+    }
+}
+
+/// Q-13248: one of its generation is there above it, so the bottom is judged by that one in the same lookup.
+#[test]
+fn a_segment_let_go_while_one_that_stays_is_judged_leaves_its_generation_to_the_next() {
+    // Whether its own hole was noticed before, and whether only the segment in use is there above it.
+    for (noticed, in_use) in [(true, false), (false, false), (false, true)] {
+        let mut w = Timed::new();
+        let mut ends = Vec::new();
+        for generation in 1..=3 {
+            w.seal(3 * generation as usize);
+            let aside;
+            (w, aside) = restore(w, generation);
+            ends.extend(aside.ends().iter().cloned());
+        }
+        w.seal(13);
+        let all = w.sealed();
+        let elsewhere = times_of(&w, all[7]);
+        let (mut r, _) = watched(&mut w, SetAside::new(ends.clone()));
+        assert!(whole(&look(&mut r, &[all_of(9)])));
+        let next = if in_use {
+            w.mark().file_id
+        } else {
+            all[11].file_id
+        };
+        let below = w.sequences(all[if in_use { 12 } else { 10 }]).1;
+        let lasts = [4, 8].map(|k| (all[k], w.sequences(all[k]).1));
+        for k in if noticed { &[3, 9][..] } else { &[3] } {
+            let gone = times_of(&w, all[*k]);
+            remove(&w, &[all[*k]]);
+            assert!(!whole(&look(&mut r, &gone)));
+        }
+        record_released_through(&w.fs, &lasts);
+        remove(&w, &[all[4], all[5], all[8], all[10]]);
+        if !noticed {
+            remove(&w, &[all[9]]);
+        }
+        if in_use {
+            remove(&w, &all[11..]);
+        }
+        // Its end does not read, so the released segment above the restored ones stays.
+        let path = w.path(all[2]);
+        let bytes = w.fs.read(&path).unwrap();
+        let at = bytes.len() - END_MARKER_LEN - 20;
+        w.fs.poke(&path, at, &[!bytes[at]]);
+        let stays = all[4].file_id;
+        let lost = move |file: u64, _: u64, _: u64| file == stays;
+        let (mut fresh, _) = watched(&mut w, SetAside::new(ends));
+        let got = r.lookup(&elsewhere, &lost);
+        assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+        for r in [&mut r, &mut fresh] {
+            for _ in 0..2 {
+                let got = r.lookup(&elsewhere, &lost).unwrap();
+                assert_eq!(got.complete, [false; 4], "{noticed} {in_use}");
+                let hole = got.hole.unwrap();
+                let through = (hole.first.sequence, hole.last.sequence);
+                assert_eq!((hole.file_id, hole.first.generation), (next, 3));
+                assert_eq!(through, (1, below));
+            }
+        }
+    }
+}
+
+/// What the caches hold of it would stay until their limit.
+#[test]
+fn the_index_of_a_forgotten_segment_is_dropped() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let mut r = w.reader();
+    look(&mut r, &[all_of(9)]);
+    let needs = times_of(&w, all[3]);
+    let bytes = r.caches.bytes();
+    remove(&w, &all[3..4]);
+    assert_eq!(look(&mut r, &needs).vanished, 1);
+    assert!(r.caches.bytes() < bytes);
 }

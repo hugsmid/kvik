@@ -14,12 +14,13 @@ use kvik_log::store::LOG_DIR;
 
 use super::compact::run::DATA_DIR;
 
-const COPY: &str = ".copy.tmp";
+/// What follows `N` in the name of a copy being written.
+pub(crate) const COPY_TMP: &str = ".copy.tmp";
 const KEPT: &str = ".damaged-";
 
 /// `N.copy.tmp` for the file at `path`.
 pub(crate) fn copy_tmp(path: &Path) -> PathBuf {
-    beside(path, COPY)
+    beside(path, COPY_TMP)
 }
 
 /// `N.damaged-<epoch>` for the file at `path`.
@@ -55,7 +56,7 @@ pub(crate) fn remove_copies(fs: &dyn Fs, dir: &Path) -> io::Result<usize> {
         };
         let mut here = 0;
         for e in entries.iter().filter(|e| !e.is_dir) {
-            if e.name.strip_suffix(COPY).is_some_and(|n| !n.is_empty()) {
+            if e.name.strip_suffix(COPY_TMP).is_some_and(|n| !n.is_empty()) {
                 fs.remove_file(&d.join(&e.name))?;
                 here += 1;
             }

@@ -84,6 +84,13 @@ pub enum StoreError {
         /// What disagrees.
         detail: String,
     },
+    /// A segment's name, the mark or a manifest record gives a file id so high that too few are left above it for the
+    /// segments to come (`format.md` A.12).
+    #[error("file id {file_id:016x} leaves too few ids for new segments")]
+    FileIds {
+        /// The highest file id found.
+        file_id: u64,
+    },
 }
 
 impl StoreError {

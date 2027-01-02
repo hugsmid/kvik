@@ -5,6 +5,7 @@ use super::seed::Seed;
 use super::wfold_tree::TreeSeat;
 
 mod below_fold;
+mod maintenance;
 mod passed;
 pub(crate) mod released;
 mod seeded;
@@ -13,7 +14,6 @@ mod shutdown;
 mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
-use kvik_log::writer::share::Task;
 pub(crate) use released::released_prefix;
 use seeded::start_seeded;
 use served::note_served;
@@ -126,14 +126,15 @@ impl Writer {
         let start_fault = writer.fault().cloned();
         let start_losses = start_losses(&writer, env.boot.current());
         let latch = Arc::new(Latch::timed(env.clock.clone()));
-        latch.set_strays(
-            writer
-                .start_report()
+        let found = writer.start_report();
+        latch.set_strays(manifest::listing::Strays {
+            named: found
                 .strays
                 .iter()
                 .map(|n| (n.generation, n.file_id))
                 .collect(),
-        );
+            aside: found.aside.iter().cloned().collect(),
+        });
         let clocks = Arc::new(clock::Clocks::new(env.clock.clone()));
         // A seeded start where the files allow it (`spec.md` §3 Order of a start); otherwise the kept log, read once
         // in parts: the registry, the decision state, the counters and the losses passed over (roadmap 11.0, Q-947);
@@ -357,6 +358,7 @@ impl Writer {
         let hub = match delivering {
             Ok(mut d) => {
                 let c = &config.conditions;
+                d.set_copy_wait(config.repair.copy_wait);
                 d.set_gate_config(deliver::GateConfig {
                     span: i64::try_from(c.replay_max.span.as_nanos()).unwrap_or(i64::MAX),
                     facts: c.replay_max.facts,
@@ -436,14 +438,17 @@ impl Writer {
             },
             ..share
         };
+        let blocks: Arc<manifest::listing::Blocks> = Arc::default();
         let job = listing.clone().map(|h| {
+            let mut lister = manifest::listing::Lister::new(
+                h.clone(),
+                env.fs.clone(),
+                dir.join(LOG_DIR),
+                clock.clone(),
+            );
+            lister.name_blocks(blocks.clone());
             compact::job::Compactor::new(compact::job::Parts {
-                lister: manifest::listing::Lister::new(
-                    h.clone(),
-                    env.fs.clone(),
-                    dir.join(LOG_DIR),
-                    clock.clone(),
-                ),
+                lister,
                 ctx: h,
                 fs: env.fs.clone(),
                 dir: dir.clone(),
@@ -472,57 +477,47 @@ impl Writer {
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
         let cover = super::repair::rebuild::Cover::default();
-        // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
-        let examines = opening.as_ref().filter(|_| super::repair::segment::runs());
-        let examine = job.as_ref().and(examines).map(|_| {
-            super::repair::segment::Examine::new(super::repair::segment::Parts {
-                fs: env.fs.clone(),
-                dir: dir.clone(),
-                store_id: descriptor.store_id,
-                clock: env.clock.clone(),
-                segments: Box::new(super::repair::segment::SlotSegments {
-                    slot: slot_cell.clone(),
-                    attached: gauge.clone(),
-                    latch: latch.clone(),
-                    by: super::repair::segment::loss::Recorder {
-                        boot_id: env.boot.current().unwrap_or_default(),
-                        // A mark of no reset carries the zero stamp, as a start's own record does; absent would count
-                        // as later than every reset (Q-124 (c)).
-                        stamp: Some(writer.directory_start().stamp.unwrap_or_default()),
-                    },
-                    driver: driver.clone(),
-                }),
-                latch: latch.clone(),
-                check: scrub_handle.clone(),
-                rebuild: Some(super::repair::rebuild::Parts::new(
-                    (env.fs.clone(), dir.clone()),
-                    descriptor.store_id,
-                    writer.generation(),
-                    cover.clone(),
-                    job.clone(),
-                    {
-                        let hook = hook.clone();
-                        Box::new(move |lost| hook.ask_reread(lost))
-                    },
-                )),
-            })
-        });
+        let hole_log = super::repair::segment::hole::LogCell::default();
+        // `docs/spec.md` §8 Corrupt block, Q-13018: with the chunk job and the check off too; a start that failed records
+        // nothing.
+        let examine = opening
+            .as_ref()
+            .filter(|_| super::repair::segment::runs())
+            .filter(|_| job.is_some() || start_fault.is_none())
+            .map(|_| {
+                let rebuild = job.clone().map(|job| {
+                    let hook = hook.clone();
+                    super::repair::rebuild::Parts::new(
+                        (env.fs.clone(), dir.clone()),
+                        descriptor.store_id,
+                        writer.generation(),
+                        cover.clone(),
+                        Some(job),
+                        Box::new(move |lost| hook.ask_reread(lost)),
+                    )
+                });
+                maintenance::Examined {
+                    env: &env,
+                    dir: &dir,
+                    store_id: descriptor.store_id,
+                    slot: &slot_cell,
+                    gauge: &gauge,
+                    latch: &latch,
+                    driver: &driver,
+                    check: scrub_handle.clone(),
+                    stamp: writer.directory_start().stamp,
+                    log: &hole_log,
+                    blocks: &blocks,
+                    rebuild,
+                }
+                .build()
+            });
         let turn_reports: super::repair::turn::ReportsCell = Arc::default();
         let turn = opening
             .as_ref()
             .filter(|_| super::repair::turn::runs())
             .map(|_| super::repair::turn::Turn::new(slot_cell.clone(), turn_reports.clone()));
-        let task = (job.is_some() || scrub.is_some() || turn.is_some()).then(|| Task {
-            task: Box::new(
-                super::scrub::Maintenance::new(
-                    job.clone().map(compact::job::Shared),
-                    examine,
-                    scrub,
-                )
-                .with_repair(turn),
-            ),
-            share,
-        });
+        let task = maintenance::task(job.clone(), examine, scrub, turn, share);
         let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
             .map_err(|source| OpenError::Io {
                 path: dir.clone(),
@@ -536,20 +531,28 @@ impl Writer {
         let counters = Arc::new(Mutex::new(counters));
         let waiting = Arc::new(super::waiting::Waiting::default());
         let own_fault = Arc::new(Mutex::new(start_fault));
+        maintenance::follow(&hole_log, log.watch(), own_fault.clone());
         let published = kvik_log::published::Published::new();
         let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
-        let manifest = opening.map(|o| {
-            let watch = log.watch();
-            o.start(
-                Box::new(move || {
-                    let m = watch.mark_synced();
-                    (m.generation, m.sequence)
-                }),
-                own_fault.clone(),
-                published.clone(),
-                acks.clone(),
-            )
-        });
+        let manifest = opening
+            .map(|o| {
+                let watch = log.watch();
+                o.start(
+                    Box::new(move || {
+                        let m = watch.mark_synced();
+                        (m.generation, m.sequence)
+                    }),
+                    own_fault.clone(),
+                    published.clone(),
+                    acks.clone(),
+                    latch.clone(),
+                )
+            })
+            .or_else(|| {
+                let c = super::acks::catalogue(&*env.fs, &dir, &descriptor.store_id)?;
+                driver.note_catalogue(&c);
+                Some(manifest::Manifest::unopened(&c, &acks, &latch))
+            });
         // Corruption-ack design 4, W2: before the job can plan, with compaction off too; a failure is the store's fault.
         let made = super::repair_copy::MadeWithout {
             fs: env.fs.clone(),
@@ -857,18 +860,18 @@ impl Writer {
         let Some(job) = &self.job_task else {
             return Ok(());
         };
-        let target = {
+        let mut target = {
             let mut j = lock(job);
             j.settle_begin();
-            j.sealed_now().map_err(|e| crate::SettleError::Failed {
+            compact::job::Target::new(j.sealed_now().map_err(|e| crate::SettleError::Failed {
                 cause: format!("log directory: {e}"),
-            })?
+            })?)
         };
         loop {
             if closed() {
                 return Err(crate::SettleError::Closed);
             }
-            match lock(job).settle_step(&target) {
+            match lock(job).settle_step(&mut target) {
                 compact::job::SettleStep::Reached => return Ok(()),
                 compact::job::SettleStep::More => std::thread::yield_now(),
                 compact::job::SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),

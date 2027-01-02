@@ -23,6 +23,8 @@ pub struct World {
     pub background_timers: bool,
     /// The mark sync; every commit unless a test sets an interval.
     pub mark_sync: MarkSync,
+    /// `log.seal_interval`, which the log times by the process's own clock.
+    pub seal_interval: Duration,
     /// `limits.window_memory`, if not the default.
     pub window_memory: Option<u64>,
     /// Records the deliverer may hold (`Env::delivery_records`), if not set by `limits.delivery_memory`.
@@ -49,6 +51,7 @@ impl World {
             boot_count: 1,
             background_timers: true,
             mark_sync: LogConfig::default().mark_sync,
+            seal_interval: LogConfig::default().seal_interval,
             window_memory: None,
             delivery_records: None,
             conditions: None,
@@ -74,6 +77,7 @@ impl World {
         log.segment_size = 16 << 20;
         log.min_sync_interval = Duration::ZERO;
         log.mark_sync = self.mark_sync;
+        log.seal_interval = self.seal_interval;
         if self.release {
             log.seal_interval = SEAL_INTERVAL;
             log.release_after = Some(RELEASE_AFTER);

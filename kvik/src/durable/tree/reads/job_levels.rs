@@ -7,7 +7,7 @@ use kvik_tree::set::{Key, Seen};
 
 use super::*;
 use crate::durable::tree::job::INTERVAL;
-use crate::durable::tree::tests::{later, skew, tree_state};
+use crate::durable::tree::tests::{later, open_hand_rebooted, skew, tree_state};
 
 /// A run to rest takes two steps at the head, so a job needing many more has stopped making progress.
 const STEP_LIMIT: usize = 16;
@@ -218,6 +218,17 @@ fn roll_ups_through_late_data_a_restart_and_a_second_merge_at(every: Duration) {
 fn opened(base: &Rig, fs: MemFs) -> Rig {
     fs.restart();
     let w = open_hand(&fs, &base.clock, &base.dir);
+    on_files(base, fs, w)
+}
+
+/// [`opened`] after a power loss, on the next boot.
+fn opened_rebooted(base: &Rig, fs: MemFs) -> Rig {
+    fs.restart();
+    let w = open_hand_rebooted(&fs, &base.clock, &base.dir);
+    on_files(base, fs, w)
+}
+
+fn on_files(base: &Rig, fs: MemFs, w: Arc<Writer>) -> Rig {
     Rig {
         fs,
         clock: base.clock.clone(),
@@ -254,7 +265,7 @@ fn crash_at_each_operation(base: &Rig) -> usize {
         }
         let _ = rig.w.shutdown();
         rig.fs.power_loss();
-        let rig = opened(base, rig.fs.snapshot());
+        let rig = opened_rebooted(base, rig.fs.snapshot());
         assert_t7_at(&reader_of(&rig), &rig, &rolled_ranges(), &rolled_steps());
         assert!(rig.to_rest(), "crash after {n}");
         assert_eq!(temporaries(&rig), 0, "crash after {n}");

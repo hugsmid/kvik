@@ -21,6 +21,7 @@ use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::name::SegmentName;
 use crate::segment::{SealSummary, SealedFile, encode_seal_streamed};
 
+use super::aside::{is_gone, keep_aside};
 use super::{Fault, FaultOp, Halt};
 
 /// Bytes written per call while zero-filling a new segment. Longer writes leave the file cached in large folios
@@ -28,6 +29,8 @@ use super::{Fault, FaultOp, Halt};
 const FILL_CHUNK: usize = 64 << 10;
 /// Bytes read per call while a seal computes `file_crc32c`.
 const SEAL_READ: usize = 1 << 20;
+/// Files moved from a segment's sealed name in one try of its seal.
+const MOVES: u32 = 16;
 
 /// A segment the writer wants created ahead of use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,7 +98,7 @@ pub enum CreateError {
     Halted,
 }
 
-fn fault(op: FaultOp, path: &Path, e: &io::Error) -> Fault {
+pub(super) fn fault(op: FaultOp, path: &Path, e: &io::Error) -> Fault {
     Fault {
         op,
         path: path.to_path_buf(),
@@ -134,7 +137,16 @@ fn create_inner(
     let no_space = |e: &io::Error| e.kind() == io::ErrorKind::StorageFull;
     // A crash after this removal leaves no segment ahead, which recovery handles as an unfinished creation.
     if let Some(d) = &req.discard {
-        match fs.remove_file(d) {
+        let sealed = d.with_extension("kvl");
+        // As at a start (`remove_unused`); one that cannot be moved leaves both files for the next start.
+        let kept = is_gone(fs, &sealed)
+            || match keep_aside(fs, &req.log_dir, &sealed, halt) {
+                Ok(_) => true,
+                Err(SealError::Blocked(_)) => false,
+                Err(SealError::Fault(f)) => return Err(CreateError::Fault(f)),
+                Err(SealError::Halted) => return Err(CreateError::Halted),
+            };
+        match if kept { fs.remove_file(d) } else { Ok(()) } {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(CreateError::Fault(fault(FaultOp::Create, d, &e))),
@@ -240,8 +252,8 @@ impl SealJob {
 #[derive(Debug)]
 pub enum SealError {
     /// A length change or rename failed with a sharing error (another program holding the file, `format.md` A.13),
-    /// or the rename for lack of space: retried later; the segment stays a complete `.open` file and health is
-    /// degraded (`SealBlocked`).
+    /// the rename for lack of space, or a file under the sealed name could not be moved aside: retried later; the
+    /// segment stays a complete `.open` file and health is degraded (`SealBlocked`).
     Blocked(io::ErrorKind),
     /// A write, sync or read failed: a write or sync failure on the log (`spec.md` §3; a read, Q-221 (a)).
     Fault(Fault),
@@ -281,12 +293,13 @@ pub fn directory_record(job: &SealJob, sealed: &SealedFile, hash: bool) -> Segme
 /// Seals a segment (`format.md` A.4 Sealing) and returns its description, the hash taken in the pass that computes
 /// `file_crc32c`, on the calling thread (Q-220): (1) writes the segment index, the trailer and the end marker just
 /// past the last complete batch; (2) sets the length to the end marker's end; (3) `sync_all`; (4) renames `.open` to
-/// `.kvl`; (5) syncs the directory. Run again from step 1 after [`SealError::Blocked`]. `halt` is checked before
-/// every step and set on a failure, as for [`create_segment`].
+/// `.kvl`; (5) syncs the directory. It replaces no file: one found under the `.kvl` name is moved to an
+/// [`crate::fs::aside_name`] and the directory synced before step 4 is tried again (A.12). Run again from step 1
+/// after [`SealError::Blocked`]. `halt` is checked before every step and set on a failure, as for [`create_segment`].
 ///
 /// A failed length change is blocked only for a sharing error ([`crate::fs::is_sharing_error`]); a failed rename
-/// for a sharing error or lack of space. Any other failure of either is a write failure on the log. A rename that
-/// failed although the `.open` name is gone and the `.kvl` name exists took effect and then failed its flush
+/// for a sharing error, lack of space or a file it cannot move aside. Any other failure of either is a write failure
+/// on the log. A rename that failed although the `.open` name is gone and the `.kvl` name exists took effect and then failed its flush
 /// (`StdFs` on Windows): a failed sync, never retried (`format.md` A.13).
 pub fn seal_segment_described(
     fs: &dyn Fs,
@@ -393,15 +406,31 @@ fn seal_inner(fs: &dyn Fs, job: &SealJob, halt: &Halt) -> Result<SealedFile, Sea
     job.file.sync_all().map_err(|e| f(FaultOp::Sync, &e))?;
     go()?;
     let sealed = segment_path(&job.log_dir, &job.id, true);
-    if let Err(e) = fs.rename(&path, &sealed) {
-        let exists = |p: &Path| fs.open(p, OpenMode::Read).is_ok();
-        return Err(if !exists(&path) && exists(&sealed) {
-            SealError::Fault(fault(FaultOp::Sync, &sealed, &e))
-        } else if is_sharing_error(&e) || e.kind() == io::ErrorKind::StorageFull {
-            SealError::Blocked(e.kind())
-        } else {
-            f(FaultOp::Write, &e)
-        });
+    let mut moves = 0;
+    while let Err(e) = fs.rename_new(&path, &sealed) {
+        let there = |p: &Path| fs.open(p, OpenMode::Read).is_ok();
+        if is_gone(fs, &path) && there(&sealed) {
+            return Err(SealError::Fault(fault(FaultOp::Sync, &sealed, &e)));
+        }
+        if e.kind() == io::ErrorKind::AlreadyExists && moves < MOVES {
+            moves += 1;
+            go()?;
+            keep_aside(fs, &job.log_dir, &sealed, halt)?;
+            go()?;
+            continue;
+        }
+        return Err(
+            if is_sharing_error(&e)
+                || matches!(
+                    e.kind(),
+                    io::ErrorKind::StorageFull | io::ErrorKind::AlreadyExists
+                )
+            {
+                SealError::Blocked(e.kind())
+            } else {
+                f(FaultOp::Write, &e)
+            },
+        );
     }
     go()?;
     fs.sync_dir(&job.log_dir)

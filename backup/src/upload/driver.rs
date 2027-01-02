@@ -10,7 +10,6 @@ use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::name;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::Body;
-use kvik_files::restore::record_bytes;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::{OpenMode, read_exact};
 use kvik_log::name::SegmentName;
@@ -18,7 +17,8 @@ use kvik_log::store::{LOG_DIR, STORE};
 use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
 use sha2::{Digest, Sha256};
 
-use super::queue::{backed_up_through, fresh_copy, queue, ready, take};
+use super::behind::Behind;
+use super::queue::{Around, View, fresh_copy, given_up, take};
 use super::{BackupDriver, Progress, Refused, Step, UploadConfig, UploadError};
 use crate::claim;
 use crate::envelope::{Envelope, EnvelopeError};
@@ -39,17 +39,20 @@ pub struct Uploader<S, E, M> {
     pub(super) sink: S,
     pub(super) envelope: E,
     pub(super) keys: Keys,
-    local: LocalStore,
-    manifest: M,
+    pub(super) local: LocalStore,
+    pub(super) manifest: M,
     cfg: UploadConfig,
-    store_done: bool,
+    pub(super) store_done: bool,
     pub(super) cursor: Option<Cursor>,
-    sizes: BTreeMap<FileRef, u64>,
+    view: View,
+    /// Set in a driver that keeps no queue, with the sizes it has read (`reference.rs`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) reference: Option<BTreeMap<FileRef, u64>>,
     attempt: u32,
     awaiting: Option<Awaiting>,
     pub(super) progress: Progress,
-    /// The last epoch of the snapshot `progress.restore_bytes` was counted at.
-    restore_counted: u64,
+    /// The last epoch of the fold `progress.restore_bytes` was counted at.
+    pub(super) restore_counted: u64,
     /// A higher generation claimed, once found (Q-265).
     superseded: Option<u32>,
     /// V-1: the files whose object this process verified in this bucket, by the copy it reported.
@@ -60,6 +63,7 @@ pub struct Uploader<S, E, M> {
     pub(super) top: u64,
     /// The epoch of the latest marker followed by a claims read that found none (A1.4).
     pub(super) vouched: u64,
+    pub(super) behind: Behind,
 }
 
 /// Where the record uploads stand: read from the bucket at the first step, then kept (Q-282).
@@ -125,7 +129,7 @@ pub(super) fn verify_stop(e: VerifyError) -> Stop {
     }
 }
 
-fn port(e: crate::port::PortError) -> Stop {
+pub(super) fn port(e: crate::port::PortError) -> Stop {
     Stop::Fail(UploadError::Port(e))
 }
 
@@ -133,8 +137,7 @@ pub(super) fn io_stop(e: io::Error) -> Stop {
     Stop::Fail(UploadError::Io(e))
 }
 
-/// A file too large for one object, or that cannot be read, is reported by name, so the stall says which
-/// (backup-81d 3.6).
+/// A file too large for one object, or that cannot be read, is reported by name, so the stall says which.
 fn named(e: Stop, d: &FileDescription) -> Stop {
     match e {
         Stop::Fail(UploadError::Io(source)) => Stop::Fail(UploadError::Unreadable {
@@ -170,7 +173,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             cfg,
             store_done: false,
             cursor: None,
-            sizes: BTreeMap::new(),
+            view: View::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            reference: None,
             attempt: 0,
             awaiting: None,
             progress: Progress::default(),
@@ -180,6 +185,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             diverged: None,
             top: 0,
             vouched: 0,
+            behind: Behind::default(),
         }
     }
 
@@ -187,7 +193,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     async fn run(&mut self, now: Duration) -> Step {
         let step = self.run_once(now).await;
         if !matches!(step, Step::Progress | Step::Idle) {
-            self.count_queue(&self.manifest.snapshot());
+            self.recount_queue();
         }
         step
     }
@@ -202,10 +208,17 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         if self.manifest.holds() {
             return Step::Held;
         }
-        match self.advance(now).await {
+        match self.advance_once(now).await {
             Ok(moved) => {
                 self.attempt = 0;
-                self.progress.failing_since = None;
+                match self.behind.text() {
+                    // Progress above a file left behind ends no failure.
+                    Some(text) => {
+                        self.progress.last_error = Some(text.into());
+                        self.progress.failing_since.get_or_insert(now);
+                    }
+                    None => self.progress.failing_since = None,
+                }
                 if moved { Step::Progress } else { Step::Idle }
             }
             Err(Stop::Retry(error)) => {
@@ -228,55 +241,90 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
     }
 
+    async fn advance_once(&mut self, now: Duration) -> Out<bool> {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.reference.is_some() {
+            return self.advance_recomputing(now).await;
+        }
+        self.advance(now).await
+    }
+
+    /// Catalogue entries the steps have looked at, a whole copy counting every file: a step looks at those its records
+    /// name (Q-12793), and at the files left behind or judged in the bucket.
+    pub fn visited(&self) -> u64 {
+        self.view.visited()
+    }
+
     /// One object at most; `Ok(false)` when nothing is left to do now.
     async fn advance(&mut self, now: Duration) -> Out<bool> {
         if !self.store_done && self.upload_store(now).await? {
-            let snap = self.manifest.snapshot();
-            self.update_progress(&snap);
+            self.recount_queue();
             return Ok(true);
         }
-        let snap = self.manifest.snapshot();
         if self.cursor.is_none() {
+            let snap = self.manifest.snapshot();
             let c = self.open_cursor(&snap).await?;
+            self.view.load(snap);
             self.cursor = Some(c);
         }
-        self.refresh(&snap)?;
-        let moved = self.next_object(&snap, now).await?;
-        let snap = self.manifest.snapshot();
-        self.refresh(&snap)?;
-        self.update_progress(&snap);
+        self.refresh()?;
+        let moved = self.next_object(now).await?;
+        self.refresh()?;
+        self.count_queue();
+        let local = &self.local;
+        let on_disk = |d: &FileDescription| on_disk(local, d);
+        let through = self.view.backed_up_through(Around {
+            cursor: self.cursor.as_ref(),
+            behind: &self.behind,
+            on_disk: &on_disk,
+        });
+        self.progress.backed_up_through = through;
         Ok(moved)
     }
 
-    async fn next_object(&mut self, snap: &Catalogue, now: Duration) -> Out<bool> {
+    async fn next_object(&mut self, now: Duration) -> Out<bool> {
+        let g = self.view.catalogue().generation();
         // Q-614: a record's marker goes up before anything after it.
         if self.marker_due() {
-            self.put_marker(snap.generation()).await?;
+            self.put_marker(g).await?;
             return Ok(true);
         }
-        self.vouch_marker(snap.generation()).await?;
-        let front = self.cursor.as_ref().and_then(|c| c.pending.front());
-        if let Some(u) = front
-            && ready(&u.record, snap, |d| self.on_disk(d))
-            // The last record is settled once: an empty last record waits for a successor (spec §7 Manifest).
-            && !(u.record.epoch == snap.last_epoch() && u.record.body == Body::Empty)
-        {
-            let u = u.clone();
-            self.upload_record(&u, now).await?;
-            return Ok(true);
+        self.vouch_marker(g).await?;
+        let last = self.view.catalogue().last_epoch();
+        loop {
+            // Asked again after each file left behind: giving one up may let its record go.
+            let front = self.cursor.as_ref().and_then(|c| c.pending.front());
+            if let Some(u) = front
+                && self.view.ready(&u.record)
+                // The last record is settled once: an empty last record waits for a successor (spec §7 Manifest).
+                && !(u.record.epoch == last && u.record.body == Body::Empty)
+            {
+                let u = u.clone();
+                self.upload_record(&u, now).await?;
+                return Ok(true);
+            }
+            self.behind.keep(|f| self.view.is_queued(f));
+            let Some(e) = self.view.first(|e| self.behind.tried(e)) else {
+                return self
+                    .behind
+                    .report()
+                    .map_or(Ok(false), |x| Err(Stop::Fail(x)));
+            };
+            let lost = lost_in_bucket(self.view.catalogue(), &e);
+            match self.upload_file(&e, lost, now).await {
+                Ok(()) => {
+                    self.behind.done(e.description.file_ref());
+                    return Ok(true);
+                }
+                Err(Stop::Fail(x)) => self.behind.note(&e, x).map_err(Stop::Fail)?,
+                Err(stop) => return Err(stop),
+            }
+            self.look();
         }
-        let Some(e) = queue(snap, |d| self.on_disk(d))
-            .first()
-            .map(|e| (*e).clone())
-        else {
-            return Ok(false);
-        };
-        self.upload_file(&e, snap, now).await?;
-        Ok(true)
     }
 
     /// `STORE` before any other object (spec §8 Deep). `Ok(true)` if it was uploaded now.
-    async fn upload_store(&mut self, now: Duration) -> Out<bool> {
+    pub(super) async fn upload_store(&mut self, now: Duration) -> Out<bool> {
         let key = self.keys.store();
         if self.looked_up(&key, now).await?.is_some() {
             self.store_done = true;
@@ -307,7 +355,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
 
     /// The record cursor from a listing of this generation's records (Q-282): a listing that lags only repeats
     /// `put`s of identical bytes.
-    async fn open_cursor(&mut self, snap: &Catalogue) -> Out<Cursor> {
+    pub(super) async fn open_cursor(&mut self, snap: &Catalogue) -> Out<Cursor> {
         let g = snap.generation();
         let prefix = self.keys.records_prefix(g);
         let mut uploaded = 0u64;
@@ -352,21 +400,41 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(c)
     }
 
-    fn refresh(&mut self, snap: &Catalogue) -> Out<()> {
+    /// Brings the cursor and the view up to the last synced record. A record the port shows above it is one whose sync
+    /// failed, and is not taken.
+    fn refresh(&mut self) -> Out<()> {
         let Some(c) = self.cursor.as_mut() else {
             return Ok(());
         };
-        if c.scanned >= snap.last_epoch() {
-            return Ok(());
+        let last = self.manifest.last_epoch();
+        if c.scanned < last {
+            let mut records = self.manifest.records_after(c.scanned).map_err(port)?;
+            if !self.view.apply(&records, last) {
+                let snap = self.manifest.snapshot();
+                records = self.manifest.records_after(c.scanned).map_err(port)?;
+                self.view.load(snap);
+            }
+            for f in take(c, records, self.view.catalogue()) {
+                self.seen.remove(&f);
+            }
         }
-        let records = self.manifest.records_after(c.scanned).map_err(port)?;
-        for f in take(c, records, snap) {
-            self.seen.remove(&f);
-        }
+        self.look();
         Ok(())
     }
 
-    async fn upload_record(&mut self, u: &UploadedRecord, now: Duration) -> Out<()> {
+    /// Brings what the view keeps beside its fold up to date.
+    fn look(&mut self) {
+        self.behind.follow(self.view.catalogue());
+        let local = &self.local;
+        let on_disk = |d: &FileDescription| on_disk(local, d);
+        self.view.update(Around {
+            cursor: self.cursor.as_ref(),
+            behind: &self.behind,
+            on_disk: &on_disk,
+        });
+    }
+
+    pub(super) async fn upload_record(&mut self, u: &UploadedRecord, now: Duration) -> Out<()> {
         let r = &u.record;
         self.manifest.settle(r.epoch).map_err(port)?;
         let key = self.keys.record(r.generation, r.epoch);
@@ -384,6 +452,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             c.uploaded = c.uploaded.max(r.epoch);
             c.summary.apply(r);
         }
+        self.view.touch(r);
         if let Some(c) = fresh_copy(r) {
             self.seen.remove(&c);
         }
@@ -392,6 +461,15 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
 
     pub(super) fn snapshot(&self) -> std::sync::Arc<Catalogue> {
         self.manifest.snapshot()
+    }
+
+    /// [`Catalogue::bucket_copy_judged_after`] in the fold the step works from.
+    pub(super) fn judged_after(&self, f: FileRef, epoch: u64) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.reference.is_some() {
+            return self.snapshot().bucket_copy_judged_after(f, epoch);
+        }
+        self.view.catalogue().bucket_copy_judged_after(f, epoch)
     }
 
     /// Q-265: before each record `put` the claims above `g` are read; claims leave no gap (Q-305), so with none above
@@ -412,7 +490,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(())
     }
 
-    async fn upload_file(&mut self, e: &FileEntry, snap: &Catalogue, now: Duration) -> Out<()> {
+    /// `lost` is whether the file's copy in the bucket is judged lost.
+    pub(super) async fn upload_file(
+        &mut self,
+        e: &FileEntry,
+        lost: bool,
+        now: Duration,
+    ) -> Out<()> {
         let d = &e.description;
         let key = self.keys.file(d, e.restatement);
         if let Some(v) = self.looked_up(&key, now).await? {
@@ -425,17 +509,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             && self.awaiting.is_none()
         {
             let want = Stored::new(c.size, c.sha256);
-            let lost =
-                || snap.bucket_finding(d.file_ref()).map(|(_, r)| r) == Some(Reason::LostInBucket);
             match self.sink.stat(&key).await.map_err(sink_stop)? {
                 Some(s) if s == want => return self.append_copy(e, &want),
                 // Nothing can go up under the key any more, and the next pass may be a period away (Q-12777).
-                Some(_) if lost() => return self.append_taken(d),
+                Some(_) if lost => return self.append_taken(d),
                 _ => {}
             }
         }
-        let path = self.local_path(d)?;
-        let plain = self.read_local(path).map_err(|e| named(e, d))?;
+        let plain = local_path(&self.local, d)
+            .and_then(|p| self.read_local(p))
+            .map_err(|e| named(e, d))?;
         if sha256(&plain) != d.hash {
             return Err(Stop::Fail(UploadError::LocalHash { file: d.file_ref() }));
         }
@@ -555,29 +638,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }))
     }
 
-    /// The local path of a file of an uploaded kind (`format.md` A.12; Q-285).
-    fn local_path(&self, d: &FileDescription) -> Out<PathBuf> {
-        match d.kind {
-            kind::LOG_SEGMENT => {
-                let name = SegmentName {
-                    generation: d.generation,
-                    file_id: d.file_id,
-                    sealed: true,
-                };
-                Ok(self.local.dir.join(LOG_DIR).join(name.to_string()))
-            }
-            kind::COMPACTED => Ok(self
-                .local
-                .dir
-                .join(name::DATA_DIR)
-                .join(name::compacted(d.generation, d.file_id))),
-            k => Err(io_stop(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("no local layout for files of kind {k}"),
-            ))),
-        }
-    }
-
     fn read_local(&self, path: PathBuf) -> Out<Vec<u8>> {
         let f = self.local.fs.open(&path, OpenMode::Read).map_err(io_stop)?;
         let len = f.len().map_err(io_stop)?;
@@ -587,58 +647,110 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         read_exact(&*f, 0, len).map_err(io_stop)
     }
 
-    /// Only a file that is not found is absent; one that does not open stays owed, and its step fails (Q-12778).
-    fn on_disk(&self, d: &FileDescription) -> bool {
-        self.local_path(d).is_ok_and(|p| {
-            let f = self.local.fs.open(&p, OpenMode::Read);
-            !matches!(f, Err(e) if e.kind() == io::ErrorKind::NotFound)
-        })
+    /// Counts the queue of the manifest as it stands now, whether or not the bucket has been read.
+    fn recount_queue(&mut self) {
+        #[cfg(any(test, feature = "test-support"))]
+        if self.reference.is_some() {
+            return self.recount_recomputing();
+        }
+        // On a failure what was read last is counted.
+        if self.cursor.is_some() {
+            let _ = self.refresh();
+        } else {
+            self.follow_manifest();
+        }
+        self.count_queue();
     }
 
-    fn local_size(&mut self, d: &FileDescription) -> u64 {
-        let f = d.file_ref();
-        if let Some(n) = self.sizes.get(&f) {
-            return *n;
+    /// Brings the view alone up to the last synced record.
+    fn follow_manifest(&mut self) {
+        let last = self.manifest.last_epoch();
+        let from = self.view.catalogue().last_epoch();
+        if !self.view.loaded() {
+            self.view.load(self.manifest.snapshot());
+        } else if from < last {
+            let Ok(records) = self.manifest.records_after(from) else {
+                return;
+            };
+            if !self.view.apply(&records, last) {
+                self.view.load(self.manifest.snapshot());
+            }
         }
-        let n = self
-            .local_path(d)
-            .ok()
-            .and_then(|p| self.local.fs.open(&p, OpenMode::Read).ok())
-            .and_then(|h| h.len().ok());
-        if let Some(n) = n {
-            self.sizes.insert(f, n);
-        }
-        n.unwrap_or(0)
+        self.look();
     }
 
-    fn count_queue(&mut self, snap: &Catalogue) {
-        let q: Vec<FileDescription> = queue(snap, |d| self.on_disk(d))
-            .iter()
-            .map(|e| e.description.clone())
-            .collect();
-        self.sizes
-            .retain(|f, _| q.iter().any(|d| d.file_ref() == *f));
-        let bytes = q
-            .iter()
-            .fold(0u64, |acc, d| acc.saturating_add(self.local_size(d)));
-        self.progress.queued_files = q.len() as u64;
+    fn count_queue(&mut self) {
+        let local = &self.local;
+        let (files, bytes) = self.view.queued(|d| size_of(local, d));
+        self.progress.queued_files = files;
         self.progress.queued_bytes = bytes;
-        // Every live file is walked, so only when a record was added.
+        let snap = self.view.catalogue();
+        // Every loss is walked, so only when a record was added.
         if snap.last_epoch() != self.restore_counted {
-            self.progress.restore_bytes = record_bytes(snap);
+            self.progress.restore_bytes = self.view.restore_bytes();
             self.restore_counted = snap.last_epoch();
         }
+        self.progress.given_up_absent = given_up_absent(snap, &self.behind, local);
         if let Some(c) = self.cursor.as_ref() {
             self.progress.queued_records = c.pending.len() as u64;
         }
     }
+}
 
-    fn update_progress(&mut self, snap: &Catalogue) {
-        self.count_queue(snap);
-        if let Some(c) = self.cursor.as_ref() {
-            self.progress.backed_up_through = backed_up_through(c, snap);
+/// The segments given up whose local file an upload did not find, but for those released.
+pub(super) fn given_up_absent(
+    snap: &Catalogue,
+    behind: &Behind,
+    local: &LocalStore,
+) -> Vec<FileRef> {
+    behind
+        .absent()
+        .filter(|f| !snap.released().contains_key(f))
+        .filter_map(|f| snap.file(f))
+        .filter(|e| given_up(e, snap, behind, &|d: &FileDescription| on_disk(local, d)))
+        .map(|e| e.description.file_ref())
+        .collect()
+}
+
+pub(super) fn lost_in_bucket(snap: &Catalogue, e: &FileEntry) -> bool {
+    let found = snap.bucket_finding(e.description.file_ref());
+    found.is_some_and(|(_, r)| r == Reason::LostInBucket)
+}
+
+/// The local path of a file of an uploaded kind (`format.md` A.12; Q-285).
+fn local_path(local: &LocalStore, d: &FileDescription) -> Out<PathBuf> {
+    match d.kind {
+        kind::LOG_SEGMENT => {
+            let name = SegmentName {
+                generation: d.generation,
+                file_id: d.file_id,
+                sealed: true,
+            };
+            Ok(local.dir.join(LOG_DIR).join(name.to_string()))
         }
+        kind::COMPACTED => Ok(local
+            .dir
+            .join(name::DATA_DIR)
+            .join(name::compacted(d.generation, d.file_id))),
+        k => Err(io_stop(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("no local layout for files of kind {k}"),
+        ))),
     }
+}
+
+/// Only a file that is not found is absent; one that does not open stays owed, and its step fails (Q-12778).
+pub(super) fn on_disk(local: &LocalStore, d: &FileDescription) -> bool {
+    local_path(local, d).is_ok_and(|p| {
+        let f = local.fs.open(&p, OpenMode::Read);
+        !matches!(f, Err(e) if e.kind() == io::ErrorKind::NotFound)
+    })
+}
+
+/// The size of a file of an uploaded kind, where it can be read.
+pub(super) fn size_of(local: &LocalStore, d: &FileDescription) -> Option<u64> {
+    let p = local_path(local, d).ok()?;
+    local.fs.open(&p, OpenMode::Read).ok()?.len().ok()
 }
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E, M> {
@@ -658,6 +770,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
     }
 
     fn recount(&mut self) {
-        self.count_queue(&self.manifest.snapshot());
+        self.recount_queue();
+    }
+
+    fn take_damaged(&mut self) -> Vec<FileRef> {
+        self.behind.take_damaged()
     }
 }

@@ -1,16 +1,18 @@
 //! What a restore installs, from the records it read (`spec.md` §8 Restore step 1). Pure, and differential against
 //! the model's `restore_from`. The restored log ends before the first listed log segment with no copy-verified record:
-//! routine, not an error.
+//! routine, not an error. One the source gave up, as its facts are recorded lost or in compacted files, is named lost
+//! and passed over where a copied segment follows it (Q-13889).
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kvik_files::bucket_loss::{held_elsewhere, lost_with};
 use kvik_files::catalogue::{Catalogue, FileEntry, Loss, Tier};
 use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{AckedLoss, Body, OUTCOME_RESTORED, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
-use kvik_log::manifest::{LostRange, RecordPosition};
+use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use kvik_log::mark::ResetStamp;
 
 use crate::uploaded::{UploadedRecord, opens_manifest};
@@ -133,8 +135,15 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .live()
         .filter(|e| e.description.kind == kind::LOG_SEGMENT)
         .collect();
+    let given_up = segments
+        .iter()
+        .filter(|e| backed_up(e, input.reported).is_none() && !rule_w(e))
+        .map(|e| e.description.file_ref())
+        .filter(|f| held_elsewhere(src, *f))
+        .collect();
     let scope = Scope {
         segments: &segments,
+        given_up,
         losses: src
             .losses()
             .filter_map(|l| carried_extent(src, l))
@@ -218,16 +227,24 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .filter(|l| l.log.is_some() && src.seen().contains(&Corruption::Loss(l.identity())))
         .map(Loss::identity)
         .collect();
+    let stamp = ResetStamp {
+        sequence: 1,
+        nonce: input.nonce,
+    };
+    let mut losses: Vec<LostRange> = src.losses().filter_map(|l| l.log.clone()).collect();
+    for e in scope.passed(restored_end, &carried_ends) {
+        for run in lost_with(src, e.description.file_ref(), |_| false) {
+            losses.extend(loss_of_run(&losses, e, run, stamp));
+        }
+    }
+    losses.sort_by_key(|l| l.identity);
     let record = RestoreRecord {
         generation: input.generation,
-        stamp: ResetStamp {
-            sequence: 1,
-            nonce: input.nonce,
-        },
+        stamp,
         source_generation: s,
         restored_end,
         carried_ends,
-        losses: src.losses().filter_map(|l| l.log.clone()).collect(),
+        losses,
         acknowledgements,
         entry_losses: read.map(|r| r.entry_losses.clone()).unwrap_or_default(),
         files,
@@ -272,8 +289,41 @@ fn settled_generations(ends: &[kvik_log::setaside::RestoredEnd]) -> BTreeSet<u32
     ends.iter().map(|e| e.end.0).collect()
 }
 
+/// The loss of `run`, positions of the segment `e` that no recorded loss names, as the restore records a listed file
+/// the bucket has lost; `None` when one of `losses` holds it, closed as restored. An identity names one loss.
+fn loss_of_run(
+    losses: &[LostRange],
+    e: &FileEntry,
+    (first, last): (RecordPosition, RecordPosition),
+    stamp: ResetStamp,
+) -> Option<LostRange> {
+    if losses.iter().any(|l| l.first <= first && last <= l.last) {
+        return None;
+    }
+    let sequence =
+        (first.1..=last.1).find(|q| losses.iter().all(|l| l.identity != (first.0, *q)))?;
+    Some(LostRange {
+        positions: None,
+        identity: (first.0, sequence),
+        first,
+        last,
+        file_id: e.description.file_id,
+        offset: 0,
+        length: 0,
+        cause: LossCause::LostInBucket,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: Some(stamp),
+    })
+}
+
 struct Scope<'a> {
     segments: &'a [&'a FileEntry],
+    /// Segments without a copy whose facts are recorded lost or in compacted files (Q-13889).
+    given_up: BTreeSet<FileRef>,
     losses: Vec<(RecordPosition, RecordPosition)>,
     after: &'a [RecordPosition],
     reported: &'a BTreeMap<FileRef, DeepCopy>,
@@ -283,11 +333,13 @@ impl Scope<'_> {
     /// Scans generation `g` from sequence 1 (to `to`, if given): the last sequence held before the first gap that no
     /// loss covers and no recovery entry bridges, and that gap's first sequence.
     fn scan(&self, g: u32, to: Option<u64>) -> Result<(Option<u64>, Option<u64>), PlanError> {
-        let (mut held, mut uncopied) = (Vec::new(), Vec::new());
+        let (mut held, mut uncopied, mut given_up) = (Vec::new(), Vec::new(), Vec::new());
         for e in self.segments.iter() {
             if let Some(r) = clip(e, g)? {
                 if backed_up(e, self.reported).is_some() {
                     &mut held
+                } else if self.given_up.contains(&e.description.file_ref()) {
+                    &mut given_up
                 } else {
                     &mut uncopied
                 }
@@ -295,14 +347,14 @@ impl Scope<'_> {
             }
         }
         let held = merged(held);
-        let gap = Gap {
-            losses: merged(
-                self.losses
-                    .iter()
-                    .filter_map(|(a, b)| clip_range(*a, *b, g))
-                    .collect(),
-            ),
-            uncopied: merged(uncopied),
+        let losses = self
+            .losses
+            .iter()
+            .filter_map(|(a, b)| clip_range(*a, *b, g));
+        // Below a copied segment one given up is a loss; above the last it is a segment without a copy.
+        let mut gap = Gap {
+            losses: merged(losses.clone().chain(given_up.iter().copied()).collect()),
+            uncopied: merged(uncopied.clone()),
             after: self
                 .after
                 .iter()
@@ -326,10 +378,32 @@ impl Scope<'_> {
                 return Ok((last_held, None));
             }
         }
+        gap.losses = merged(losses.collect());
+        gap.uncopied = merged(uncopied.into_iter().chain(given_up).collect());
         let tail = to
             .filter(|t| *t > covered)
             .and_then(|t| gap.first_unbridged(covered + 1, t, false));
         Ok((last_held, tail))
+    }
+
+    /// The segments given up that the restored log goes on above: below its end, or below the end of a generation
+    /// `carried` settles.
+    fn passed<'b>(
+        &'b self,
+        end: RecordPosition,
+        carried: &'b [kvik_log::setaside::RestoredEnd],
+    ) -> impl Iterator<Item = &'b FileEntry> {
+        self.segments.iter().copied().filter(move |e| {
+            let given_up = self.given_up.contains(&e.description.file_ref());
+            given_up
+                && e.description.range.is_some_and(|(_, last)| {
+                    let settled = carried
+                        .iter()
+                        .filter(|c| c.generation > last.0)
+                        .all(|c| last <= c.end);
+                    last <= end && settled
+                })
+        })
     }
 
     fn uncopied_holding(&self, p: RecordPosition) -> Option<FileRef> {

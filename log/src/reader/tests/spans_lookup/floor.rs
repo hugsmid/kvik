@@ -4,7 +4,9 @@ use super::replaced::drop_last;
 use super::summary::{after, look, whole};
 use super::*;
 use crate::body::TRAILER_LEN;
+use crate::manifest::RECORD_SEALED;
 use crate::reader::lookup::Floor;
+use crate::reader::tests::continuity::{append, description};
 
 fn above(sequence: u64) -> Within {
     Within {
@@ -292,8 +294,8 @@ fn a_lookup_with_a_lower_bound_or_none_builds_the_summary_lower_and_counts_nothi
 
 #[test]
 fn a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once() {
-    // One that leaves a gap, and every segment that would show one.
-    for (gone, answered) in [(6..7, false), (0..6, true)] {
+    // One that leaves a gap, and the lowest ones.
+    for gone in [6..7, 0..6] {
         let mut w = Timed::new();
         w.seal(8);
         let all = w.sealed();
@@ -302,7 +304,7 @@ fn a_segment_gone_before_the_summary_is_built_lower_counts_as_vanished_once() {
         remove(&w, &all[gone]);
         for _ in 0..2 {
             let got = look(&mut r, &[all_of(9)]);
-            assert_eq!((whole(&got), got.vanished), (answered, 1));
+            assert_eq!((whole(&got), got.vanished), (false, 1));
         }
     }
 }
@@ -553,4 +555,92 @@ fn a_segment_back_below_the_floor_is_read_by_the_first_lookup_that_goes_as_low()
     assert_eq!(r.caches.vanished(), vanished);
     let got = look(&mut r, &needs);
     assert!(whole(&got) && !got.facts.is_empty());
+}
+
+/// Q-13723: the summary begins with one of them, and nothing says what is below it, so it is built again.
+#[test]
+fn the_floors_segment_gone_with_the_one_above_it_is_missed_and_counts_as_vanished_once() {
+    for by_walk in [false, true] {
+        let mut w = Timed::new();
+        w.seal(8);
+        let all = w.sealed();
+        let bound = after(&w, all[3]);
+        let mut r = w.reader();
+        if by_walk {
+            r = walks(r);
+        }
+        // No fact is taken from either.
+        assert!(whole(&within(&mut r, 9, bound)));
+        remove(&w, &all[3..5]);
+        for _ in 0..2 {
+            assert!(!whole(&within(&mut r, 1, bound)), "by walk: {by_walk}");
+        }
+        let got = look(&mut r, &[all_of(1)]);
+        assert_eq!(
+            (whole(&got), got.vanished),
+            (false, 1),
+            "by walk: {by_walk}"
+        );
+    }
+}
+
+/// Q-13994: what the damaged segment held is served, and what the one gone held is recorded.
+#[test]
+fn a_recorded_loss_above_a_damaged_segment_at_the_bound_does_not_hold_back_a_bounded_lookup() {
+    for by_walk in [false, true] {
+        let mut w = Timed::new();
+        w.seal(8);
+        let all = w.sealed();
+        let bound = after(&w, all[3]);
+        let mut r = w.reader();
+        if by_walk {
+            r = walks(r);
+        }
+        r.serve_through(&[(0, bound.above.unwrap().sequence)].into());
+        let below = |f, _, _| f <= all[3].file_id;
+        let mut asked = || whole(&r.lookup_within(&[all_of(1)], &below, bound).unwrap());
+        assert!(asked());
+        let (first, last) = w.sequences(all[4]);
+        let len = w.fs.read(&w.path(all[3])).unwrap().len();
+        w.fs.poke(&w.path(all[3]), 0, &vec![0; len]);
+        remove(&w, &all[4..5]);
+        for _ in 0..2 {
+            assert!(!asked(), "by walk: {by_walk}");
+        }
+        if last > first {
+            record_lost_in(&w.fs, 0, all[4].file_id, (first + 1, last));
+            assert!(!asked(), "by walk: {by_walk}");
+        }
+        record_lost_in(&w.fs, 0, all[4].file_id, (first, last));
+        for _ in 0..2 {
+            assert!(asked(), "by walk: {by_walk}");
+        }
+        // The next lookup does not meet it again.
+        let kept = r.caches.spans().and_then(|s| s.slot_of(all[4].file_id));
+        assert_eq!(kept, None);
+    }
+}
+
+/// Q-13994: the end of the damaged segment is judged from where the caller stops serving.
+#[test]
+fn a_damaged_segment_that_is_served_is_read_complete_beside_a_listed_one_that_is_lost() {
+    for recorded in [false, true] {
+        let mut w = Timed::new();
+        w.seal(8);
+        let all = w.sealed();
+        append(&w.fs, RECORD_SEALED, &[(1, description(all[4]))]);
+        let (_, through) = w.sequences(all[3]);
+        let lost = w.sequences(all[4]);
+        let len = w.fs.read(&w.path(all[3])).unwrap().len();
+        w.fs.poke(&w.path(all[3]), 0, &vec![0; len]);
+        remove(&w, &all[4..5]);
+        if recorded {
+            record_lost_in(&w.fs, 0, all[4].file_id, lost);
+        }
+        let mut r = w.reader();
+        r.serve_through(&[(0, through)].into());
+        let below = |f, _, _| f <= all[3].file_id;
+        let got = r.lookup_within(&[all_of(1)], &below, Within::default());
+        assert_eq!(whole(&got.unwrap()), recorded);
+    }
 }

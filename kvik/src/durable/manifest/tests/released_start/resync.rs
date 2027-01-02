@@ -87,9 +87,19 @@ fn behind_after(name: &str, below: Below) -> (Vec<DeliveryKind>, crate::health::
     assert_eq!(s.consumer_stats("c").unwrap().cursor, cursor);
     let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
     let mut kinds = Vec::new();
-    while let Some(d) = c.try_next().unwrap() {
-        kinds.push(d.kind.clone());
-        block_on(c.confirm(d.id)).unwrap();
+    let mut take = || {
+        while let Some(d) = c.try_next().unwrap() {
+            kinds.push(d.kind.clone());
+            block_on(c.confirm(d.id)).unwrap();
+        }
+        kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_)))
+    };
+    if !take() && below == Below::Lost {
+        // It waits until the loss is recorded (spec §4 Resync).
+        until("a fact past the loss", || {
+            r.clock.advance(Duration::from_millis(500));
+            take()
+        });
     }
     let stats = s.stats().delivery;
     block_on(s.shutdown()).unwrap();
@@ -205,7 +215,7 @@ fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_resy
     );
     assert!(
         kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_))),
-        "read past as damage: {kinds:?}"
+        "read past as a recorded loss: {kinds:?}"
     );
 }
 
@@ -423,11 +433,14 @@ fn restored_with(late: bool, parts: i64) -> Restored {
 
 /// Seals the open segment by its age.
 fn seal_open(r: &Rig, s: &Store, w: &Arc<Writer>) {
-    let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
+    let durable = w.log().as_ref().unwrap().stats().durable;
+    let all = Some((durable.generation, durable.sequence));
     until("a segment sealed", || {
         r.clock.advance(Duration::from_millis(100));
         s.tick().unwrap();
-        w.log().as_ref().unwrap().stats().sealed_segments > sealed
+        // The log may have sealed a part of them by itself, so a count of segments does not tell.
+        let last = sealed_names(r).pop();
+        last.is_some_and(|n| describe(r, w.store_id, &n).range.map(|x| x.1) == all)
     });
 }
 
@@ -678,5 +691,43 @@ fn in_one_generation_a_consumer_below_the_highest_sealed_segment_is_told_it_is_b
     let (facts, causes) = take(&mut c, usize::MAX);
     assert_eq!((facts.len(), causes.len()), (1, 0));
     drop(c);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Spec §4 Resync: a file's loss recorded while the store runs is one plain resync for a consumer past it.
+#[test]
+fn a_consumer_past_a_file_recorded_lost_while_the_store_runs_gets_one_plain_resync() {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("lost-plain-resync", true);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    let mut take = || {
+        let mut kinds = Vec::new();
+        while let Some(d) = c.try_next().unwrap() {
+            kinds.push(d.kind.clone());
+            block_on(c.confirm(d.id)).unwrap();
+        }
+        kinds
+    };
+    emit(&w, id, 1_000, "ABOVE");
+    assert!(matches!(take().last(), Some(DeliveryKind::Fact(_))));
+    let f = super::lost_file::live_compacted(&w).remove(0);
+    super::lost_file::damage(&r, &f);
+    for _ in 0..2 {
+        w.record_file_lost(super::lost_file::call(&f)).unwrap();
+    }
+    emit(&w, id, 1_001, "LATER");
+    let kinds = take();
+    let [DeliveryKind::Resync(p), DeliveryKind::Fact(_)] = &kinds[..] else {
+        panic!("{kinds:?}")
+    };
+    assert_eq!((p.cause, p.forget_above), (ResyncCause::ResetPoint, None));
     block_on(s.shutdown()).unwrap();
 }

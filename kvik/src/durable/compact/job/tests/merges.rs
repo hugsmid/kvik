@@ -281,7 +281,7 @@ fn a_retired_input_whose_positions_are_in_the_log_is_removed_after_the_grace_hou
 
 /// A merged store, its retired inputs on disk, opened again without its job (so its readers' leases are past the
 /// merge), and a second job on it with the rig's clocks.
-fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
+pub(super) fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
     side_job_with(name, false)
 }
 
@@ -290,12 +290,15 @@ fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
 fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
     let r = three_runs(name);
     // Q-7466: the merge falls due well inside this writer's grace hour, so its own job cannot remove the inputs;
-    // 55 ticks keep the fixture inside that hour.
+    // 55 ticks keep the fixture inside that hour. The job is stepped here as well, so a tick passes only once it has
+    // nothing due: its own thread can be too late for all of them (Q-13884).
     r.clock.advance(Duration::from_secs(150 * 60));
     let w = open_on_clock(&r).unwrap();
     let job = w.job.clone().unwrap();
+    let mut task = super::Shared(w.job_task.clone().unwrap());
     let mut ticks = 0;
     r.until("merged", || {
+        super::drive(&mut task);
         if ticks < 55 {
             tick(&r);
             ticks += 1;
@@ -337,7 +340,7 @@ fn unsettle_last_publish(r: &Rig, id: &[u8; 16]) {
 }
 
 /// A job with the rig's clocks and a fresh latch on `w`, opened without its own job.
-fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
+pub(super) fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
     job_with(r, w, false)
 }
 

@@ -286,6 +286,24 @@ fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
     assert_eq!(released(&r, SRC, a, None).len(), 12);
 }
 
+/// Every segment a restore puts back is there with no record of a release: none can be said to be gone above it
+/// (Q-13843).
+#[test]
+fn a_restored_stores_manifest_names_no_released_segment() {
+    let released_in = |r: &Rig, dir: &str| {
+        let bytes = r.fs.read(&Path::new(dir).join("MANIFEST")).unwrap();
+        let id = read_descriptor(&r.fs, Path::new(dir)).unwrap().store_id;
+        let m = kvik_log::manifest::read_manifest(&bytes, &id).unwrap();
+        kvik_log::manifest::released_segments(&bytes, &m).len()
+    };
+    let r = Rig::new();
+    let (a, _, sink) = restored(&r);
+    released(&r, DST, a, Some(sink.clone()));
+    assert!(released_in(&r, DST) > 0);
+    r.restore("again", sink).unwrap();
+    assert_eq!(released_in(&r, "again"), 0);
+}
+
 /// Q-9562: a restore record is a recorded backup, so a restored store that never attaches releases nothing.
 #[test]
 fn a_restored_store_that_never_attaches_releases_nothing() {

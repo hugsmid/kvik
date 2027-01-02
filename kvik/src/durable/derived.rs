@@ -18,7 +18,9 @@ use kvik_log::directory::status::{counter, health, reason};
 use kvik_log::entries::{Entry, Versioning};
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadBatch;
-use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusContent};
+use kvik_log::writer::{
+    MaintWake, Position as LogPos, SealHook, SeriesEntries, StatusContent, lost_entries,
+};
 
 use super::index::log_pos;
 use super::loss::Latch;
@@ -54,6 +56,14 @@ struct Fold {
     /// The lost ranges the manifest held at the start. A find that one holds is passed over (Q-12631), as no fact of
     /// one is folded: a batch that reaches into one, read whole again, breaks the fold (Q-12661).
     recorded: Vec<LostRange>,
+    /// The lost ranges the states were judged without, those of files lost in this run among them: what a directory made
+    /// from them counts (Q-13718).
+    counted: Vec<LostRange>,
+    /// A file is being recorded lost: no directory is made until its series are judged. Between the judging and the
+    /// release the states of those series lack the times of their earlier facts.
+    held: bool,
+    /// Series were judged since the hook was last asked ([`SealHook::series_judged`]).
+    judged: bool,
     /// The last synced mark known.
     synced: LogPos,
     /// The latch's closed ranges already looked at.
@@ -116,6 +126,10 @@ pub(crate) struct SeriesFold {
     /// The process's losses: a range found lost after the fold took it breaks the fold, as a void below it does
     /// (A.18: a file is a function of the kept log only while nothing at or below `through` is lost since).
     latch: OnceLock<Arc<Latch>>,
+    /// Wakes `kvik-maint` for the directory a judged loss asks for.
+    wake: OnceLock<MaintWake>,
+    /// Held over a whole call that records a file lost, which holds the fold back past the manifest slot.
+    losing: Mutex<()>,
 }
 
 impl std::fmt::Debug for SeriesFold {
@@ -135,6 +149,8 @@ impl SeriesFold {
             }),
             synced: OnceLock::new(),
             latch: OnceLock::new(),
+            wake: OnceLock::new(),
+            losing: Mutex::new(()),
         }
     }
 
@@ -150,7 +166,9 @@ impl SeriesFold {
     /// Gives the fold the manifest's lost ranges at the start, before its first batch: it breaks on a batch that
     /// reaches into one.
     pub(crate) fn recorded(&self, recorded: &[LostRange]) {
-        lock(&self.fold).recorded = recorded.to_vec();
+        let mut f = lock(&self.fold);
+        f.recorded = recorded.to_vec();
+        f.counted = recorded.to_vec();
     }
 
     /// Whether a lost range reached what the fold took, as of now.
@@ -158,6 +176,13 @@ impl SeriesFold {
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);
         f.broken
+    }
+
+    /// The last position of the batches taken, folded or waiting.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> (u32, u64) {
+        let p = lock(&self.fold).taken();
+        (p.generation, p.sequence)
     }
 
     /// Breaks the fold for the rest of the run: it lacks facts the store holds.
@@ -311,7 +336,7 @@ impl SeriesFold {
     pub(crate) fn entries(&self, limit: LogPos, written_at: i64) -> Option<SeriesEntries> {
         let mut f = lock(&self.fold);
         self.take_losses(&mut f);
-        if f.broken {
+        if f.broken || f.held {
             return None;
         }
         f.synced = f.synced.max(limit);
@@ -332,6 +357,7 @@ impl SeriesFold {
             through: f.applied,
             judged_at: horizon,
             entries,
+            lost: Some(lost_entries(&f.counted)),
         })
     }
 }
@@ -353,7 +379,7 @@ pub(crate) struct Hook {
     registry: OnceLock<RegistryCover>,
     /// The summary tree's checkpoint job, stepped after the log's derived files.
     tree: OnceLock<Arc<super::tree::Job>>,
-    wake: OnceLock<kvik_log::writer::MaintWake>,
+    wake: OnceLock<MaintWake>,
     /// The log directory is to be read again.
     reread: AtomicBool,
     /// The lost ranges recorded before the fold took anything.
@@ -513,6 +539,10 @@ impl SealHook for Hook {
         self.reread.swap(false, Ordering::SeqCst)
     }
 
+    fn series_judged(&self) -> bool {
+        self.fold.take_judged()
+    }
+
     fn step(
         &self,
         synced: LogPos,
@@ -527,7 +557,14 @@ impl SealHook for Hook {
         tree.step(synced, now, stopping)
     }
 
-    fn wake_with(&self, wake: kvik_log::writer::MaintWake) {
+    fn sealed(&self, last: LogPos) {
+        if let Some(tree) = self.tree.get() {
+            tree.sealed(last);
+        }
+    }
+
+    fn wake_with(&self, wake: MaintWake) {
+        let _ = self.fold.wake.set(wake.clone());
         let _ = self.wake.set(wake);
         if let (Some(w), Some(t)) = (self.wake.get(), self.tree.get()) {
             t.wake_with(w.clone());
@@ -708,6 +745,7 @@ pub(crate) fn options(hook: &Arc<Hook>) -> kvik_log::writer::DirectoryOptions {
     }
 }
 
+pub(crate) mod lost;
 pub(crate) mod state;
 #[cfg(test)]
 mod tests;

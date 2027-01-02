@@ -763,6 +763,8 @@ mod froms;
 #[cfg(test)]
 mod froms_model;
 #[cfg(test)]
+mod holes;
+#[cfg(test)]
 mod idle_cases;
 #[cfg(test)]
 mod lags;

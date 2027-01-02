@@ -1,109 +1,11 @@
 //! A read that failed on a segment's cached page, found clean on the device: each finder of the process forgets the
 //! loss (Q-10420, Q-11805).
 
-use std::io;
-use std::path::Path;
-use std::sync::Mutex;
-
-use kvik_log::fs::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, Space};
+use kvik_log::fs::Fs;
 
 use super::*;
+use crate::durable::cached_fs::{Cached, Spoiled};
 use crate::health::{LossKind, LossReport};
-
-/// The pages a test spoiled in the cache, by file, until the file's cached pages are dropped. A file has one name here,
-/// its sealed one: a handle opened before the seal reads the same pages.
-type Spoiled = Arc<Mutex<BTreeMap<PathBuf, (u64, Vec<u8>)>>>;
-
-/// The rig's files behind a page cache that can hold wrong bytes; the device never does.
-#[derive(Debug)]
-struct Cached {
-    device: MemFs,
-    spoiled: Spoiled,
-}
-
-#[derive(Debug)]
-struct CachedFile {
-    device: Box<dyn FsFile>,
-    path: PathBuf,
-    spoiled: Spoiled,
-}
-
-impl FsFile for CachedFile {
-    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        let n = self.device.read_at(buf, offset)?;
-        if let Some((at, bytes)) = lock(&self.spoiled).get(&self.path) {
-            for (i, b) in buf[..n].iter_mut().enumerate() {
-                let byte = (offset + i as u64).checked_sub(*at);
-                if let Some(s) = byte.and_then(|k| bytes.get(k as usize)) {
-                    *b = *s;
-                }
-            }
-        }
-        Ok(n)
-    }
-    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
-        self.device.write_at(buf, offset)
-    }
-    fn drop_cache(&self) -> io::Result<bool> {
-        lock(&self.spoiled).remove(&self.path);
-        self.device.drop_cache()
-    }
-    fn sync_data(&self) -> io::Result<()> {
-        self.device.sync_data()
-    }
-    fn sync_all(&self) -> io::Result<()> {
-        self.device.sync_all()
-    }
-    fn set_len(&self, len: u64) -> io::Result<()> {
-        self.device.set_len(len)
-    }
-    fn len(&self) -> io::Result<u64> {
-        self.device.len()
-    }
-    fn try_lock_exclusive(&self) -> io::Result<bool> {
-        self.device.try_lock_exclusive()
-    }
-    fn identity(&self) -> io::Result<Option<FileIdentity>> {
-        self.device.identity()
-    }
-    fn linked(&self) -> io::Result<bool> {
-        self.device.linked()
-    }
-}
-
-impl Fs for Cached {
-    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
-        Ok(Box::new(CachedFile {
-            device: self.device.open(path, mode)?,
-            path: path.with_extension("kvl"),
-            spoiled: self.spoiled.clone(),
-        }))
-    }
-    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        self.device.create_dir_all(path)
-    }
-    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        self.device.read_dir(path)
-    }
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.device.rename(from, to)
-    }
-    fn remove_file(&self, path: &Path) -> io::Result<()> {
-        self.device.remove_file(path)
-    }
-    fn sync_dir(&self, path: &Path) -> io::Result<()> {
-        self.device.sync_dir(path)
-    }
-    fn space(&self, path: &Path) -> io::Result<Space> {
-        self.device.space(path)
-    }
-    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
-        self.device.device(path)
-    }
-    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.device.hard_link(from, to)
-    }
-}
 
 /// The reader whose finder meets the spoiled page first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,10 +84,7 @@ fn a_withdrawn_segment_loss_leaves_losses_and_health_clean() {
     for site in [Site::Latest, Site::Index, Site::Watch] {
         let r = rig(&format!("withdrawn-{site:?}"));
         let spoiled = Spoiled::default();
-        let fs = Arc::new(Cached {
-            device: r.fs.clone(),
-            spoiled: spoiled.clone(),
-        });
+        let fs = Arc::new(Cached::new(r.fs.clone(), spoiled.clone()));
         let (w, id, d, batch) = unread(&r, fs, site);
         lock(&spoiled).insert(segment_path(&r, &d), (batch, vec![0; 64]));
         let found = reported(&w, site);

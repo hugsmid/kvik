@@ -5,7 +5,6 @@ use kvik_chunk::file::{CompactedFile, Identity};
 use super::super::replay::await_series_directory;
 use super::*;
 use crate::durable::pause::{Gate, Point};
-use kvik_log::fs::FaultOp;
 
 /// A [`quiet_store`] opened without a series directory after the release, with `older` a kept fact older than each
 /// released one, that wrote a directory, and opened again on that directory.
@@ -86,7 +85,7 @@ fn a_reader_on_a_directory_takes_no_version_that_a_bad_one_below_it_outranks() {
     put(8, Some("OUTRANKED"), Quality::Good, 0);
     for seeded in [true, false] {
         if !seeded {
-            void(&r);
+            void_while_it_runs(&r);
         }
         let reader = open_reader(&r);
         reader.refresh().unwrap();

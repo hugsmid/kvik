@@ -14,13 +14,14 @@ use proptest::test_runner::TestRunner;
 
 use super::generated::{AGGREGATES, Shape, cases, shape};
 use super::*;
-use crate::durable::loss::Latch;
+use crate::durable::loss::{Latch, Served};
 use crate::durable::reader::DurableReader;
+use crate::durable::reader::facts::facts_of;
 use crate::durable::tree::loss_tests::found::{Region, fact_batches, read_all};
 use crate::durable::windows::nodes::NODES_USED;
 use crate::durable::{buckets_of, window_of};
 use crate::error::QueryError;
-use crate::read::Resolution;
+use crate::read::{Resolution, View};
 use crate::time::TimeRange;
 use crate::{SettleError, Window};
 
@@ -44,6 +45,8 @@ enum Op {
     Restart(bool),
     /// A reader process opened anew.
     Open,
+    /// A window over everything, then its facts, by the writer's own reader and the reader process.
+    Query,
 }
 
 /// How a loss is met, if it is.
@@ -85,6 +88,8 @@ struct History {
     bounds: Bounds,
     /// The least window memory, under which folds are shed.
     small: bool,
+    /// Each late batch is two, side by side, damaged under one record.
+    twin: bool,
     shapes: Vec<Shape>,
     /// As many late batches as there may be losses.
     before: Vec<(Late, Vec<Op>)>,
@@ -120,6 +125,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Settle),
         1 => prop::bool::weighted(0.7).prop_map(Op::Restart),
         1 => Just(Op::Open),
+        4 => Just(Op::Query),
     ]
 }
 
@@ -173,6 +179,7 @@ fn histories() -> impl Strategy<Value = History> {
         .prop_map(|(bounds, small, shapes, before, place, losses)| History {
             bounds,
             small,
+            twin: false,
             shapes,
             before,
             place,
@@ -194,6 +201,8 @@ struct Seen {
     /// Windows and charts of a reader compared after a loss, in the writer's process and in another; and nodes used.
     reads: [u32; 2],
     read_nodes: [u64; 2],
+    /// [`Run::queried`].
+    queried: [u32; 2],
     /// Windows from facts that a loss changed.
     changed: u32,
     /// Checkpoints before, between and after the losses.
@@ -213,12 +222,17 @@ struct Damaged {
 struct Run {
     r: Side,
     shapes: Vec<Shape>,
-    /// Late batches not yet damaged, by last position.
-    whole: Vec<LogPos>,
+    twin: bool,
+    /// Late batches not yet damaged, by last position, those damaged together as one.
+    whole: Vec<Vec<LogPos>>,
     damaged: Vec<Damaged>,
-    /// The one of `damaged` whose bytes were put back, and perhaps lost again.
+    /// Those of `damaged` whose bytes were put back, and perhaps lost again.
     moved: Option<again::Moved>,
     outside: Option<Arc<DurableReader>>,
+    /// Queries of the writer's own reader, and of the reader process, over a batch lost.
+    queried: [u32; 2],
+    /// Batches a process first knew to read whole from one.
+    told: u32,
 }
 
 fn records(recorded: &[LostRange], d: &Damaged) -> bool {
@@ -247,10 +261,13 @@ impl Run {
         Run {
             r,
             shapes: h.shapes.clone(),
+            twin: h.twin,
             whole: Vec::new(),
             damaged: Vec::new(),
             moved: None,
             outside: None,
+            queried: [0; 2],
+            told: 0,
         }
     }
 
@@ -258,9 +275,10 @@ impl Run {
         self.r.store().writer().unwrap().clone()
     }
 
-    /// Whether every loss is in the manifest's `recorded`.
+    /// Whether every batch that is lost now is in the manifest's `recorded`.
     fn all_recorded(&self, recorded: &[LostRange]) -> bool {
-        self.damaged.iter().all(|d| records(recorded, d))
+        let mut all = self.damaged.iter().enumerate();
+        all.all(|(i, d)| self.reads_whole(i) || records(recorded, d))
     }
 
     /// Whether the writer's process (0) or the reader's (1), of `latch`, knows what the disk holds of every batch
@@ -268,9 +286,13 @@ impl Run {
     /// once is known when found or recorded; for one put back or lost again neither says which it is now, so it is
     /// known once that process has read it since ([`again::Moved`]).
     fn knows(&self, process: usize, latch: &Latch, recorded: &[LostRange]) -> bool {
-        self.moved.as_ref().is_none_or(|m| m.met[process])
+        self.moved
+            .as_ref()
+            .is_none_or(|m| m.unmet[process].is_empty())
             && self.damaged.iter().enumerate().all(|(i, d)| {
-                self.moved.as_ref().is_some_and(|m| m.which == i)
+                self.moved
+                    .as_ref()
+                    .is_some_and(|m| m.whole.contains_key(&i))
                     || finds(latch, d)
                     || records(recorded, d)
             })
@@ -288,11 +310,18 @@ impl Run {
     /// keeps them from the log's tail.
     fn late(&mut self, (k, readings): &Late) {
         self.emit(*k, &[(0, 1)], Intent::Normal);
-        let before = self.r.synced();
-        self.emit(*k, readings, Intent::Normal);
-        let at = self.r.synced();
-        if at > before {
-            self.whole.push(at);
+        let half = if self.twin { readings.len() / 2 } else { 0 };
+        let mut batches = Vec::new();
+        for part in [&readings[..half], &readings[half..]] {
+            let before = self.r.synced();
+            self.emit(*k, part, Intent::Normal);
+            let at = self.r.synced();
+            if at > before {
+                batches.push(at);
+            }
+        }
+        if !batches.is_empty() {
+            self.whole.push(batches);
         }
         self.emit(*k, &[(0, 2)], Intent::Normal);
     }
@@ -350,6 +379,7 @@ impl Run {
                 self.restarted();
             }
             Op::Open => self.open(),
+            Op::Query => self.query(),
         }
     }
 
@@ -365,18 +395,20 @@ impl Run {
         if self.whole.is_empty() {
             return;
         }
-        let at = self.whole.swap_remove(which.index(self.whole.len()));
+        let these = self.whole.swap_remove(which.index(self.whole.len()));
         let (fs, dir) = (&self.r.fs, &self.r.config.dir);
         let batches = fact_batches(fs, dir);
-        let b = batches.iter().find(|b| b.last == at).expect("the batch");
-        let region = Region::of(fs, dir, b);
-        region.lost(fs, dir);
-        self.damaged.push(Damaged {
-            first: b.first,
-            last: b.last,
-            file_id: b.file_id,
-            region,
-        });
+        for at in these {
+            let b = batches.iter().find(|b| b.last == at).expect("the batch");
+            let region = Region::of(fs, dir, b);
+            region.lost(fs, dir);
+            self.damaged.push(Damaged {
+                first: b.first,
+                last: b.last,
+                file_id: b.file_id,
+                region,
+            });
+        }
     }
 
     fn meet(&mut self, met: Met) {
@@ -385,14 +417,14 @@ impl Run {
                 let (fs, dir) = (self.r.fs.clone(), self.r.config.dir.clone());
                 if writer {
                     read_all(&fs, &dir, &self.writer().latch);
-                    self.met(0);
+                    self.found(0);
                 }
                 if outside {
                     if self.outside.is_none() {
                         self.open();
                     }
                     read_all(&fs, &dir, self.outside.as_ref().unwrap().latch());
-                    self.met(1);
+                    self.found(1);
                 }
             }
             Met::Recorded => {
@@ -414,6 +446,28 @@ impl Run {
                 self.restarted();
             }
             Met::Not => {}
+        }
+    }
+
+    fn query(&mut self) {
+        let now = Timestamp(self.r.now());
+        let ids = self.r.ids.clone();
+        let w = Window::rolling(secs(500 * DAY));
+        let own = self.writer().reader().unwrap();
+        let readers = [Some(own), self.outside.clone()];
+        for (process, r) in readers.into_iter().enumerate() {
+            let Some(r) = r else { continue };
+            self.queried[process] += u32::from(!self.damaged.is_empty());
+            let range = TimeRange::new(Timestamp(now.0 - 500 * DAY), Timestamp(now.0 + 1));
+            // Over damage it has not met the lookups fail.
+            let _ = window_of(&r, &ids, &w, &Aggregate::Count);
+            for id in &ids {
+                let facts = facts_of(r.clone(), &[*id], range, View::Current);
+                if let Ok(facts) = facts {
+                    let _ = facts.count();
+                }
+            }
+            self.looked_up(process, &r);
         }
     }
 
@@ -466,18 +520,27 @@ impl Run {
                 *nodes += u32::from(ev.nodes > 0);
             }
         }
-        if known || self.meets_by_lookup(0, &recorded) {
+        if known || self.meets_by_lookup(0, &w.latch, &recorded) {
             self.check_reader(&w.reader().unwrap(), 0, seen);
         }
         if let Some(r) = &self.outside {
             let v = r.snapshot().unwrap();
             let known = self.knows(1, r.latch(), v.lost_ranges())
-                || self.meets_by_lookup(1, v.lost_ranges());
+                || self.meets_by_lookup(1, r.latch(), v.lost_ranges());
             r.end(v).unwrap();
             if known {
                 self.check_reader(r, 1, seen);
             }
         }
+    }
+
+    /// Whether the process of `r` leaves each damaged batch out of its answers.
+    fn left_out(&self, r: &DurableReader) -> Vec<bool> {
+        let v = r.snapshot().unwrap();
+        let of = r.latch().left_out(v.lost_ranges(), Served::By(v.chunks()));
+        r.end(v).unwrap();
+        let reaches = |d: &Damaged| of.log().reaches(d.first, d.last);
+        self.damaged.iter().map(reaches).collect()
     }
 
     fn check_reader(&self, r: &Arc<DurableReader>, which: usize, seen: &mut Seen) {
@@ -493,9 +556,17 @@ impl Run {
                     format!("{:?}", buckets_of(r, &id, range, points)),
                 )
             };
-            // The facts first: their lookups may be the first of the process to meet a batch lost again.
+            // The facts first: their lookups may be the first of the process to meet a batch lost again. One that meets it
+            // may end before it finds another whole again, so they are read until they tell the process nothing new.
             r.no_tree.store(true, Relaxed);
-            let want = read();
+            let mut left_out = self.left_out(r);
+            let want = loop {
+                let want = read();
+                let before = std::mem::replace(&mut left_out, self.left_out(r));
+                if left_out == before {
+                    break want;
+                }
+            };
             r.no_tree.store(false, Relaxed);
             let used = NODES_USED.get();
             let got = read();
@@ -549,6 +620,9 @@ fn run(h: &History, seen: &mut Seen) {
     if let Some(a) = &h.again {
         x.again(a, seen);
     }
+    for (n, more) in seen.queried.iter_mut().zip(x.queried) {
+        *n += more;
+    }
 }
 
 #[test]
@@ -587,6 +661,7 @@ fn the_drawn_loss_histories_reach_nodes_refusals_and_rebuilds() {
             && seen.read_nodes[0] >= 800
             && seen.read_nodes[1] >= 40
             && seen.changed >= 5
+            && seen.queried.iter().all(|n| *n >= 5)
             && seen.places.iter().all(|n| *n >= 10),
         "{seen:?}"
     );

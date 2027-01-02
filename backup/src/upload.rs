@@ -1,7 +1,7 @@
 //! The upload driver (roadmap 8.1c, `spec.md` §8 Continuous backup, Hashes): `STORE` first; per file `seal` → `put`
 //! → `Verified::check` → a copy-verified record (`0x27`); then each record whose live files are all copied, in epoch
-//! order, after `settle`. The queue is recomputed from the manifest's snapshot (Q-280, Q-282); the record cursor from
-//! a listing of the bucket at the first step.
+//! order, after `settle`. The queue is read from the manifest's snapshot when the first step opens the record cursor
+//! from a listing of the bucket, then kept from step to step and changed by the records since (Q-280, Q-282, Q-12793).
 
 use std::io;
 use std::time::Duration;
@@ -14,10 +14,13 @@ use crate::DriverFuture;
 use crate::envelope::EnvelopeError;
 use crate::port::PortError;
 
+mod behind;
 mod driver;
 mod mark;
 mod probe;
 mod queue;
+#[cfg(any(test, feature = "test-support"))]
+mod reference;
 mod vouch;
 
 pub use driver::Uploader;
@@ -36,6 +39,10 @@ pub trait BackupDriver: Send {
     fn progress(&self) -> Progress;
     /// Counts the queue of [`BackupDriver::progress`] again without calling the sink.
     fn recount(&mut self) {}
+    /// The files whose local bytes failed their hash since the last call, also those the uploads go on without.
+    fn take_damaged(&mut self) -> Vec<FileRef> {
+        Vec::new()
+    }
 }
 
 /// What one [`BackupDriver::step`] did.
@@ -186,9 +193,9 @@ pub enum UploadError {
 /// Where the uploads stand; "stalled" is the caller's rule over `failing_since`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
-    /// The last position whose file, sealed-segment and copy-verified records are all uploaded; a released segment
-    /// judged lost counts while uploaded compacted files hold its positions, though a restore still records them
-    /// lost (Q-13558).
+    /// The last position whose file, sealed-segment and copy-verified records are all uploaded; a segment that can
+    /// never go up, released and judged lost or given up as damaged here, counts while uploaded compacted files or
+    /// uploaded losses hold its positions, though a restore still records them lost (Q-13558, Q-13889).
     pub backed_up_through: Option<RecordPosition>,
     /// The epoch of the latest marker followed by a read that found no higher claim: what a restore with default
     /// options reads at least (backup design A1.4). 0 until this run has read the bucket.
@@ -202,13 +209,15 @@ pub struct Progress {
     /// At least the bytes the manifest of a restore from this backup takes once all of it is uploaded
     /// ([`kvik_files::restore::record_bytes`]; Q-13746).
     pub restore_bytes: u64,
+    /// The log segments the uploads go on without whose local file is gone, until it is back or released (Q-13889).
+    pub given_up_absent: Vec<FileRef>,
     /// Files uploaded.
     pub uploaded_files: u64,
     /// Bytes uploaded.
     pub uploaded_bytes: u64,
     /// Retries.
     pub retries: u64,
-    /// When the current run of failures began.
+    /// When the current run of failures began; it lasts while a file whose local bytes do not read is left behind.
     pub failing_since: Option<Duration>,
     /// The last error.
     pub last_error: Option<String>,

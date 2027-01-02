@@ -11,6 +11,7 @@ use kvik_log::manifest::{LossCause, RecordPosition};
 use kvik_log::mark::ResetStamp;
 use kvik_log::scan::{LossCause as ScanCause, ScanReport, Tail};
 
+use super::hole::ranges::{Ranges, within};
 use crate::durable::repair::driver::SeriesSpans;
 use crate::{SeriesId, Timestamp};
 
@@ -27,6 +28,24 @@ pub(crate) struct LostSpan {
     pub(crate) cause: LossCause,
     pub(crate) time_before: Option<i64>,
     pub(crate) time_after: Option<i64>,
+}
+
+impl LostSpan {
+    /// The parts that `missing` holds, each with its bytes: a record names no position another file holds.
+    pub(crate) fn clip(&self, missing: &Ranges) -> Vec<LostSpan> {
+        within(missing, &[(self.first, self.last)])
+            .into_iter()
+            .map(|(first, last)| LostSpan {
+                first,
+                last,
+                ..*self
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn positions(spans: &[LostSpan]) -> Ranges {
+    spans.iter().map(|s| (s.first, s.last)).collect()
 }
 
 /// The spans of `range` that no batch of `report` holds, `len` being the file's length. The trailer bounds bytes,
@@ -64,7 +83,15 @@ pub(crate) fn spans(report: &ScanReport<'_>, len: u64, range: Range) -> Vec<Lost
         from = b.end();
         time_before = Some(c.commit_time);
     }
-    push(next, last, from, bytes_end, time_before, None);
+    // A file cut inside its header ends before `from`.
+    push(
+        next,
+        last,
+        from.min(bytes_end),
+        bytes_end,
+        time_before,
+        None,
+    );
     out
 }
 

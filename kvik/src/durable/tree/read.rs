@@ -2,7 +2,8 @@
 //! stamp with K at or below P, the stretch (K, P] of the log, extended as P moves, and the parts a read's span needs,
 //! opened by block on first use and kept while a later root lists them; their nodes blocks are read when a key in
 //! them is asked for and kept in a [`BlockCache`] (design tree-memory section 7). Any doubt gives no tree, or facts
-//! for a part's period, and the read takes facts.
+//! for a part's period, and the read takes facts; so does a stretch of more than [`STRETCH_MAX`] positions or
+//! [`SEGMENTS_MAX`] sealed segments.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,16 +14,18 @@ use std::time::{Duration, Instant};
 use kvik_log::fs::Fs;
 use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
+use kvik_log::reader::sealed_past;
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::left_out::LeftOut;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
 use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
-use kvik_tree::root::{PartRef, Root, lost_at};
+use kvik_tree::root::{PartRef, Root};
 use kvik_tree::set::{DAY, above_floors, keep};
 
 use super::blocks::BlockCache;
 use super::stretch::{Stretch, dirty_from_log};
 use crate::durable::lock;
-use crate::durable::loss::Latch;
+use crate::durable::loss::{Latch, Served};
 use crate::durable::read::chunks::Chunks;
 use crate::durable::read::cut::Cut;
 use crate::durable::read::view::View;
@@ -31,6 +34,9 @@ use crate::env::Env;
 /// The longest stretch (K, P] a reader folds into its reads, in log positions: past it the reader takes facts
 /// (section 6 `tree_stretch_max`, Q-2070: positions stand in for the 64 MiB of log).
 pub(crate) const STRETCH_MAX: u64 = 1 << 20;
+/// The most sealed segments a stretch may reach into (Q-13735): at a low rate far fewer positions than
+/// [`STRETCH_MAX`] fill thousands of small ones, and opening them costs more than the tree saves.
+pub(crate) const SEGMENTS_MAX: u64 = 64;
 
 /// How long a reader serves its held root, while it fits the cut, before listing the directory again for a newer one
 /// (Q-8790). Listing every part costs most of a window at ten years (`docs/measurements/tree-windows.md`); a held
@@ -374,11 +380,13 @@ pub(crate) struct Cache {
     parts: Arc<Mutex<Parts>>,
     /// The stretch `(k, upto]` last read.
     stretch: Option<(LogPos, LogPos, Arc<Stretch>)>,
+    /// The K passed over for the segments above it, which only grow in number while the stamp stands.
+    refused: Option<LogPos>,
     #[cfg_attr(not(test), allow(dead_code))]
     served: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     decoded: u64,
-    counted: RefCell<Counted>,
+    hashed: RefCell<Hashed>,
     found: RefCell<Option<Found>>,
     /// When the directory was last listed.
     listed_at: Option<Instant>,
@@ -395,9 +403,10 @@ impl Cache {
             root: None,
             parts: Arc::new(Mutex::new(Parts::new(blocks))),
             stretch: None,
+            refused: None,
             served: 0,
             decoded: 0,
-            counted: RefCell::default(),
+            hashed: RefCell::default(),
             found: RefCell::default(),
             listed_at: None,
             list_every: LIST_EVERY,
@@ -422,9 +431,19 @@ impl Cache {
         if self.root.as_ref().is_some_and(|r| r.reset != stamp) {
             self.root = None;
             self.stretch = None;
+            self.refused = None;
             let cap = lock(&self.parts).blocks.cap();
             self.parts = Arc::new(Mutex::new(Parts::new(cap)));
         }
+    }
+
+    /// Holds nothing, with the same limits.
+    pub(crate) fn clear(&mut self) {
+        let cap = lock(&self.parts).blocks.cap();
+        *self = Cache {
+            list_every: self.list_every,
+            ..Cache::new(cap)
+        };
     }
 
     /// Lists the directory at the next cut, whatever the held root.
@@ -466,10 +485,10 @@ impl Cache {
     }
 }
 
-/// The last [`lost_at`] and what it counted: every window asks it of the held root, and it hashes each record.
-pub(crate) type Counted = Option<(Arc<[LostRange]>, LogPos, u32)>;
+/// The last [`LeftOut::hash_at`] and what it was of: every window asks it of the held root.
+pub(crate) type Hashed = Option<(Arc<LeftOut>, LogPos, u32)>;
 
-pub(crate) fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: LogPos) -> u32 {
+pub(crate) fn hash_of(last: &RefCell<Hashed>, lost: &Arc<LeftOut>, k: LogPos) -> u32 {
     let mut last = last.borrow_mut();
     if let Some((of, at, n)) = &*last
         && Arc::ptr_eq(of, lost)
@@ -477,7 +496,7 @@ pub(crate) fn count_lost(last: &RefCell<Counted>, lost: &Arc<[LostRange]>, k: Lo
     {
         return *n;
     }
-    let n = lost_at(lost, k);
+    let n = lost.hash_at(k);
     *last = Some((lost.clone(), k, n));
     n
 }
@@ -526,15 +545,15 @@ fn found_below(
     stands
 }
 
-/// The one rule for every way to a root (spec §5.6): its nodes leave out as many losses at or below its K as the
-/// process counts there, `recorded` of a K over [`Latch::left_out`] (Q-13286, Q-13773), and the process has found
-/// none there besides, `found` of a K and a floor (Q-13287).
+/// The one rule for every way to a root (spec §5.6): its nodes leave out at or below its K what the process
+/// does, `hash` of a K over [`Latch::left_out`] (Q-13286, Q-13773, Q-13776), and the process has found no loss there that
+/// stands over them, `found` of a K and a floor (Q-13287).
 pub(crate) fn losses_fit(
     r: &Root,
-    recorded: impl FnOnce(LogPos) -> u32,
+    hash: impl FnOnce(LogPos) -> u32,
     found: impl FnOnce(LogPos, u64) -> bool,
 ) -> bool {
-    r.lost == recorded(r.checkpoint) && !found(r.checkpoint, r.floor)
+    r.lost == hash(r.checkpoint) && !found(r.checkpoint, r.floor)
 }
 
 /// Whether `r` may serve `cut`: of its store, generation and reset stamp, with K at or below P (T7's precondition), and
@@ -564,20 +583,20 @@ pub(crate) fn at_cut(
     let root = match c.pinned() {
         Some(r) => r,
         None => {
-            let left_out = latch.left_out(v.lost_ranges());
+            let left_out = latch.left_out(v.lost_ranges(), Served::By(v.chunks()));
             let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
             let usable = |r: &Root| {
                 fits(r, store_id, v.cut(), v.log_released)
                     && losses_fit(
                         r,
-                        |k| count_lost(&c.counted, &left_out, k),
+                        |k| hash_of(&c.hashed, &left_out, k),
                         |k, floor| found_below(&c.found, latch, v, (k, floor)),
                     )
             };
             match c.root.as_ref().filter(|r| fresh && usable(r)) {
                 Some(r) => r.clone(),
                 None => {
-                    // A discard says that the nodes of every root before it are wrong, which a count that has come
+                    // A discard says that the nodes of every root before it are wrong, which a hash that has come
                     // back to theirs would not (Q-13776).
                     let newest = Cell::new(None);
                     let undiscarded = |r: &Root| {
@@ -602,6 +621,15 @@ pub(crate) fn at_cut(
         c.root = Some(root.clone());
     }
     let k = root.checkpoint;
+    if c.refused == Some(k) {
+        return None;
+    }
+    let held = matches!(&c.stretch, Some((ck, upto, _)) if *ck == k && *upto == p);
+    if !held && sealed_past(&*env.fs, dir, &store_id, k, SEGMENTS_MAX) {
+        c.refused = Some(k);
+        c.stretch = None;
+        return None;
+    }
     let stretch = match c.stretch.take() {
         Some((ck, upto, s)) if ck == k && upto == p => s,
         Some((ck, upto, s)) if ck == k && upto < p => {
@@ -650,11 +678,49 @@ mod tests {
         }
     }
 
+    fn out(lost: &[LostRange]) -> LeftOut {
+        LeftOut::new(lost, [], &Default::default())
+    }
+
+    fn root(checkpoint: LogPos, reset: ResetStamp) -> Root {
+        Root {
+            header: kvik_log::header::FileHeader::new(kvik_tree::root::KIND, 2, 3, 0, [7; 16]),
+            seq: 3,
+            checkpoint,
+            lost: 0,
+            reset,
+            next_file_id: 9,
+            floor: 0,
+            levels: kvik_tree::LEVELS.to_vec(),
+            parts: Vec::new(),
+            covered: Vec::new(),
+            floors: Vec::new(),
+            retired: Vec::new(),
+        }
+    }
+
     #[test]
-    fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_lost_count() {
+    fn a_refused_checkpoint_is_asked_about_again_only_under_another_reset_stamp() {
+        let k = LogPos {
+            generation: 2,
+            sequence: 100,
+        };
+        let stamp = |nonce| ResetStamp { sequence: 5, nonce };
+        let mut c = Cache::new(1);
+        c.hold(root(k, stamp(9)));
+        c.refused = Some(k);
+        c.keep_under(stamp(9));
+        assert_eq!(c.refused, Some(k));
+        c.keep_under(stamp(10));
+        assert_eq!(c.refused, None);
+    }
+
+    #[test]
+    fn a_root_fits_a_cut_only_with_its_store_generation_and_stamp_k_at_or_below_p_and_what_it_leaves_out()
+     {
         let fits = |r: &Root, id, cut: &Cut, lost: &[LostRange]| {
             super::fits(r, id, cut, false)
-                && super::losses_fit(r, |k| lost_at(lost, k), |_, _| false)
+                && super::losses_fit(r, |k| out(lost).hash_at(k), |_, _| false)
         };
         let at = |generation, sequence| LogPos {
             generation,
@@ -670,20 +736,7 @@ mod tests {
             durable: at(2, 100),
             stamp,
         };
-        let fit = Root {
-            header: kvik_log::header::FileHeader::new(kvik_tree::root::KIND, 2, 3, 0, [7; 16]),
-            seq: 3,
-            checkpoint: at(2, 100),
-            lost: 0,
-            reset: stamp,
-            next_file_id: 9,
-            floor: 0,
-            levels: kvik_tree::LEVELS.to_vec(),
-            parts: Vec::new(),
-            covered: Vec::new(),
-            floors: Vec::new(),
-            retired: Vec::new(),
-        };
+        let fit = root(at(2, 100), stamp);
         assert!(fits(&fit, [7; 16], &cut, &[]));
         assert!(!fits(&fit, [8; 16], &cut, &[]), "another store");
         type Alter = fn(&mut Root);
@@ -710,7 +763,7 @@ mod tests {
             assert!(!fits(&r, [7; 16], &cut, &[]), "{why}");
         }
         let mut without = fit.clone();
-        without.lost = 1;
+        without.lost = out(&[lost(50)]).hash_at(at(2, 100));
         assert!(!fits(&fit, [7; 16], &cut, &[lost(100)]), "a loss it holds");
         assert!(fits(&fit, [7; 16], &cut, &[lost(101)]), "a loss above K");
         assert!(fits(&without, [7; 16], &cut, &[lost(50)]));
@@ -719,27 +772,32 @@ mod tests {
             "one loss of two"
         );
         assert!(!fits(&without, [7; 16], &cut, &[]), "a loss not recorded");
+        assert!(
+            !fits(&without, [7; 16], &cut, &[lost(60)]),
+            "one for another"
+        );
     }
 
     #[test]
-    fn the_kept_count_of_lost_ranges_is_taken_again_for_other_ranges_or_another_k() {
+    fn the_kept_hash_of_what_is_left_out_is_taken_again_for_another_set_or_another_k() {
         let last = RefCell::default();
         let k = |sequence| LogPos {
             generation: 2,
             sequence,
         };
-        let one: Arc<[LostRange]> = vec![lost(50)].into();
-        let two: Arc<[LostRange]> = vec![lost(50), lost(100)].into();
-        for (of, at, n) in [
-            (&one, 100, 1),
-            (&two, 100, 2),
-            (&two, 100, 2),
-            (&two, 99, 1),
-            (&two, 49, 0),
-            (&one, 49, 0),
-            (&one, 50, 1),
+        let one = Arc::new(out(&[lost(50)]));
+        let two = Arc::new(out(&[lost(50), lost(100)]));
+        for (of, at) in [
+            (&one, 100),
+            (&two, 100),
+            (&two, 100),
+            (&two, 99),
+            (&two, 49),
+            (&one, 49),
+            (&one, 50),
         ] {
-            assert_eq!(count_lost(&last, of, k(at)), n, "{} at {at}", of.len());
+            assert_eq!(hash_of(&last, of, k(at)), of.hash_at(k(at)), "at {at}");
         }
+        assert_ne!(one.hash_at(k(100)), two.hash_at(k(100)));
     }
 }

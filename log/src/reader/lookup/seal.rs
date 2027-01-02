@@ -137,6 +137,7 @@ impl LogReader {
             ..Seal::default()
         };
         if let Some((t, offset)) = trailer_of(f) {
+            self.verified.drop_scanned((n.generation, n.file_id));
             seal.last = Some(t.last_sequence);
             seal.first_commit_time = t.first_commit_time;
             if whole {
@@ -156,7 +157,7 @@ impl LogReader {
         let got = read_at_full(f, &mut head, 0).map_err(|_| Refused::Unreadable)?;
         match self.named(n, &head[..got]).map_err(Refused::Error)? {
             Named::Own => Ok(head),
-            Named::Copy => Err(Refused::Copy),
+            Named::Copy | Named::Beside(_) => Err(Refused::Copy),
             Named::Unreadable if FileHeader::decode(&head).is_none() => Err(Refused::Undecodable),
             Named::Unreadable | Named::Refused(_) => Err(Refused::Unreadable),
         }

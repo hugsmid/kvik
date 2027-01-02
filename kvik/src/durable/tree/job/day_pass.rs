@@ -11,7 +11,7 @@ use kvik_tree::part::ENTRY_WEIGHT;
 use kvik_tree::set::{DAY, QUARTER};
 use kvik_tree::write::{Checkpoint, Fact, SeriesAt, TreeFiles};
 
-use super::losses::{each_folded_row, report};
+use super::losses::each_folded_row;
 use super::{Writes, facts_from};
 use crate::durable::index::Stored;
 use crate::durable::read::view::View;
@@ -165,9 +165,6 @@ pub(super) fn unit(
                 rows[k].push(s);
             }
         })?;
-        for rows in &rows {
-            report(r, v, rows);
-        }
         let held: usize = rows.iter().map(Vec::len).sum();
         let mut folded = 0;
         for (&i, rows) in members.iter().zip(rows) {

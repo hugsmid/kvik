@@ -33,7 +33,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
         // The record goes up with the later finding that ends its claim; waiting would hold the new upload for good
         // (Q-12778).
-        if self.snapshot().bucket_copy_judged_after(f, r.epoch) {
+        if self.judged_after(f, r.epoch) {
             return Ok(());
         }
         Verified::check(

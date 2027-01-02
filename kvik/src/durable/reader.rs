@@ -5,6 +5,7 @@
 //! lock under the view's cut (Q-902, Q-903, [`cut`], [`view`](super::read::view)). The refresh notes the losses it
 //! finds in the process's latch and takes every range the latch took since the last one (Q-938).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,6 +23,7 @@ use kvik_log::writer::Position as LogPos;
 use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
 use super::loss::Latch;
+use super::pass_missing::{Passed, chunks_now, pass_missing};
 use super::read::cache::{Accountant, DEFAULT_MEMORY, Sizes};
 use super::read::chunk_source::ChunkSource;
 use super::read::chunks::HeldChunks;
@@ -38,8 +40,10 @@ use crate::read::ReaderState;
 use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
+pub(crate) use adopt::Aside;
 pub(crate) use errors::{copy, open_error, query_error, query_error_at};
-use take::{lost_entries, record_pos, take};
+use seed::Ended;
+use take::{record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
 /// fact index with its own log reader once a call has asked for facts.
@@ -114,6 +118,8 @@ impl NewestTimes {
 pub(crate) struct DurableReader {
     pub(crate) dir: PathBuf,
     env: Env,
+    /// What a restore set aside; read again when the log is in another generation ([`adopt`]).
+    aside: Mutex<Aside>,
     /// For the loss states it reports (`ReaderConfig::repair`).
     repair: crate::config::RepairConfig,
     /// Locked by the refresh that leads a round, and by the check of a call as old as half `lease_refresh`; never
@@ -245,11 +251,19 @@ impl std::fmt::Debug for AfterLookup {
 pub(crate) type Local = (kvik_log::writer::Watch, kvik_log::published::Published);
 
 /// A log reader configuration on the store in `dir` with this process's boot id and a fresh reader id.
-fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) -> LogReaderConfig {
+pub(crate) fn log_config(
+    dir: &Path,
+    env: &Env,
+    clock: Arc<dyn kvik_log::writer::Clock>,
+    aside: &Aside,
+) -> LogReaderConfig {
     let mut id = [0u8; 16];
     env.entropy.fill(&mut id);
     let mut cfg = LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id);
-    cfg.set_aside = (*env.set_aside).clone();
+    cfg.set_aside = (*aside.ends).clone();
+    cfg.generation = aside.generation;
+    // Settled by the examination of holes, by two looks (Q-13018).
+    cfg.ends_as_holes = true;
     cfg
 }
 
@@ -282,32 +296,29 @@ impl DurableReader {
         latch: Arc<Latch>,
         local: Option<Local>,
     ) -> Result<Self, OpenError> {
-        // A reader apart from a writer reads the restore record itself, once, and refuses one it cannot read.
-        let own;
-        let env = if local.is_none() {
-            let mut e = env.clone();
-            e.set_aside = Arc::new(
-                super::restore::state(&env.fs, dir)?
-                    .map(|r| r.start.set_aside)
-                    .unwrap_or_default(),
-            );
-            own = e;
-            &own
+        // A reader apart from a writer reads the restore record itself, and refuses one it cannot read.
+        let aside = if local.is_none() {
+            Aside::read(&env.fs, dir)?
         } else {
-            env
+            Aside::of_writer(env)
         };
         let (writer, published) = local.unzip();
-        let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())));
+        let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())), &aside);
         (cfg.lease_refresh, cfg.cut_max_age) = ages;
         cfg.writer = writer.clone();
         cfg.published = published.clone();
         let log = LogReader::open(cfg).map_err(|e| open_error(dir, e))?;
+        // A mark that came back since: its ends were read without it.
+        if writer.is_none() && aside.generation.is_none() {
+            return Err(OpenError::MarkUnreadable);
+        }
         let descriptor = kvik_log::store::read_descriptor(&*env.fs, dir)
             .map_err(|e| super::store_error(dir, e))?;
         let (lease_refresh, cut_max_age) = log.ages();
         Ok(DurableReader {
             dir: dir.to_path_buf(),
             env: env.clone(),
+            aside: Mutex::new(aside),
             repair: crate::config::RepairConfig::default(),
             work: Mutex::new(Work {
                 log: Some(log),
@@ -420,14 +431,9 @@ impl DurableReader {
         if self.no_tree.load(Ordering::Relaxed) {
             return None;
         }
-        super::tree::read::at_cut(
-            &self.tree,
-            &self.dir,
-            &self.env,
-            self.store_id,
-            v,
-            &self.latch,
-        )
+        let mut env = self.env.clone();
+        env.set_aside = self.aside().ends;
+        super::tree::read::at_cut(&self.tree, &self.dir, &env, self.store_id, v, &self.latch)
     }
 
     /// Starts its tree state again with a block cache of `cap` bytes of weight.
@@ -465,7 +471,7 @@ impl DurableReader {
         super::lock(&self.tree).blocks_held()
     }
 
-    /// The losses its process found.
+    /// What the readers of its process found lost and met missing.
     pub(crate) fn latch(&self) -> &Arc<Latch> {
         &self.latch
     }
@@ -592,57 +598,46 @@ impl DurableReader {
         Ok(kvik_log::manifest::released_prefix(&bytes, &read).and_then(|p| p.through))
     }
 
+    /// The catalogue as it stands now, for `log`.
+    pub(crate) fn chunks_now(&self, log: &LogReader) -> super::read::chunks::Chunks {
+        chunks_now(&self.dir, &self.env, log)
+    }
+
     /// A log reader's error as a query error on this store.
     pub(crate) fn log_error(&self, e: ReaderError) -> QueryError {
         query_error(&self.dir, e)
     }
 
-    /// Q-11661: restarts `log` past sealed segment `file_id` of the mark's generation, which is missing, when the
-    /// live compacted files cover every position through it (C(g), spec §3 Recovery, as the start's Q-7770); the
-    /// next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted, `true`
-    /// whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
+    /// Q-11661: restarts `log` past segment `file_id` of the mark's generation, which is missing, and those missing after
+    /// it, when the live compacted files cover every position through them (C(g), spec §3 Recovery, as the start's
+    /// Q-7770); the next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted,
+    /// `true` whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
     fn pass_over(&self, log: &mut LogReader, file_id: u64) -> bool {
         let generation = log.state().generation;
         let Ok(mut probe) = self.second_reader() else {
             return false;
         };
-        let through = probe.start_past(generation, file_id);
+        let chunks = chunks_now(&self.dir, &self.env, &probe);
+        let passed = pass_missing(&mut probe, file_id, &chunks, &self.latch, None);
         let _ = probe.close();
-        let Ok(Some(through)) = through else {
+        let Ok(Some(Passed { run, served: true })) = passed else {
             return false;
         };
-        if !super::open::released::covers(&*self.env.fs, &self.dir, self.store_id, through) {
-            return false;
-        }
         log.restart();
-        if !matches!(log.start_past(generation, file_id), Ok(Some(t)) if t == through) {
+        if !matches!(log.start_past(generation, run.file_id), Ok(Some(t)) if t == run.last) {
             log.restart();
         }
         true
     }
 
-    /// A log reader of its own on the store, with this reader's ages: the fact index's, the lookups' and a live
-    /// session's catch-up.
-    pub(crate) fn second_reader(&self) -> Result<LogReader, ReaderError> {
-        let mut cfg = log_config(
-            &self.dir,
-            &self.env,
-            Arc::new(ReaderClock(self.env.clock.clone())),
-        );
-        (cfg.lease_refresh, cfg.cut_max_age) = (self.lease_refresh, self.cut_max_age);
-        cfg.writer = self.writer.clone();
-        cfg.published = self.published.clone();
-        LogReader::open(cfg)
-    }
-
     /// One refresh, which the call leading a round runs: releases the cuts of dropped views, reads what was appended
     /// since the last round, brings the fact index to the same position when there is one or a call asked for it,
     /// and publishes the next view, holding its own cut.
-    pub(super) fn round_once(
+    fn round_once(
         &self,
         current: Option<Arc<View>>,
         quick: bool,
-        terminal: &mut bool,
+        ended: &Cell<Ended>,
     ) -> Result<Arc<View>, Arc<QueryError>> {
         let began = self.monotonic();
         let mut w = self.lock();
@@ -653,6 +648,9 @@ impl DurableReader {
         let failed = |e: ReaderError| {
             if let ReaderError::SegmentMissing { file_id } = e {
                 self.note_missing(Some(file_id));
+            }
+            if let ReaderError::OtherGeneration { .. } = e {
+                ended.set(Ended::OtherGeneration);
             }
             Arc::new(query_error(&self.dir, e))
         };
@@ -677,11 +675,12 @@ impl DurableReader {
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
-        let mut passed_over = false;
+        // Each pass over goes further up the log.
+        let mut past = 0;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
                 let (mut l, stamp) = self.seed(log).map_err(failed)?;
-                if passed_over {
+                if past > 0 {
                     l.mark_passed_over();
                 }
                 w.latest = Some(l);
@@ -718,20 +717,21 @@ impl DurableReader {
                     w.latest = None;
                 }
                 Err(ReaderError::Released { .. }) => {
-                    *terminal = true;
+                    ended.set(Ended::Final);
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
                 }
                 Err(ReaderError::SegmentMissing { file_id })
-                    if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
+                    if file_id > past && self.pass_over(log, file_id) =>
                 {
                     lag(tail.map(Collector::skipped));
                     w.latest = None;
-                    passed_over = true;
+                    past = file_id;
                 }
                 taken => break (own, tail, taken),
             }
         };
         let latest = w.latest.as_mut().expect("seeded above");
+        latest.judge_holes(|| chunks_now(&self.dir, &self.env, log));
         // A renewal that found the lease gone or changed ended every cut, the current view's among them.
         if let Some(v) = &current
             && let Err(ReaderError::CutEnded(CutEnd::LeaseLost)) = cut::check(log, v.cut())
@@ -785,7 +785,7 @@ impl DurableReader {
             });
         }
         if let Some(f) = w.facts.as_mut() {
-            let mut passed = false;
+            let (mut past, mut released) = (0, false);
             let indexed = loop {
                 let index = &mut f.index;
                 index.follow(&self.latch);
@@ -800,13 +800,15 @@ impl DurableReader {
                 );
                 match indexed {
                     Err(ReaderError::SegmentMissing { file_id })
-                        if !std::mem::replace(&mut passed, true)
-                            && self.pass_over(&mut f.log, file_id) =>
+                        if file_id > past && self.pass_over(&mut f.log, file_id) =>
                     {
+                        past = file_id;
                         f.index = Index::default();
                     }
                     // Released before the index read it, as after a long pause between rounds: read again above it.
-                    Err(ReaderError::Released { .. }) if !std::mem::replace(&mut passed, true) => {
+                    Err(ReaderError::Released { .. })
+                        if !std::mem::replace(&mut released, true) =>
+                    {
                         f.log.restart();
                         f.index = Index::default();
                     }
@@ -929,7 +931,10 @@ impl DurableReader {
         .map_err(|(path, e)| format!("{}: {e}", path.display()))?;
         let read = NewestTimes { by_series, unread };
         let latest = read.of(id);
-        *kept = Some((epoch, read));
+        // Epochs start again in a restored store.
+        if self.cuts.current(v) {
+            *kept = Some((epoch, read));
+        }
         Ok(latest)
     }
 
@@ -1143,10 +1148,12 @@ pub(crate) fn losses_of(v: &View) -> Vec<LossReport> {
     out
 }
 
+mod adopt;
 mod at_cut;
 mod catalogue;
 mod errors;
 pub(crate) mod facts;
+mod noted;
 mod seed;
 mod take;
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! `kvik verify` on identical copies of a store's files under further names (format.md A.12).
+//! `kvik verify` on files under names that are not theirs: identical copies of a store's files, and what lies under the
+//! name of a segment not sealed yet or was moved aside by its seal (format.md A.12).
 
 mod verify_support;
 
@@ -62,6 +63,79 @@ fn a_copy_is_a_stray_file_warning_with_its_original_present_and_released() {
             assert!(own.replace('"', "").starts_with(&want), "{own}");
         }
     }
+}
+
+/// Q-13691.
+#[test]
+fn a_file_a_seal_kept_aside_is_a_warning_whatever_it_holds() {
+    for args in ["", " --quick"] {
+        let g = GoldenStore::new();
+        let bytes = g.read(FIRST);
+        for (n, bytes) in [&bytes[..], &[0xEE; 900], &[]].into_iter().enumerate() {
+            let path = format!("{FIRST}.aside-{n}");
+            let (without, _) = rows(&g, args, &path);
+            g.write(&path, bytes);
+            let (others, own) = rows(&g, args, &path);
+            assert_eq!(others, without, "{args:?}");
+            let own = own.unwrap().replace('"', "");
+            let want = format!("{path},aside,warning,A.12,stray file: found under");
+            assert!(own.starts_with(&want), "{own}");
+        }
+    }
+}
+
+#[test]
+fn a_file_beside_the_unsealed_segment_of_its_name_is_a_warning_and_no_copy() {
+    let path = "log/00000000-0000000000000003.kvl";
+    let g = GoldenStore::new();
+    let (without, _) = rows(&g, "", path);
+    let copy = g.read(FIRST);
+    let mut changed = copy.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    let mut elsewhere = copy.clone();
+    let mut h = kvik_log::header::FileHeader::decode(&copy).unwrap();
+    h.store_id[0] ^= 1;
+    elsewhere[..kvik_log::header::HEADER_LEN].copy_from_slice(&h.encode());
+    for (what, bytes, want) in [
+        ("a copy", copy, "stray file: an identical copy of"),
+        (
+            "changed",
+            changed,
+            "stray file: not the segment of its name",
+        ),
+        (
+            "another store's",
+            elsewhere,
+            "stray file: not the segment of its name",
+        ),
+        (
+            "garbage",
+            vec![0xEE; 900],
+            "stray file: not the segment of its name",
+        ),
+    ] {
+        g.write(path, &bytes);
+        let (others, own) = rows(&g, "", path);
+        assert_eq!(others, without, "{what}");
+        let own = own.unwrap().replace('"', "");
+        let want = format!("{path},log-segment,warning,A.12,{want}");
+        assert!(own.starts_with(&want), "{what}: {own}");
+    }
+    g.remove(&path.replace(".kvl", ".open"));
+    let own = rows(&g, "", path).1.unwrap();
+    assert!(own.contains(",error,"), "{own}");
+}
+
+/// A listed segment is judged by its own checks, though an unsealed file stands beside it.
+#[test]
+fn a_damaged_listed_segment_beside_an_unsealed_file_is_an_error() {
+    let g = GoldenStore::new();
+    let mut bytes = g.read(FIRST);
+    bytes[0] ^= 1;
+    g.write(FIRST, &bytes);
+    g.write(&FIRST.replace(".kvl", ".open"), &bytes);
+    let own = rows(&g, "", FIRST).1.unwrap();
+    assert!(own.contains(",error,"), "{own}");
 }
 
 #[test]

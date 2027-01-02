@@ -130,7 +130,7 @@ pub struct Governor {
 
 /// The most work one step is charged: a longer one spans a jump of the clock, as after a suspend, rather than work
 /// (Q-11655).
-const MOST_CHARGED: Duration = Duration::from_secs(2);
+pub const MOST_CHARGED: Duration = Duration::from_secs(2);
 
 impl Governor {
     /// A governor whose first piece may be issued at once; an `io_rate` below the least floor is raised to it (Q-1843).

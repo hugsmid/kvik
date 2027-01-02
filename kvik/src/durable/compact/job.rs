@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use kvik_files::catalogue::Catalogue;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::release::Evidence;
@@ -259,6 +260,9 @@ pub(crate) struct Compactor {
     gauge: Arc<crate::durable::backup::Gauge>,
     #[cfg(test)]
     until_replanned: bool,
+    /// See [`Compactor::met_it_held`].
+    #[cfg(test)]
+    held: bool,
 }
 
 /// What the job needs from the store.
@@ -338,6 +342,8 @@ impl Compactor {
             copy: p.copy,
             #[cfg(test)]
             until_replanned: false,
+            #[cfg(test)]
+            held: false,
         }
     }
 
@@ -404,6 +410,12 @@ impl Compactor {
         self.until_replanned
     }
 
+    /// Whether a plan or a release step met the manifest held since the last call.
+    #[cfg(test)]
+    pub(crate) fn met_it_held(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+
     #[cfg(test)]
     pub(crate) fn sleeps_without_timer(&self) -> bool {
         matches!(self.state, State::Wait { until: None, .. })
@@ -441,6 +453,10 @@ impl Compactor {
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
             Err(Busy::Driven) => {
+                #[cfg(test)]
+                {
+                    self.held = true;
+                }
                 // The retry takes the marks in; until then they do not end the wait.
                 self.marks_seen = self.latch.marks_made();
                 return self.wait(Some(RETRY));
@@ -482,6 +498,9 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
+        if matches!(plan, Ok(Plan::Idle)) {
+            lock(&self.report).waiting_since = None;
+        }
         let backup = self.backup(catalogue);
         let run_fits = match &plan {
             Ok(Plan::Run(s)) if !self.settings.held => Some(self.room(run_output(s), backup)),
@@ -581,7 +600,6 @@ impl Compactor {
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
                 r.halt = merge_waits.then_some(Halt::OutOfSpace);
-                r.waiting_since = None;
                 drop(r);
                 // The waiting merge is itself due, so its time cannot be waited for.
                 self.wait(if merge_waits {
@@ -731,11 +749,11 @@ impl Compactor {
     }
 
     /// One step at full duty towards `target`, on the caller's thread; never seals (M-1, Q-3582).
-    pub(crate) fn settle_step(&mut self, target: &[(u32, u64)]) -> SettleStep {
+    pub(crate) fn settle_step(&mut self, target: &mut Target) -> SettleStep {
         guarded(self, SettleStep::More, |j| j.settle_once(target))
     }
 
-    fn settle_once(&mut self, target: &[(u32, u64)]) -> SettleStep {
+    fn settle_once(&mut self, target: &mut Target) -> SettleStep {
         if !self.settings.enabled {
             return SettleStep::Reached;
         }
@@ -745,25 +763,16 @@ impl Compactor {
         let unlisted = match ctx.slot.drive() {
             Ok(d) => {
                 let c = d.appender().catalogue();
-                let through = kvik_files::compaction::compacted_through(c);
-                let reached = target.iter().all(|&(g, id)| {
-                    c.file(kvik_files::desc::FileRef {
-                        kind: kind::LOG_SEGMENT,
-                        file_id: id,
-                    })
-                    .and_then(|e| e.description.range)
-                    .is_some_and(|(_, (_, last))| through.get(&g).is_some_and(|t| last <= *t))
-                });
-                if reached {
-                    return SettleStep::Reached;
+                match target.checked {
+                    Some((epoch, unlisted)) if epoch == c.last_epoch() => unlisted,
+                    _ => match target.check(c) {
+                        Checked::Reached => {
+                            self.recount_waiting(c);
+                            return SettleStep::Reached;
+                        }
+                        Checked::Waits(unlisted) => unlisted,
+                    },
                 }
-                target.iter().copied().find(|&(_, id)| {
-                    c.file(kvik_files::desc::FileRef {
-                        kind: kind::LOG_SEGMENT,
-                        file_id: id,
-                    })
-                    .is_none()
-                })
             }
             Err(Busy::Closed) => return SettleStep::Failed("the store is closing".into()),
             Err(Busy::Driven) => return SettleStep::Idle,
@@ -804,6 +813,79 @@ impl Compactor {
         }
         self.step();
         SettleStep::More
+    }
+
+    /// Reports what a plan now would find waiting: the next plan is the maintenance thread's, at its share (Q-13789).
+    fn recount_waiting(&self, c: &Catalogue) {
+        if lock(&self.report).waiting_since.is_none() {
+            return;
+        }
+        let run_bytes = self.settings.run_bytes;
+        let since = match next_run(&*self.fs, &self.dir, &self.store_id, c, run_bytes) {
+            Ok(Plan::Idle) => None,
+            Ok(Plan::Run(s)) => s[0]
+                .seal
+                .as_ref()
+                .map(|(_, t)| t.last_commit_time.max(self.settings.started)),
+            Ok(Plan::Stalled(_)) | Err(_) => return,
+        };
+        lock(&self.report).waiting_since = since;
+    }
+}
+
+/// The segments one settle waits for, with what the last check of them found (Q-12794).
+#[derive(Debug)]
+pub(crate) struct Target {
+    segments: Vec<(u32, u64)>,
+    /// The epoch of the last check, which was not reached, and the first segment it found unlisted.
+    checked: Option<(u64, Option<(u32, u64)>)>,
+    #[cfg(test)]
+    checks: u64,
+}
+
+enum Checked {
+    Reached,
+    /// Not reached; the first segment not listed.
+    Waits(Option<(u32, u64)>),
+}
+
+impl Target {
+    pub(crate) fn new(segments: Vec<(u32, u64)>) -> Self {
+        Self {
+            segments,
+            checked: None,
+            #[cfg(test)]
+            checks: 0,
+        }
+    }
+
+    fn check(&mut self, c: &Catalogue) -> Checked {
+        #[cfg(test)]
+        {
+            self.checks += 1;
+        }
+        let through = kvik_files::compaction::compacted_through(c);
+        let entry = |id: u64| {
+            c.file(kvik_files::desc::FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: id,
+            })
+        };
+        let reached = self.segments.iter().all(|&(g, id)| {
+            entry(id)
+                .and_then(|e| e.description.range)
+                .is_some_and(|(_, (_, last))| through.get(&g).is_some_and(|t| last <= *t))
+        });
+        if reached {
+            return Checked::Reached;
+        }
+        let unlisted = self
+            .segments
+            .iter()
+            .copied()
+            .find(|&(_, id)| entry(id).is_none());
+        self.checked = Some((c.last_epoch(), unlisted));
+        Checked::Waits(unlisted)
     }
 }
 

@@ -6,7 +6,7 @@ use super::spans_lookup::replaced::drop_last_of;
 use super::spans_lookup::{Seen, Watching};
 use super::*;
 use crate::name::SegmentName;
-use crate::reader::segments::MAX_PROBES;
+use crate::reader::segments::{MAX_PROBES, MAX_SEARCH};
 use crate::reader::{Wanted, WantedAt, Within};
 use crate::store::{LOG_DIR, StoreDir};
 use crate::writer::{Log, LogWriter, SystemClock, WriterConfig};
@@ -43,23 +43,32 @@ fn restarted(fs: &Arc<MemFs>) -> Log {
 
 /// A log of three stretches of 60 calls, `GAP` ids unused between the first and the second.
 fn far() -> Far {
+    far_by(GAP)
+}
+
+/// [`far`] with `gap` ids unused.
+fn far_by(gap: u64) -> Far {
     let (fs, log) = store(60);
     log.shutdown().unwrap();
-    let (below, log) = gap_after(&fs);
+    let (below, log) = gap_of(&fs, gap);
     put_in(&log, 60..180);
     log.shutdown().unwrap();
     let all = names(&fs);
     let above = *all.iter().find(|n| n.file_id > below.file_id).unwrap();
-    assert!(above.file_id > below.file_id + GAP, "{all:?}");
+    assert!(above.file_id > below.file_id + gap, "{all:?}");
     Far { fs, below, above }
 }
 
 /// Starts the log of `fs` again `GAP` ids past its last segment, which it returns too.
 fn gap_after(fs: &Arc<MemFs>) -> (SegmentName, Log) {
+    gap_of(fs, GAP)
+}
+
+fn gap_of(fs: &Arc<MemFs>, gap: u64) -> (SegmentName, Log) {
     let below = *names(fs).last().unwrap();
     // What a creation cut short leaves: the next start removes it, and its id is spent.
     let burnt = SegmentName {
-        file_id: below.file_id + GAP,
+        file_id: below.file_id + gap,
         sealed: false,
         ..below
     };
@@ -77,6 +86,8 @@ fn facts_of(events: &[ReadEvent]) -> usize {
         })
         .sum()
 }
+
+mod jump;
 
 /// The facts of the whole log: 180 calls of 20, and the 12 revisions of [`store`].
 const ALL: usize = 180 * 20 + 12;
@@ -239,7 +250,13 @@ fn a_summary_from_below_a_far_gap_goes_on_over_it_without_looking_for_each_name(
 /// Only a search that meets more absent names than the limit lists the directory, and once a call.
 #[test]
 fn a_lookup_at_positions_takes_no_listing_unless_too_many_names_are_absent() {
-    let f = far();
+    for (gap, lists) in [(MAX_SEARCH / 2, false), (GAP, true)] {
+        lookup_at_on_each_side(gap, lists);
+    }
+}
+
+fn lookup_at_on_each_side(gap: u64, lists: bool) {
+    let f = far_by(gap);
     let mut above = Vec::new();
     let mut below = Vec::new();
     for e in reader(&f.fs, 78).refresh().unwrap().events {
@@ -259,21 +276,22 @@ fn a_lookup_at_positions_takes_no_listing_unless_too_many_names_are_absent() {
             });
         }
     }
-    let near = above.split_off(above.len() - 10);
-    let listing_fails = |skip| {
+    let (mut r, seen) = jump::watched(Path::new("s"), f.fs.clone());
+    // Among the three newest segments, which are tried first.
+    assert!(r.start_after(above[above.len() - 10].position).unwrap());
+    assert_eq!(seen.take().2, 0);
+    if lists {
         let kind = std::io::ErrorKind::Other;
-        f.fs.fail_nth(crate::fs::FaultOp::ReadDir, LOG_DIR, skip, kind);
-    };
-    let mut r = reader(&f.fs, 79);
-    listing_fails(0);
-    let got = r.lookup_at(&near, &|_, _, _| false).unwrap();
-    assert!(got.complete.iter().all(|c| *c));
-    assert!(r.start_after(near[0].position).unwrap());
-    assert!(r.lookup_at(&below[..1], &|_, _, _| false).is_err());
-    listing_fails(2);
-    let got = r.lookup_at(&below, &|_, _, _| false).unwrap();
-    assert!(got.complete.iter().all(|c| *c));
-    assert_eq!(got.facts.len(), below.len());
+        f.fs.fail_nth(crate::fs::FaultOp::ReadDir, LOG_DIR, 0, kind);
+        assert!(r.lookup_at(&below[..1], &|_, _, _| false).is_err());
+        seen.take();
+    }
+    for side in [&below, &above] {
+        let got = r.lookup_at(side, &|_, _, _| false).unwrap();
+        assert_eq!(seen.take().2, if lists { 2 } else { 0 });
+        assert!(got.complete.iter().all(|c| *c));
+        assert_eq!(got.facts.len(), side.len());
+    }
 }
 
 /// Past a far gap no name is looked for but those listed, so one that left is judged only if the reader asks for it: a
@@ -402,29 +420,31 @@ fn damage_beside_a_far_gap_is_judged_without_looking_for_each_name() {
 /// Absent, it and the gap above it are one run of names, which a reader does not look for again one by one.
 #[test]
 fn a_segment_put_back_between_a_damaged_one_and_a_far_gap_is_found_by_a_reader_that_missed_it() {
-    let f = far();
-    let below = now(&f.fs, f.below);
-    let all = names(&f.fs);
-    let damaged = path(all[all.iter().position(|n| *n == below).unwrap() - 1]);
-    let len = f.fs.read(&damaged).unwrap().len();
-    f.fs.poke(&damaged, len - 4, &[0xff; 4]);
-    let (mut r, seen) = counting(&f.fs, 82);
-    let whole = series_4(&mut r);
-    assert!(whole.0);
-    let bytes = f.fs.read(&path(below)).unwrap();
-    f.fs.remove_file(&path(below)).unwrap();
-    for _ in 0..2 {
+    for gap in [2 * MAX_SEARCH, GAP] {
+        let f = far_by(gap);
+        let below = now(&f.fs, f.below);
+        let all = names(&f.fs);
+        let damaged = path(all[all.iter().position(|n| *n == below).unwrap() - 1]);
+        let len = f.fs.read(&damaged).unwrap().len();
+        f.fs.poke(&damaged, len - 4, &[0xff; 4]);
+        let (mut r, seen) = counting(&f.fs, 82);
+        let whole = series_4(&mut r);
+        assert!(whole.0);
+        let bytes = f.fs.read(&path(below)).unwrap();
+        f.fs.remove_file(&path(below)).unwrap();
+        for _ in 0..2 {
+            assert!(!series_4(&mut r).0);
+        }
+        assert!(r.gone.holds(below.generation, below.file_id));
+        seen.take();
         assert!(!series_4(&mut r).0);
+        let (opens, _, _) = seen.take();
+        assert!(opens < 200, "{opens} opens");
+        let back = f.fs.open(&path(below), crate::fs::OpenMode::CreateNew);
+        back.unwrap().write_at(&bytes, 0).unwrap();
+        assert_eq!(series_4(&mut r), whole);
+        assert_eq!(series_4(&mut reader(&f.fs, 83)), whole);
     }
-    assert!(r.gone.holds(below.generation, below.file_id));
-    seen.take();
-    assert!(!series_4(&mut r).0);
-    let (opens, _, _) = seen.take();
-    assert!(opens < 200, "{opens} opens");
-    let back = f.fs.open(&path(below), crate::fs::OpenMode::CreateNew);
-    back.unwrap().write_at(&bytes, 0).unwrap();
-    assert_eq!(series_4(&mut r), whole);
-    assert_eq!(series_4(&mut reader(&f.fs, 83)), whole);
 }
 
 #[test]

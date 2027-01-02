@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use kvik_log::manifest::LostRange;
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::left_out::Spans;
 
 use super::{Latch, State, unserved};
 use crate::durable::derived::lost_since;
@@ -21,9 +22,12 @@ pub(super) struct Standing {
     /// The losses that stood while the tree's job read facts since that discard: nodes may leave them out unanswered.
     folded: Vec<(LogPos, LogPos)>,
     /// Losses withdrawn whose facts nodes may leave out though they read whole again (Q-13582, Q-13777), each with the
-    /// floor of the root the next discard published; none yet: `u64::MAX`. One entry a withdrawal, kept for the run.
+    /// floor of the root the next discard published; none yet: `u64::MAX`. One entry per withdrawal of an answered loss,
+    /// so no more than those of a run.
     returned: Vec<(LossReport, u64)>,
     recorded: Arc<[LostRange]>,
+    /// The positions of the losses found that compacted files served when the tree's job last met the losses.
+    served: Spans,
     /// Rises with every change to the losses found or recorded and to the marks of compacted files.
     changes: u64,
 }
@@ -54,6 +58,21 @@ impl Standing {
         &self.recorded
     }
 
+    pub(super) fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    pub(super) fn served(&self) -> &Spans {
+        &self.served
+    }
+
+    /// Whether `served` is not what it was.
+    pub(super) fn serve(&mut self, served: Spans) -> bool {
+        let new = self.served != served;
+        self.served = served;
+        new
+    }
+
     fn answers(&self, l: &LossReport, floor: u64) -> bool {
         self.floor <= floor
             && range(l).is_some_and(|(first, last)| {
@@ -62,13 +81,13 @@ impl Standing {
     }
 }
 
-fn range(l: &LossReport) -> Option<(LogPos, LogPos)> {
+pub(super) fn range(l: &LossReport) -> Option<(LogPos, LogPos)> {
     Some((log_pos(l.first?), log_pos(l.last?)))
 }
 
 impl State {
     /// `ranges` less those withdrawn since they were taken, whose facts are read again.
-    fn still_found(&self, mut ranges: Vec<(LogPos, LogPos)>) -> Vec<(LogPos, LogPos)> {
+    pub(super) fn still_found(&self, mut ranges: Vec<(LogPos, LogPos)>) -> Vec<(LogPos, LogPos)> {
         ranges.retain(|&(first, last)| {
             let mut found = self.found.iter().filter_map(range);
             found.any(|(a, z)| a <= first && last <= z)

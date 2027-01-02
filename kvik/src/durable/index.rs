@@ -1,8 +1,8 @@
-//! What a process knows of the kept log: the registry, every fact by series, the commit time of every batch, and
-//! the losses its reads found ([`Finder`]), built from what a log reader returns and cut back when it voids what it
-//! took (`spec.md` §7 Readers). Each reader holds one, and its views share its structure (Q-900): a
-//! clone copies no entry, and a change copies the nodes it touches. The writer's start and the deliverer hold one
-//! without facts.
+//! What a process knows of the kept log: the registry, every fact by series, and the losses its reads found
+//! ([`Finder`]), built from what a log reader returns and cut back when it voids what it took (`spec.md` §7 Readers).
+//! Each reader holds one, and its views share its structure (Q-900): a clone copies no entry, and a change copies the
+//! nodes it touches. The writer's start and the deliverer hold one without facts, with the commit times of the newest
+//! batches ([`commits`]).
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
@@ -16,6 +16,10 @@ use kvik_log::reader::{ReadBatch, ReadEvent};
 use kvik_log::registry::RegistryFile;
 use kvik_log::writer::Position as LogPos;
 
+use self::commits::Commits;
+#[cfg(test)]
+pub(crate) use self::commits::{Floor, KEEP_AT_OPEN};
+pub(crate) use self::commits::{Known, begins_after};
 use super::by_id::ById;
 use super::loss::{Find, Finder};
 use super::read::pmap::PMap;
@@ -26,6 +30,8 @@ use crate::health::{LossCause, LossReport, MarkState};
 use crate::series::{SeriesInfo, SeriesKey, Timing};
 use crate::time::Timestamp;
 use crate::types::{Fact, FactFlags, Position, Quality, SeriesId, Value};
+
+mod commits;
 
 /// A kept fact with its position and its batch's receive time.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,15 +54,12 @@ pub(crate) struct Index {
     entries: PMap<LogPos, (i64, Entry)>,
     registry: Registry,
     facts: PMap<u32, PMap<(i64, LogPos), Stored>>,
-    /// Each batch's last position and commit time.
-    commits: PMap<LogPos, i64>,
-    /// The first position, by the last, of each batch that does not follow the one taken before it.
-    after_gap: BTreeMap<LogPos, LogPos>,
+    commits: Commits,
     /// The first position of the first batch kept.
     first: Option<LogPos>,
     finder: Finder,
     /// Facts are not kept, only each series' [`Summary`] (roadmap 11.0: the writer's start and the deliverer need the
-    /// registry and the commit times, not the facts).
+    /// registry and the newest commit times, not the facts).
     no_facts: bool,
     summary: ById<Summary>,
     /// A void or a loss removed facts the summaries counted: they are rebuilt by
@@ -273,14 +276,33 @@ impl Index {
         }
     }
 
+    /// Below which no commit time is held.
+    #[cfg(test)]
+    pub(crate) fn floor(&self) -> Option<Floor> {
+        self.commits.floor()
+    }
+
+    /// An index whose commit times are never let go: the oracle of the others.
+    #[cfg(test)]
+    pub(crate) fn whole() -> Self {
+        Index {
+            commits: Commits::whole(),
+            ..Index::default()
+        }
+    }
+
     /// An index without facts holding what a seeded start takes from the files (`spec.md` §3 Order of a start): the
-    /// registry entries up to the seed, with their batches' receive times, and each series' summary from its series
-    /// directory entry.
+    /// registry entries up to the seed at `through`, with their batches' receive times, and each series' summary from
+    /// its series directory entry.
     pub(crate) fn seeded<'a>(
+        through: LogPos,
         entries: impl IntoIterator<Item = (LogPos, i64, &'a Entry)>,
         series: &[kvik_log::directory::series::SeriesEntry],
     ) -> Self {
-        let mut index = Index::without_facts();
+        let mut index = Index {
+            commits: Commits::above(through),
+            ..Index::without_facts()
+        };
         for (p, t, e) in entries.into_iter().filter(|e| !e.2.is_label()) {
             index.registry.apply(e);
             index.entries.insert(p, (t, e.clone()));
@@ -367,15 +389,9 @@ impl Index {
             }
             sequence += item.sequences();
         }
-        let follows = self.commits.last().is_some_and(|(p, _)| {
-            (p.generation, p.sequence.saturating_add(1)) == (b.first.generation, b.first.sequence)
-        });
-        if follows {
-            self.after_gap.remove(&b.last);
-        } else {
-            self.after_gap.insert(b.last, b.first);
+        if self.has_commits() {
+            self.commits.batch(b);
         }
-        self.commits.insert(b.last, b.commit_time);
         if let Some(f) = &self.fold {
             f.batch(b);
         }
@@ -388,11 +404,9 @@ impl Index {
         }
         let keep = |p: &LogPos| *p <= above;
         self.entries.retain(|p, _| keep(p));
-        let taken = self.commits.len();
-        self.commits.retain(|p, _| keep(p));
-        self.after_gap.retain(|p, _| keep(p));
+        let cut = self.commits.void(above);
         self.first = self.first.filter(keep);
-        self.stale |= self.no_facts && self.commits.len() != taken;
+        self.stale |= self.no_facts && cut;
         if self
             .facts
             .values()
@@ -547,51 +561,18 @@ impl Index {
     /// The last position whose batch's commit time is at or before `at` (spec §2.3 As-of time).
     #[cfg(test)]
     pub(crate) fn position_at(&self, at: i64) -> LogPos {
-        self.commit_at(at).unwrap_or_default()
+        self.commit_at(at).told().unwrap_or_default()
     }
 
-    /// The commit time of the first batch that ends above `p`; `None` where the first one taken does not follow `p`
-    /// directly, as one between is lost, released or below a seed (Q-13233).
-    pub(crate) fn commit_time_after(&self, p: LogPos) -> Option<i64> {
-        let (last, t) = self
-            .commits
-            .range(Bound::Excluded(&p), Bound::Unbounded)
-            .next()?;
-        let follows = self.after_gap.get(last).is_none_or(|first| {
-            let ends_there = || {
-                let mut before = self.commits.range(Bound::Unbounded, Bound::Included(&p));
-                before.next_back().is_some_and(|(q, _)| *q == p)
-            };
-            let next = (p.generation, p.sequence.saturating_add(1));
-            // A generation in between may have been released or lost whole.
-            let adjacent = p.generation.checked_add(1) == Some(first.generation);
-            (first.generation, first.sequence) <= next
-                || (adjacent && first.sequence == 1 && ends_there())
-        });
-        follows.then_some(*t)
+    /// Only the deliverer asks for commit times, of an index without facts.
+    fn has_commits(&self) -> bool {
+        self.no_facts || commits::of_facts()
     }
 
-    /// The commit time of the batch holding `p`, right only at or above the lowest batch held: below it, and in a gap,
-    /// the answer is the next batch's.
-    pub(crate) fn commit_time_of(&self, p: LogPos) -> Option<i64> {
-        self.commits
-            .range(std::ops::Bound::Included(&p), std::ops::Bound::Unbounded)
-            .next()
-            .map(|(_, t)| *t)
-    }
-
-    /// Takes the last position and commit time of batches below those held, leaving no gap up to them.
-    pub(crate) fn take_commits(&mut self, batches: impl IntoIterator<Item = (LogPos, i64)>) {
-        for (last, t) in batches {
-            self.commits.insert(last, t);
-        }
-    }
-
-    /// The last position of each batch held that ends from `from` to `to`, both included.
-    pub(crate) fn batch_ends(&self, from: LogPos, to: LogPos) -> impl Iterator<Item = LogPos> {
-        self.commits
-            .range(Bound::Included(&from), Bound::Included(&to))
-            .map(|(p, _)| *p)
+    /// The commit time of the first batch that ends above `p`, where it follows `p` directly (Q-13233).
+    pub(crate) fn commit_time_after(&self, p: LogPos) -> Known<i64> {
+        debug_assert!(self.has_commits());
+        self.commits.after(p)
     }
 
     /// The receive time of the batch of the registry entry at `p`, which is its commit time.
@@ -599,13 +580,10 @@ impl Index {
         self.entries.get(&p).map(|(t, _)| *t)
     }
 
-    /// [`Index::position_at`] among the batches taken, `None` when none qualifies.
-    pub(crate) fn commit_at(&self, at: i64) -> Option<LogPos> {
-        self.commits
-            .iter()
-            .rev()
-            .find(|(_, t)| **t <= at)
-            .map(|(p, _)| *p)
+    /// The last position taken whose batch's commit time is at or before `at` (spec §2.3 As-of time).
+    pub(crate) fn commit_at(&self, at: i64) -> Known<LogPos> {
+        debug_assert!(self.has_commits());
+        self.commits.at(at)
     }
 
     /// The facts of a series with `t` in `range`, in a view (spec §2.3), in `t` order (and position order in the

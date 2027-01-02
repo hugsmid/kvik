@@ -56,18 +56,10 @@ fn dst_files(r: &Rig) -> Vec<(std::path::PathBuf, Option<Vec<u8>>)> {
     paths.map(|p| (p.clone(), r.fs.read(&p))).collect()
 }
 
-/// `r` as it is now, apart from it.
-fn copy(r: &Rig) -> Rig {
-    Rig {
-        fs: r.fs.snapshot(),
-        clock: r.clock.clone(),
-    }
-}
-
 /// A restore of `mode` with set-aside positions, and the same with its record in parts.
 fn restored(mode: &RestoreMode) -> (Rig, Rig, SeriesId, Position, Vec<Position>) {
     let (whole, a, end, past) = set_aside_of(mode.clone(), 12);
-    let parts = copy(&whole);
+    let parts = whole.copy();
     assert!(split(&parts) >= 3);
     (whole, parts, a, end, past)
 }
@@ -113,7 +105,7 @@ fn a_store_with_one_part_damaged_opens_as_one_with_its_whole_restore_record_dama
     for mode in [RestoreMode::Full, RestoreMode::Drill] {
         let (whole, parts, ..) = restored(&mode);
         let damaged = |r: &Rig, at: usize| {
-            let r = copy(r);
+            let r = r.copy();
             r.fs.poke(&manifest(), at + 20, b"\xff\xff");
             opened(&r)
         };
@@ -135,7 +127,7 @@ fn a_store_with_one_part_damaged_opens_as_one_with_its_whole_restore_record_dama
 
 /// The bucket of `r`'s source restored into `DST` of a copy of `r`, with a record of at most `limit` bytes a body.
 fn restored_with(r: &Rig, objects: &MemSink, limit: usize) -> Rig {
-    let to = copy(r);
+    let to = r.copy();
     let sink = MemSink::new();
     for (k, v) in objects.objects() {
         sink.set(&k, &v);

@@ -174,6 +174,9 @@ fn a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file
     use super::super::Look;
 
     let mut rig = rig("scrub-segment");
+    // The examination may decide before health is read: with a backup its finding on a covered segment is named too.
+    let attached = &rig.w.backup.gauge.attached;
+    attached.store(true, std::sync::atomic::Ordering::SeqCst);
     rig.emit(&[(0, 1, 1.0)]);
     rig.seal_then(&[(0, 2, 2.0)]);
     rig.seal_then(&[(0, 3, 3.0)]);

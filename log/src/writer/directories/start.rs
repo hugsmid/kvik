@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{Directories, Position, Work, kept_series, lost_of};
+use super::{Directories, Position, Work, kept_series, lost_entries};
 use crate::batch::SegmentIdentity;
 use crate::block::MAX_BLOCK_FILE;
 use crate::directory::catalogue::{Catalogue, DESCRIBE_STEP, Describe, read_trailer};
@@ -18,6 +18,7 @@ use crate::directory::{self, DerivedError, Family};
 use crate::fs::read_file;
 use crate::manifest::read_manifest;
 use crate::name::SegmentName;
+use crate::sealed_check::holds_own;
 use crate::store::{LOG_DIR, MANIFEST};
 
 /// Group files read per step.
@@ -188,7 +189,7 @@ impl Directories {
         }
         for (family, id, path) in directory::list(fs, &self.dir)? {
             let next = self.next_id.entry(family).or_insert(1);
-            *next = (*next).max(id + 1);
+            *next = (*next).max(id.saturating_add(1));
             if let Family::Group(number) = family {
                 s.groups.push((number, id, path));
             }
@@ -204,7 +205,10 @@ impl Directories {
                 self.manifest_end = r.end;
                 self.manifest_crc32c = cat.records.get(&r.end).map_or(0, |x| x.1);
             }
-            self.lost = lost_of(m);
+            self.lost = lost_entries(m.lost_ranges());
+            if !s.again {
+                self.start_lost = self.lost.clone();
+            }
         }
         // A root still naming a manifest record bounds what a root written during the start may say.
         let root = directory::read_latest(fs, &self.dir, Family::Root, |b| {
@@ -283,12 +287,23 @@ impl Directories {
 
     fn listing(&mut self, s: &mut Start) -> std::io::Result<()> {
         let fs = self.fs.clone();
+        // The start may have sealed a segment over a stray's name since: a stray is left out while it is still there.
+        let stray = |n: &(u64, u32)| {
+            self.strays.contains(n) && {
+                let name = SegmentName {
+                    generation: n.1,
+                    file_id: n.0,
+                    sealed: true,
+                };
+                !holds_own(&*fs, &self.store_id, &name, &self.path_of(n.0, n.1))
+            }
+        };
         let mut names: Vec<(u64, u32)> = fs
             .read_dir(&self.dir.join(LOG_DIR))?
             .into_iter()
             .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
             .map(|n| (n.file_id, n.generation))
-            .filter(|n| !self.strays.contains(n))
+            .filter(|n| !stray(n))
             .collect();
         names.sort_unstable();
         s.names = names;

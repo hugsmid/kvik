@@ -77,14 +77,7 @@ impl Pair {
             Body::Acknowledgement(a) => a.outcome,
             _ => None,
         };
-        self.records().iter().filter_map(outcome).collect()
-    }
-
-    /// The manifest's records in order.
-    fn records(&self) -> Vec<Body> {
-        let bytes = self.fs.read(&Path::new(DIR).join(kvik_files::MANIFEST));
-        let image = kvik_files::image::read(&bytes.unwrap(), &self.w.store_id).unwrap();
-        image.records().map(|r| r.body.clone()).collect()
+        self.records(outcome)
     }
 
     /// The bucket's object of `role`'s damaged file is found absent three times over ten minutes.
@@ -106,7 +99,8 @@ impl Pair {
         self.check(role);
         assert!(matches!(self.copy_step(), CopyStep::Waiting { .. }));
         self.advance(HOUR);
-        self.record_lost(role)
+        self.record_lost(role);
+        self.loss_of(role)
     }
 
     /// The state of the loss `identity`.
@@ -120,7 +114,7 @@ impl Pair {
     fn restored(&self, role: usize) -> LossState {
         let file = &self.twin.model.disk.files[&self.file(role).twin];
         let positions = file.entries().count() as u64;
-        assert_eq!(positions, 3);
+        assert_eq!(positions, 5);
         LossState::Closed(Closed::Restored { positions })
     }
 }
@@ -325,7 +319,7 @@ fn row_21_a_file_recorded_lost_after_the_copy_wait_is_copying_once_the_bucket_an
     assert_eq!(p.state(), LossState::Copying, "restored, and not closed");
     assert_eq!(p.outcomes(), [OUTCOME_FROM_COPY]);
     // Listed first: a start between the two still finds the finding its kept file names.
-    let records = p.records();
+    let records = p.records(|b| Some(b.clone()));
     let [.., Body::Publish(listed), Body::Acknowledgement(_)] = &records[..] else {
         panic!("{records:?}");
     };
@@ -361,7 +355,8 @@ fn row_21_one_turn_writes_the_restored_closing_before_the_resend_ended_one() {
     p.damage(TWO);
     p.check(TWO);
     p.copy_judged_lost(TWO);
-    let two = p.record_lost(TWO);
+    p.record_lost(TWO);
+    let two = p.loss_of(TWO);
     let one = p.lose_after_the_copy_wait(ONE);
     p.away(false);
     p.advance(DAY);

@@ -20,7 +20,7 @@ use crate::error::QueryError;
 
 /// Why a read by the lookups' log reader gave no answer.
 #[derive(Debug)]
-enum Ended {
+pub(super) enum Ended {
     /// A segment it needs was released by a record the view's cut is not older than.
     Released(ReaderError),
     With(QueryError),
@@ -41,7 +41,9 @@ impl DurableReader {
             above: log_above(v, None, v.cut().durable),
             ..Within::default()
         };
+        let cleared = self.latch.held_cleared();
         let log = self.at_cut(v, |r, lost| r.lookup_within(wanted, lost, within))?;
+        self.note_read(v, &log, cleared);
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
         Ok(self
             .split(v, &ranges, v.cut().durable, log, u64::MAX)?
@@ -83,7 +85,10 @@ impl DurableReader {
         wanted: &[Wanted],
         within: Within,
     ) -> Result<(Option<Vec<FoundFact>>, u64), QueryError> {
-        self.once_more(|| self.log_once(v, wanted, within))
+        let cleared = self.latch.held_cleared();
+        let got = self.once_more(|| self.log_once(v, wanted, within))?;
+        self.note_read(v, got.0.as_deref().unwrap_or_default(), cleared);
+        Ok(got)
     }
 
     fn log_once(
@@ -110,6 +115,7 @@ impl DurableReader {
         }
         let ran = planned.run(&mut l);
         self.with_lookups(v, |r, lost| r.finish_planned(&mut l, &planned, ran, lost))?;
+        self.note_hole(l.hole);
         #[cfg(test)]
         if let Some(hook) = self
             .after_lookup
@@ -148,6 +154,7 @@ impl DurableReader {
                 |f| (f.stamp, f.durable, f.released),
             )
         })?;
+        self.note_hole(f.hole);
         if !f.complete {
             return Err(unreadable());
         }
@@ -188,7 +195,9 @@ impl DurableReader {
             .copied()
             .collect();
         // With none left it still judges the cut by the mark.
+        let cleared = self.latch.held_cleared();
         let log = self.at_cut(v, |r, lost| r.lookup_at(&above, lost))?;
+        self.note_read(v, &log, cleared);
         let ranges: Vec<_> = wanted
             .iter()
             .filter(|w| v.chunks().compacted(w.position))
@@ -246,6 +255,7 @@ impl DurableReader {
     ) -> Result<Vec<FoundFact>, QueryError> {
         let l = self
             .once_more(|| self.read_at_cut(v, &mut read, |l| (l.stamp, l.durable, l.released)))?;
+        self.note_hole(l.hole);
         complete(l, v)
     }
 
@@ -262,9 +272,16 @@ impl DurableReader {
         })
     }
 
+    /// Has the hole a lookup met examined; a process that writes nothing keeps it only.
+    fn note_hole(&self, hole: Option<kvik_log::reader::LookupHole>) {
+        if let Some(h) = hole {
+            self.latch.note_hole(h.into());
+        }
+    }
+
     /// `read` on the lookups' log reader, opened at the first, with the regions taken as lost at `v`: those the
     /// manifest records and those the process found.
-    fn with_lookups<T>(
+    pub(super) fn with_lookups<T>(
         &self,
         v: &View,
         read: impl FnOnce(&mut LogReader, &dyn Fn(u64, u64, u64) -> bool) -> Result<T, ReaderError>,
@@ -277,7 +294,7 @@ impl DurableReader {
             );
         }
         let reader = g.as_mut().expect("opened above");
-        self.latch.followed_by(reader);
+        let mark = self.latch.followed_by(reader);
         reader.serve_through(v.chunks().through());
         let recorded = v.lost_ranges();
         let skip = |file_id: u64, start: u64, end: u64| {
@@ -286,7 +303,7 @@ impl DurableReader {
                     l.file_id == f && l.offset <= a && z <= l.offset.saturating_add(l.length)
                 })
             };
-            self.latch.judge(in_recorded, file_id, start, end)
+            self.latch.judge(mark, in_recorded, file_id, start, end)
         };
         let epoch = v.cut().epoch;
         read(reader, &skip).map_err(|e| match e {

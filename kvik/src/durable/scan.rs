@@ -18,7 +18,8 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use super::loss::{Find, Finder, Latch, Regions, recorded_holds};
+use super::loss::{Find, Finder, InParts, Latch, Regions, recorded_holds};
+use super::pass_missing::{chunks_now, pass_missing};
 use super::start::{PART, log_reader};
 use crate::env::Env;
 
@@ -112,6 +113,8 @@ pub(crate) fn scan_below(
     let recorded = reader.lost_ranges().to_vec();
     let mut finder = Finder::default();
     let mut out = Scanned::default();
+    let mut whole = InParts::default();
+    let mut taken = LogPos::default();
     let at = crate::types::Position::new(through.generation, through.sequence);
     let read = loop {
         if stop.load(Ordering::SeqCst) {
@@ -119,11 +122,37 @@ pub(crate) fn scan_below(
         }
         let (u, more) = match reader.refresh_upto(PART, through) {
             Ok(r) => r,
+            // Served or not, what lies above is scanned; an unserved one is noted.
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                let chunks = chunks_now(dir, env, &reader);
+                reader.restart();
+                match pass_missing(&mut reader, file_id, &chunks, latch, Some(taken)) {
+                    Ok(Some(p)) if p.run.last < through => {
+                        // A region open at the end of the segment before ends where the gone one begins.
+                        let mut end = p.run.first;
+                        end.sequence = end.sequence.saturating_sub(1);
+                        finder.close_at(&mut Vec::new(), end);
+                        latch.narrow(&finder.take_ended());
+                        // What it held is the hole's, no part of damage found above it.
+                        finder.seed_floor(p.run.last);
+                        continue;
+                    }
+                    Ok(Some(_)) => break Ok(Some(())),
+                    Ok(None) => break Err(ReaderError::SegmentMissing { file_id }),
+                    Err(e) => break Err(e),
+                }
+            }
             Err(e) => break Err(e),
         };
         // This reader stops at the seed, so a region no batch follows ends there at the latest; what begins above the
         // seed is the start's pass's to report (Q-937).
+        taken = u.state.durable;
         let mut found = finder.apply(&u.events, u.state.durable.min(through));
+        latch.note_holes(&u.events);
+        if !more {
+            finder.close_at(&mut found, through);
+        }
+        latch.narrow(&finder.take_ended());
         found.retain(|f| f.report.first.is_some_and(|p| p <= at));
         let held = |f: &Find| recorded_holds(&recorded, f.file_id, f.span.0, f.span.1);
         latch.read_lost(found.iter().filter(|f| held(f)));
@@ -132,7 +161,7 @@ pub(crate) fn scan_below(
         if !found.is_empty() {
             latch.note(&found);
         }
-        latch.read_events(&recorded, &u.events);
+        whole.take(latch, &recorded, &u.events);
         for e in &u.events {
             if let ReadEvent::Corruption {
                 file_id, region, ..
@@ -146,6 +175,7 @@ pub(crate) fn scan_below(
             break Ok(Some(()));
         }
     };
+    whole.end(latch, &recorded);
     let _ = reader.close();
     latch.complete(finder.found());
     Ok(read?.map(|()| out))

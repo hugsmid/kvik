@@ -27,7 +27,7 @@ pub enum FaultOp {
     Sync,
     /// [`FsFile::set_len`].
     SetLen,
-    /// [`Fs::rename`].
+    /// [`Fs::rename`] or [`Fs::rename_new`].
     Rename,
     /// [`Fs::sync_dir`].
     SyncDir,
@@ -251,12 +251,12 @@ impl MemFs {
 
     /// Makes every read of a file whose name contains `path_contains` fail, until called with `None`; not recorded.
     pub fn fail_reads(&self, path_contains: Option<&str>) {
-        lock(&self.state).fail_reads = path_contains.map(str::to_owned);
+        lock(&self.state).fail_reads = path_contains.map(fault_filter);
     }
 
     /// Makes every open for reading of a file whose name contains `path_contains` fail, until called with `None`.
     pub fn fail_opens(&self, path_contains: Option<&str>) {
-        lock(&self.state).fail_opens = path_contains.map(str::to_owned);
+        lock(&self.state).fail_opens = path_contains.map(fault_filter);
     }
 
     /// Sets the file system's total size; 0, the default, is unknown.
@@ -275,7 +275,7 @@ impl MemFs {
     pub fn fail_nth(&self, op: FaultOp, path_contains: &str, skip: usize, kind: io::ErrorKind) {
         lock(&self.state).faults.push(Fault {
             op,
-            path_contains: path_contains.replace('\\', "/"),
+            path_contains: fault_filter(path_contains),
             skip,
             kind,
         });
@@ -583,6 +583,49 @@ impl MemFs {
         err.map_or(Ok(()), |err| Err(Failure { err, crashed }))
     }
 
+    /// [`Fs::rename`], or [`Fs::rename_new`] without `replace`.
+    fn rename_file(&self, from: &Path, to: &Path, replace: bool) -> io::Result<()> {
+        self.check(FaultOp::Rename, to, 0, 0)?;
+        let mut s = lock(&self.state);
+        if !replace && s.files.contains_key(from) && s.files.contains_key(to) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "file exists"));
+        }
+        let d = s.files.remove(from).ok_or_else(not_found)?;
+        let replaced = s.files.insert(to.to_path_buf(), d.clone());
+        if let Some(old) = &replaced {
+            if Arc::ptr_eq(old, &d) {
+                // Two names of one file: POSIX leaves both, and so does this.
+                s.files.insert(from.to_path_buf(), d);
+                return Ok(());
+            }
+            unname(&s.files, old, to, &self.free);
+        }
+        lock(&d).path = to.to_path_buf();
+        s.names.push(NameChange::Renamed {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            replaced,
+        });
+        // A planned failure of the flush after the rename: the rename stands, the call fails. The planned faults
+        // are consulted directly, so no crash point is used and no operation is recorded.
+        let name = fault_name(to);
+        if let Some(i) = s
+            .faults
+            .iter()
+            .position(|f| f.op == FaultOp::RenameFlush && name.contains(f.path_contains.as_str()))
+        {
+            if s.faults[i].skip == 0 {
+                let f = s.faults.remove(i);
+                return Err(io::Error::new(
+                    f.kind,
+                    "injected flush failure after a rename",
+                ));
+            }
+            s.faults[i].skip -= 1;
+        }
+        Ok(())
+    }
+
     /// Changes the free space by the growth of a file from `old` to `new` bytes; fails without a change if there
     /// is not enough.
     fn resize(&self, old: usize, new: usize) -> io::Result<()> {
@@ -602,7 +645,12 @@ impl MemFs {
 
 /// The path a fault filter is matched against, with `/` separators, so one filter serves every platform.
 fn fault_name(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    fault_filter(&path.to_string_lossy())
+}
+
+/// A filter, or a path, in the form [`fault_name`] gives.
+fn fault_filter(text: &str) -> String {
+    text.replace('\\', "/")
 }
 
 fn not_found() -> io::Error {
@@ -674,42 +722,10 @@ impl Fs for MemFs {
         Ok(out.into_values().collect())
     }
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.check(FaultOp::Rename, to, 0, 0)?;
-        let mut s = lock(&self.state);
-        let d = s.files.remove(from).ok_or_else(not_found)?;
-        let replaced = s.files.insert(to.to_path_buf(), d.clone());
-        if let Some(old) = &replaced {
-            if Arc::ptr_eq(old, &d) {
-                // Two names of one file: POSIX leaves both, and so does this.
-                s.files.insert(from.to_path_buf(), d);
-                return Ok(());
-            }
-            unname(&s.files, old, to, &self.free);
-        }
-        lock(&d).path = to.to_path_buf();
-        s.names.push(NameChange::Renamed {
-            from: from.to_path_buf(),
-            to: to.to_path_buf(),
-            replaced,
-        });
-        // A planned failure of the flush after the rename: the rename stands, the call fails. The planned faults
-        // are consulted directly, so no crash point is used and no operation is recorded.
-        let name = fault_name(to);
-        if let Some(i) = s
-            .faults
-            .iter()
-            .position(|f| f.op == FaultOp::RenameFlush && name.contains(f.path_contains.as_str()))
-        {
-            if s.faults[i].skip == 0 {
-                let f = s.faults.remove(i);
-                return Err(io::Error::new(
-                    f.kind,
-                    "injected flush failure after a rename",
-                ));
-            }
-            s.faults[i].skip -= 1;
-        }
-        Ok(())
+        self.rename_file(from, to, true)
+    }
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename_file(from, to, false)
     }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.check(FaultOp::Remove, path, 0, 0)?;

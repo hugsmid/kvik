@@ -1,17 +1,21 @@
 //! Generated histories of seals, compacted-file publishes, merges, steps, sink faults, kills and manifest crashes
 //! against a simple model: every object ever in the bucket is the sealed bytes its key names, and once the bucket
-//! heals every live file is uploaded and verified once and every record but the last is uploaded, in order.
+//! heals every live file is uploaded and verified once and every record but the last is uploaded, in order. A segment
+//! whose local file is damaged or removed before its upload is owed until a compacted file holds it, and a damaged one
+//! until a record names it, then given up.
 
 mod upload_support;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{TestEnvelope, block_on};
 use kvik_backup::keys::{Keys, ObjectName};
-use kvik_backup::upload::{BackupDriver, Step};
+use kvik_backup::upload::{BackupDriver, Step, UploadError};
 use kvik_files::catalogue::Tier;
-use kvik_files::desc::{FileClass, FileDescription, kind};
+use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::Body;
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_sink_api::SinkError;
@@ -35,7 +39,14 @@ enum Op {
     LoseReply(u64),
     Kill(Kill),
     CrashManifest(usize, Kill),
+    /// Damages, or removes, the local file of a segment no copy record names, chosen by this number.
+    Spoil(usize, bool),
+    /// Records the finding of a damaged segment, chosen by this number.
+    Find(usize),
 }
+
+/// The segments spoilt, each with whether its file is gone.
+type Spoilt = BTreeMap<FileRef, bool>;
 
 fn kill() -> impl Strategy<Value = Kill> {
     prop_oneof![Just(Kill::Restart), Just(Kill::PowerLoss), Just(Kill::Drop)]
@@ -55,6 +66,8 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0u64..6).prop_map(Op::LoseReply),
         1 => kill().prop_map(Op::Kill),
         1 => (0usize..6, kill()).prop_map(|(n, k)| Op::CrashManifest(n, k)),
+        1 => (any::<usize>(), any::<bool>()).prop_map(|(i, absent)| Op::Spoil(i, absent)),
+        1 => any::<usize>().prop_map(Op::Find),
     ]
 }
 
@@ -169,49 +182,117 @@ fn restart(h: &Harness, k: &Kill) {
     h.reopen();
 }
 
-fn step(h: &Harness, d: &mut Driver, now: &mut Duration) {
+/// The live files with no copy record.
+fn unverified(h: &Harness) -> BTreeSet<FileRef> {
+    let snap = lock(&h.app()).catalogue().clone();
+    let live = snap.live().filter(|e| !e.verified.contains(&Tier::Deep));
+    live.map(|e| e.description.file_ref()).collect()
+}
+
+/// The segments of `spoilt` damaged and named by no finding.
+fn unfound(h: &Harness, spoilt: &Spoilt) -> Vec<FileRef> {
+    let app = h.app();
+    let snap = lock(&app).catalogue().clone();
+    let damaged = spoilt.iter().filter(|x| !x.1).map(|x| *x.0);
+    damaged.filter(|f| snap.hot_finding(*f).is_none()).collect()
+}
+
+fn find(h: &Harness, f: FileRef) {
+    let file = lock(&h.app())
+        .catalogue()
+        .file(f)
+        .unwrap()
+        .description
+        .clone();
+    let q = Quarantine {
+        file,
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    lock(&h.app()).append(q.to_body(), T0).unwrap();
+}
+
+/// The segments of `spoilt` with no copy that may be given up, as a live compacted file holds them and those damaged
+/// are recorded so, and the others.
+fn owed(h: &Harness, spoilt: &Spoilt) -> (BTreeSet<FileRef>, BTreeSet<FileRef>) {
+    let snap = lock(&h.app()).catalogue().clone();
+    let unfound = unfound(h, spoilt);
+    let held = |f: &FileRef| {
+        if unfound.contains(f) {
+            return false;
+        }
+        let (a, b) = snap.file(*f).unwrap().description.range.unwrap();
+        snap.live().any(|e| {
+            let (x, y) = e.description.range.unwrap();
+            e.description.kind == kind::COMPACTED && x <= a && b <= y
+        })
+    };
+    let owed = unverified(h);
+    let spoilt = spoilt.keys().copied().filter(|f| owed.contains(f));
+    spoilt.partition(held)
+}
+
+/// The file a failure of a local file names.
+fn named(s: &Step) -> Option<FileRef> {
+    match s {
+        Step::Failed(UploadError::LocalHash { file } | UploadError::Unreadable { file, .. }) => {
+            Some(*file)
+        }
+        _ => None,
+    }
+}
+
+fn step(h: &Harness, d: &mut Driver, now: &mut Duration, spoilt: &Spoilt) {
+    let (held, uncovered) = owed(h, spoilt);
     match block_on(d.step(*now)) {
         Step::Retry { after, .. } => *now += after,
-        Step::Progress | Step::Idle => {}
-        s => panic!("{s:?}"),
+        Step::Progress => {}
+        Step::Idle => assert_eq!(uncovered, BTreeSet::new()),
+        s => {
+            let file = named(&s).unwrap_or_else(|| panic!("{s:?}"));
+            assert!(uncovered.contains(&file), "{file:?} of {uncovered:?}");
+        }
     }
-    let p = d.progress();
+    let owed = unverified(h).len() as u64;
+    let queued = d.progress().queued_files;
+    // One held elsewhere leaves the queue once it was tried.
+    assert!(
+        queued <= owed && owed <= queued + held.len() as u64,
+        "{queued} {owed}"
+    );
+}
+
+/// Publishes a compacted file over the first segment none covers yet; `false` when each is covered.
+fn publish_next(h: &mut Harness, len: usize) -> bool {
     let snap = lock(&h.app()).catalogue().clone();
-    let unverified = h
+    let covered: Vec<_> = snap
+        .files()
+        .filter(|e| e.description.kind == kind::COMPACTED)
+        .flat_map(|e| e.description.inputs.clone())
+        .collect();
+    let next = h
         .segments
         .iter()
-        .filter(|(d, _)| {
-            snap.file(d.file_ref())
-                .is_some_and(|e| e.is_live() && !e.verified.contains(&Tier::Deep))
-        })
-        .count() as u64;
-    assert_eq!(p.queued_files, unverified);
+        .map(|(d, _)| d.clone())
+        .find(|d| d.kind == kind::LOG_SEGMENT && !covered.contains(&d.file_ref()));
+    if let Some(s) = &next {
+        h.publish(len, s);
+    }
+    next.is_some()
 }
 
 fn play(ops: &[Op]) {
     let mut h = Harness::new();
     let mut d = h.driver();
     let mut now = Duration::ZERO;
+    let mut spoilt = Spoilt::new();
     for op in ops {
         match op {
             Op::Seal(len) => {
                 h.seal(*len);
             }
             Op::Publish(len) => {
-                let snap = lock(&h.app()).catalogue().clone();
-                let covered: Vec<_> = snap
-                    .files()
-                    .filter(|e| e.description.kind == kind::COMPACTED)
-                    .flat_map(|e| e.description.inputs.clone())
-                    .collect();
-                let next = h
-                    .segments
-                    .iter()
-                    .map(|(d, _)| d.clone())
-                    .find(|d| d.kind == kind::LOG_SEGMENT && !covered.contains(&d.file_ref()));
-                if let Some(s) = next {
-                    h.publish(*len, &s);
-                }
+                publish_next(&mut h, *len);
             }
             Op::Merge(len) => {
                 let snap = lock(&h.app()).catalogue().clone();
@@ -234,7 +315,33 @@ fn play(ops: &[Op]) {
             }
             Op::Steps(n) => {
                 for _ in 0..*n {
-                    step(&h, &mut d, &mut now);
+                    step(&h, &mut d, &mut now, &spoilt);
+                }
+            }
+            Op::Spoil(i, absent) => {
+                let owed = unverified(&h);
+                let mut segments: Vec<FileDescription> = Vec::new();
+                for (d, _) in &h.segments {
+                    if d.kind == kind::LOG_SEGMENT && owed.contains(&d.file_ref()) {
+                        segments.push(d.clone());
+                    }
+                }
+                // One already `put` may still be reported by the bucket and recorded: its bytes went up whole. One
+                // spoilt twice may first be reported as the last read found it.
+                segments.retain(|d| {
+                    let put = h.puts_of(&Keys::new(ID).file(d, 0)) > 0;
+                    !put && !spoilt.contains_key(&d.file_ref())
+                });
+                if !segments.is_empty() {
+                    let d = &segments[i % segments.len()];
+                    h.put_local(d, (!absent).then_some(b"damaged"));
+                    spoilt.insert(d.file_ref(), *absent);
+                }
+            }
+            Op::Find(i) => {
+                let of = unfound(&h, &spoilt);
+                if !of.is_empty() {
+                    find(&h, of[i % of.len()]);
                 }
             }
             Op::Fail(at, e) => h.fault_at(h.ops() + at, Fault::Fail(e.clone())),
@@ -262,9 +369,24 @@ fn play(ops: &[Op]) {
         check_objects(&h);
     }
     h.heal();
+    let (_, uncovered) = owed(&h, &spoilt);
+    if !uncovered.is_empty() {
+        let end = run(&mut d, &mut now, 10_000);
+        assert!(
+            named(&end).is_some_and(|f| uncovered.contains(&f)),
+            "{end:?}"
+        );
+        assert_eq!(d.progress().queued_files, uncovered.len() as u64);
+        assert!(unverified(&h).iter().all(|f| spoilt.contains_key(f)));
+        check_objects(&h);
+        unfound(&h, &spoilt).into_iter().for_each(|f| find(&h, f));
+        while !owed(&h, &spoilt).1.is_empty() {
+            assert!(publish_next(&mut h, 40));
+        }
+    }
     run_idle(&mut d, &mut now);
     check_objects(&h);
-    h.check_done();
+    h.check_done_but(&owed(&h, &spoilt).0);
     let p = d.progress();
     assert_eq!(p.queued_files, 0);
     assert_eq!(p.queued_records, 1);

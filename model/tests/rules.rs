@@ -1002,6 +1002,83 @@ fn consumer_model() -> (Model, SeriesId) {
     (m, s)
 }
 
+/// §4 Resync: a range recorded lost at run time is a plain `resync`, after what is queued, for a consumer past it, once
+/// whatever record names it again, and the usual reset point for one that has yet to read it.
+#[test]
+fn s4_a_consumer_past_a_range_recorded_at_run_time_gets_one_plain_resync() {
+    for behind in [false, true] {
+        let consumer = ConsumerDecl {
+            id: C,
+            selection: Selection::All,
+            capacity: if behind { 1 } else { 100 },
+        };
+        let mut m = Model::new(Config::default(), vec![consumer], T0 + HOUR);
+        let s = m
+            .define(
+                "site/pump-2/flow",
+                Kind::Gauge,
+                ValueType::Number,
+                "l/min",
+                10 * SECOND,
+            )
+            .unwrap();
+        m.drain().unwrap();
+        m.seal_active();
+        let lost: Vec<Position> = (0..2)
+            .map(|i| {
+                let r = Reading::num(s, m.wall + i, i as f64);
+                m.ingest(vec![r]).unwrap().positions[0]
+            })
+            .collect();
+        m.seal_active();
+        let f = *m
+            .disk
+            .hot
+            .iter()
+            .find(|f| m.disk.files[f].entries().any(|e| e.position == lost[0]))
+            .unwrap();
+        let kept = m
+            .ingest(vec![Reading::num(s, m.wall + 2, 2.0)])
+            .unwrap()
+            .positions[0];
+        assert_eq!(m.in_catch_up(C), behind);
+        m.corrupt_hot(f);
+        assert_eq!(m.scrub(), vec![f]);
+        assert_eq!(m.disk.lost_ranges(), vec![(lost[0], lost[1])]);
+        m.scrub();
+        let mut got = Vec::new();
+        for _ in 0..8 {
+            let ds = m.receive(C, 100).unwrap();
+            if let Some(d) = ds.last() {
+                m.confirm(C, d.position).unwrap();
+            }
+            got.extend(ds.into_iter().map(|d| {
+                let r = d.resync().map(|r| (r.cause, r.forget_above));
+                (d.position, r)
+            }));
+            m.catch_up(C, 100).unwrap();
+        }
+        let cause = kvik_model::engine::ResyncCause::ResetPoint;
+        let want = if behind {
+            let above = Position::new(lost[0].generation, lost[0].sequence - 1);
+            vec![
+                (lost[0], None),
+                (lost[1], Some((cause, Some(above)))),
+                (kept, None),
+            ]
+        } else {
+            let fact = |p: Position| (p, None);
+            vec![
+                fact(lost[0]),
+                fact(lost[1]),
+                fact(kept),
+                (kept, Some((cause, None))),
+            ]
+        };
+        assert_eq!(got, want, "behind: {behind}");
+    }
+}
+
 /// §6 Edge stretches: the state transition from the reading before a window
 /// to its first reading inside is credited to the window, like the counter step,
 /// even when that reading is more than S before the window start.

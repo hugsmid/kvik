@@ -42,7 +42,7 @@ pub(in crate::durable) fn open_with(
     dir: &Path,
     tree: bool,
 ) -> Arc<Writer> {
-    open_marked(fs, clock, dir, tree, LogConfig::default().mark_sync)
+    open_marked(fs, clock, dir, tree, LogConfig::default().mark_sync, false)
 }
 
 fn open_marked(
@@ -51,8 +51,12 @@ fn open_marked(
     dir: &Path,
     tree: bool,
     mark_sync: MarkSync,
+    rebooted: bool,
 ) -> Arc<Writer> {
     let mut env = Env::test(clock.clone());
+    if rebooted {
+        env.reboot();
+    }
     env.fs = Arc::new(fs.clone());
     env.background_timers = false;
     let config = StoreConfig::new(dir, "Etc/UTC")
@@ -77,6 +81,11 @@ pub(super) fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writ
     open_hand_marked(fs, clock, dir, LogConfig::default().mark_sync)
 }
 
+/// [`open_hand`] on the boot after the one of the other opens here, as after a power loss.
+pub(super) fn open_hand_rebooted(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
+    open_hand_on(fs, clock, dir, LogConfig::default().mark_sync, true)
+}
+
 /// [`open_hand`] with `log.mark_sync`: its default syncs the mark a second of real time after a batch.
 pub(super) fn open_hand_marked(
     fs: &MemFs,
@@ -84,8 +93,18 @@ pub(super) fn open_hand_marked(
     dir: &Path,
     mark_sync: MarkSync,
 ) -> Arc<Writer> {
+    open_hand_on(fs, clock, dir, mark_sync, false)
+}
+
+fn open_hand_on(
+    fs: &MemFs,
+    clock: &ManualClock,
+    dir: &Path,
+    mark_sync: MarkSync,
+    rebooted: bool,
+) -> Arc<Writer> {
     super::job::HAND_STEPPED_AT_OPEN.set(true);
-    let w = open_marked(fs, clock, dir, true, mark_sync);
+    let w = open_marked(fs, clock, dir, true, mark_sync, rebooted);
     super::job::HAND_STEPPED_AT_OPEN.set(false);
     let log = w.log().as_ref().unwrap().stats();
     let synced = if log.mark_synced < log.durable {
@@ -232,7 +251,7 @@ impl Store {
     }
 
     /// Emits readings `(seconds before now, value)`, `None` as bad quality.
-    pub(super) fn emit(&mut self, intent: Intent, readings: &[(u64, Option<f64>)]) {
+    pub(in crate::durable) fn emit(&mut self, intent: Intent, readings: &[(u64, Option<f64>)]) {
         let now = self.clock.wall();
         let rs: Vec<Reading> = readings
             .iter()
@@ -256,7 +275,7 @@ impl Store {
 
     /// A clean shutdown once the store's reader has read up to the mark, so that it checkpoints (Q-1950, Q-2580),
     /// after a first interval step if the job has not had one (no tree starts at a stop).
-    pub(super) fn stop(&self) {
+    pub(in crate::durable) fn stop(&self) {
         self.w.reader().unwrap();
         if let Some(job) = self.w.tree.as_ref() {
             job.step_unstarted(self.synced(), later(Duration::ZERO));
@@ -383,6 +402,8 @@ fn a_clean_shutdown_with_the_reader_unopened_leaves_k_and_the_next_start_refills
     st.stop();
     let (first, _) = tree_state(&st.fs, &st.dir);
     st.reopen();
+    // A start whose scan met the readings would take a checkpoint, and open the reader, at once.
+    wait_started_of(&st.w);
     st.emit(Intent::Normal, &[(7_000, Some(5.0)), (5, Some(6.0))]);
     st.w.shutdown().unwrap();
     assert!(
@@ -677,6 +698,7 @@ pub(in crate::durable) fn a_find(g: u32, first: u64, last: u64) -> crate::durabl
         file_id: 1,
         span: (0, 1),
         closed: (at(first), at(last)),
+        open: false,
     }
 }
 

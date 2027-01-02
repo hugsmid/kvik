@@ -17,8 +17,10 @@ use crate::writer::{Position, SystemClock};
 
 mod gone;
 mod gone_lookups;
+mod holes;
 mod released;
 mod segment_search;
+mod voided_tail;
 pub(super) mod withdrawn;
 
 const STORE: [u8; 16] = [1; 16];
@@ -85,6 +87,13 @@ pub(super) fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
         .collect();
     fields.push((2, vec![1]));
     append(fs, RECORD_RESIDENCE, &fields);
+}
+
+/// [`record_released`] of a description that carries no range.
+pub(super) fn record_released_unranged(fs: &MemFs, n: SegmentName) {
+    let mut d = description(n);
+    d[2] = 0;
+    append(fs, RECORD_RESIDENCE, &[(1, d), (2, vec![1])]);
 }
 
 pub(super) fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
@@ -355,8 +364,9 @@ fn a_hole_the_caller_serves_through_its_end_leaves_range_reads_complete() {
     }
 }
 
+/// Q-7092: a listed prefix that is gone is released by its record, and a hole without one.
 #[test]
-fn a_listed_prefix_that_is_gone_is_released_with_or_without_its_record() {
+fn the_lowest_listed_segment_gone_is_a_hole() {
     for with_record in [false, true] {
         let (fs, all, spans) = stopped();
         list_sealed(&fs, &all);
@@ -369,7 +379,9 @@ fn a_listed_prefix_that_is_gone_is_released_with_or_without_its_record() {
         }
         let mut r = reader(&fs, 53);
         let u = r.refresh().unwrap();
-        assert!(holes(&u.events).is_empty(), "{with_record}");
+        let lost = spans[&all[1].file_id].1;
+        let hole = [(all[2].file_id, 1, lost)];
+        assert_eq!(holes(&u.events), &hole[usize::from(with_record)..]);
         let first = u.events.iter().find_map(|e| match e {
             ReadEvent::Batch(b) => Some(b.first),
             _ => None,
@@ -382,6 +394,9 @@ fn a_listed_prefix_that_is_gone_is_released_with_or_without_its_record() {
             })
         );
         assert!(facts(&u.events) < kept);
+        assert_eq!(complete(&mut r), with_record);
+        // Positions the caller serves need no record.
+        r.serve_through(&[(0, lost)].into());
         assert!(complete(&mut r), "{with_record}");
     }
 }

@@ -14,12 +14,11 @@
 //! The work is done on the calling thread of the call that needs it (a poll, a confirmation, [`crate::Store::tick`]) and
 //! by the `kvik-deliver` thread ([`Hub`]), never on the writer thread. An emit only notes when its batch was
 //! acknowledged and that the timers are due ([`owed`]). Cursor files are written ([`cursors`]) and a catch-up's reads
-//! of the log made ([`catch_read`]) with the deliverer free. After a fault each consumer gets what is ready and owed,
+//! of the log ([`catch_read`]) and those of a start at a time ([`start_time`]) made with the deliverer free. After a fault each consumer gets what is ready and owed,
 //! then its end ([`ending`]).
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
-//! Not here yet: starting at a time, timer sequences in the cursor file and the
-//! catch-up statistics (roadmap 5.3).
+//! Not here yet: timer sequences in the cursor file and the catch-up statistics (roadmap 5.3).
 
 mod age;
 mod catch_read;
@@ -36,6 +35,7 @@ mod gate_start;
 pub(crate) use gate_resume::GateConfig;
 mod gates;
 mod held;
+mod holes;
 mod hub;
 mod intake;
 mod lasting;
@@ -47,6 +47,7 @@ mod resync;
 mod seeded;
 mod signal;
 mod skipped;
+mod start_time;
 mod take;
 
 pub(crate) use catch_read::ReadBack;
@@ -60,6 +61,7 @@ pub(crate) use opening::Below;
 #[cfg(test)]
 pub(crate) use opening::LOAD_PARTS;
 pub(crate) use resync::Polled;
+pub(crate) use start_time::StartRead;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -72,17 +74,15 @@ use std::time::{Duration, Instant};
 use kvik_log::content::Item;
 use kvik_log::cursor::{self, Latch};
 use kvik_log::entries::Entry;
-use kvik_log::reader::{
-    LogReader, ReadBatch, ReadEvent, ReaderConfig as LogReaderConfig, ReaderError, Update,
-};
+use kvik_log::reader::{LogReader, ReadBatch, ReadEvent, ReaderError, Update};
 use kvik_log::writer::{Fault as LogFault, Position as LogPos, Watch};
 use kvik_model::condition::{ConditionState as MState, Runner};
 
 use self::doubt::Doubted;
-use super::LogClock;
 use super::clock::Clocks;
 use super::index::{Index, Stored};
 use super::loss::{Finder, Latch as LossLatch, Regions};
+use super::manifest::log_pos;
 use super::routing::{View, funnel_out};
 use super::wfold_tree::TreeSeat;
 use crate::backend::Error;
@@ -197,6 +197,8 @@ struct FactRec {
 enum Rec {
     Fact(Arc<FactRec>),
     Entry(Entry),
+    /// The commit time of a batch whose last position holds neither.
+    End(i64),
 }
 
 /// A funnel's part of a resync.
@@ -276,10 +278,15 @@ struct Rt {
     gate: Option<u32>,
     /// Reading from the log from this position (a resume or a catch-up).
     behind: Option<LogPos>,
+    /// `behind` is in a hole not yet settled: when to read the log again, on the monotonic clock.
+    owed: Option<i64>,
     /// The routes and registry as of the position before `behind`, while behind.
     view: Option<(LogPos, View)>,
     /// A resume replays up to this position, then sends its resync.
     resume: Option<LogPos>,
+    /// A queued `CursorBehindLog` passes over every position from here on: the confirmation of a transition before it
+    /// does not move the cursor past one (Q-13917).
+    passes_from: Option<LogPos>,
     /// A reset point's resync is queued and nothing routed has followed it yet.
     reset_open: bool,
     /// When its last read of the log failed, until it may read again ([`catch_read`]).
@@ -340,7 +347,7 @@ pub(crate) struct Deliverer {
     store_id: [u8; 16],
     /// The sealed segment the reader was started past, with every one before it (Q-7645).
     past: Option<(u32, u64)>,
-    /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
+    /// The registry and entries of the kept log and the commit times of its newest batches; no facts (roadmap 11.0).
     index: Index,
     /// The greatest `t` of each series in the compacted files a start read below the kept log (Q-13610).
     released: BTreeMap<u32, i64>,
@@ -392,6 +399,7 @@ pub(crate) struct Deliverer {
     entries: BTreeMap<LogPos, Entry>,
     /// Batches read and not yet taken.
     pending: VecDeque<ReadBatch>,
+    holes: holes::Holes,
     /// When emits were acknowledged, by the last position of each call: a batch is taken as of the earliest
     /// acknowledgement inside it, wherever and whenever it is read back.
     stamps: BTreeMap<LogPos, Stamp>,
@@ -402,7 +410,7 @@ pub(crate) struct Deliverer {
     /// Series whose last fact at a seeded start's seed may have been outranked: their last arrival is read from the
     /// log when first needed, unless one was taken since (`None` until read).
     arrival_unknown: RefCell<BTreeMap<u32, Option<Option<i64>>>>,
-    /// The seed of a seeded start: commit times below it are read from the log when needed.
+    /// The seed of a seeded start.
     seeded: Option<LogPos>,
     view: View,
     /// Entries applied to `view` and times it was rebuilt.
@@ -646,6 +654,8 @@ impl Deliverer {
     }
 }
 
+#[cfg(test)]
+mod commit_times_tests;
 #[cfg(test)]
 mod held_bound;
 #[cfg(test)]

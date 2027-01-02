@@ -390,6 +390,98 @@ fn a_timer_after_a_label_change_is_replayed_under_its_first_id_over_the_whole_ke
     label_moves_the_frontier("gate-replay-label-whole", true);
 }
 
+fn behind(b: &Bench) -> Consumer {
+    block_on(b.s.consumer("behind", Start::Now, Select::None)).unwrap()
+}
+
+/// A store started again with a gate's checkpoint in `c`'s cursor file, `during` after it, and `c` not taken in this
+/// run. The records since before the checkpoint are held for another consumer, which confirmed none of them.
+fn with_records_held(name: &str, mut during: impl FnMut(&mut Bench, &mut Consumer)) -> Bench {
+    let mut b = Bench::new(name);
+    let other = behind(&b);
+    let notes = crate::consume::Funnel::facts(Select::Ids(vec![b.note]));
+    block_on(other.route(notes)).unwrap();
+    let mut c = b.consumer();
+    b.watch(&c);
+    b.level(50.0);
+    b.drain(&mut c, true);
+    during(&mut b, &mut c);
+    drop((c, other));
+    let b = b.restart(&[], Stop::Clean, true);
+    b.drain(&mut behind(&b), false);
+    b
+}
+
+/// Holds that fall due after a label change.
+fn label_then_timer(b: &mut Bench) {
+    b.level(80.0);
+    b.label_after(60);
+    b.note_after(120);
+    b.level(50.0);
+    b.label_after(1);
+    b.note_after(1);
+}
+
+/// Slow reads of the log other than those of the history a gate is judged on.
+fn reads(b: &Bench) -> u64 {
+    let judging = b.w.hub().unwrap().run(|d, _| d.gate_reads());
+    b.s.stats().delivery.slow_path - judging
+}
+
+#[test]
+fn a_gate_replay_with_another_consumers_records_held_reads_no_log() {
+    let mut first = Vec::new();
+    let b = with_records_held("gate-replay-held", |b, c| {
+        label_then_timer(b);
+        first = b.first(c);
+    });
+    assert!(first.iter().any(|t| t.id.due.is_some()), "{first:?}");
+    let before = reads(&b);
+    let mut c = b.consumer();
+    let sent = b.drain(&mut c, false);
+    assert_eq!(reads(&b), before);
+    assert_eq!(sent.replayed(), first);
+    drop(c);
+    block_on(b.s.shutdown()).unwrap();
+}
+
+/// Q-1582 over batches taken in this run: the held records alone tell where each ended, as the live judging had it.
+#[test]
+fn a_batch_ending_in_a_label_change_moves_a_replays_frontier_without_the_index() {
+    let hold = |b: &mut Bench| {
+        b.level(80.0);
+        b.label_after(60);
+        b.note_after(120);
+    };
+    let mut b = with_records_held("gate-replay-label-live", |_, _| {});
+    let mut c = b.consumer();
+    b.drain(&mut c, true);
+    hold(&mut b);
+    let live = b.drain(&mut c, false).transitions;
+    let [(live, false)] = &live[..] else {
+        panic!("{live:?}");
+    };
+    assert!(live.id.due.is_some(), "{live:?}");
+    drop(c);
+    block_on(b.s.shutdown()).unwrap();
+
+    let mut b = with_records_held("gate-replay-label-held", |_, _| {});
+    hold(&mut b);
+    let before = reads(&b);
+    let mut c = b.consumer();
+    let sent = b.drain(&mut c, false);
+    assert_eq!(reads(&b), before);
+    // The resync that ends the resume names what set each state.
+    let gates = &sent.resyncs[0].gates;
+    let set_by: Vec<_> = gates.iter().map(|g| (g.condition, g.set_by)).collect();
+    assert!(
+        set_by.contains(&(live.id.condition, Some(live.id))),
+        "{set_by:?} {live:?}"
+    );
+    drop(c);
+    block_on(b.s.shutdown()).unwrap();
+}
+
 /// Q-13409: with no checkpoint in the cursor file, the replay starts just before the first watch after the cursor,
 /// and its bound counts the facts from there.
 #[test]

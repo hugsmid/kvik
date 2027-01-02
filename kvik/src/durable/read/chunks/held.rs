@@ -15,6 +15,7 @@ use kvik_log::reader::ManifestWitness;
 
 use super::back_of;
 use super::{Chunks, ChunksError, Unreadable, live_file, open_manifest, withheld_of};
+use crate::durable::manifest::segment_findings;
 
 /// See the module documentation.
 #[derive(Debug)]
@@ -128,6 +129,7 @@ impl HeldChunks {
             let mut view = Arc::unwrap_or_clone(self.view);
             if apply(&mut view, &judged, &changes, &records) {
                 view.epoch = epoch;
+                view.findings = segment_findings(judged.catalogue()).into();
                 return Some(HeldChunks {
                     judged: Some(judged),
                     passes_over: false,

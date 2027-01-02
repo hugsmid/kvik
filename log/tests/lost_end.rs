@@ -298,6 +298,29 @@ fn a_reader_reports_the_damaged_end_of_an_unsealed_segment_before_the_marks_once
     }
 }
 
+/// For a caller that judges such positions by files it looks at again.
+#[test]
+fn a_reader_asked_for_ends_as_holes_gives_the_damaged_end_as_one_hole_and_no_region() {
+    for fill in FILLS {
+        let (mut r, _) = damaged(fill);
+        for part in [1, 4, usize::MAX] {
+            let mut cfg = r.reader_cfg();
+            cfg.ends_as_holes = true;
+            let (mut reader, mut seen) = (LogReader::open(cfg).unwrap(), Seen::default());
+            loop {
+                let (u, more) = reader.refresh_some(part).unwrap();
+                seen.take(&u.events, 11);
+                if !more {
+                    break;
+                }
+            }
+            assert_eq!(seen.holes, [GONE], "{fill:?} by {part}");
+            assert_eq!((&seen.lost, &seen.spans), (&vec![], &vec![]));
+            assert_eq!(seen.read, without(&r.acked, GONE));
+        }
+    }
+}
+
 #[test]
 fn an_end_reported_up_to_the_mark_is_not_reported_again_once_the_mark_has_left_the_segment() {
     for fill in FILLS {

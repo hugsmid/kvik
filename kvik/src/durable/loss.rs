@@ -4,6 +4,9 @@
 
 mod finder;
 mod held;
+mod holes;
+mod in_parts;
+mod recorded;
 mod regions;
 pub(crate) mod reports;
 mod served;
@@ -18,10 +21,14 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, TAIL};
 use kvik_log::writer::Position as LogPos;
 
-pub(crate) use finder::{Find, Finder};
+pub(crate) use finder::{Ended, Find, Finder};
+pub(crate) use held::Served;
+pub(crate) use holes::Hole;
+pub(crate) use in_parts::InParts;
+pub(crate) use recorded::beyond;
 pub(crate) use regions::{Regions, recorded_holds};
 pub(crate) use reports::{Reported, Reports, StepError};
-pub(crate) use served::{Served, unserved};
+pub(crate) use served::{ServedRanges, unserved};
 pub(crate) use watch::Watch;
 
 use super::index::log_pos;
@@ -57,17 +64,19 @@ struct State {
     retired: std::collections::BTreeSet<(u32, u64)>,
     /// Segments whose found spans were withdrawn, in order (Q-10420).
     withdrawn: Vec<u64>,
-    /// Segments the lookups are to scan again, in order: those withdrawn, and those a recorded region of which another
-    /// read found whole (Q-13773).
+    /// Segments the lookups are to scan again, in order: those withdrawn, and those a lost region of which another read
+    /// found whole (Q-13773).
     scan_again: Vec<u64>,
     held: held::Held,
     standing: standing::Standing,
-    /// Copies of a log segment the latest look at the log directory found, by the name they lie under (Q-13694).
-    strays: std::collections::BTreeSet<(u32, u64)>,
+    /// The files in the log directory that are no part of the log, as the latest look found them (Q-13694).
+    strays: super::manifest::listing::Strays,
     /// Rung at each new mark, while a backup is attached: its thread repairs the file.
     bell: Option<Arc<Bell>>,
     /// Times the marks; without one they are of time zero.
     clock: Option<Arc<dyn Clock>>,
+    holes: holes::Holes,
+    recorded: recorded::Recorded,
 }
 
 impl State {
@@ -136,6 +145,17 @@ impl Latch {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Forgets everything found: the store was replaced by a restored one. Only for the latch of a reader process, whose
+    /// finders and closed-range counts start again with it.
+    pub(crate) fn clear(&self) {
+        let mut s = self.lock();
+        *s = State {
+            bell: s.bell.take(),
+            clock: s.clock.take(),
+            ..State::default()
+        };
+    }
+
     /// Notes losses found by a read, by any reader of the process, the kept log included (Q-928).
     pub(crate) fn note(&self, found: &[Find]) {
         let mut s = self.lock();
@@ -160,6 +180,18 @@ impl Latch {
                 s.standing.changed();
             }
             hold(&mut s.found, l);
+        }
+    }
+
+    /// Ends losses that a part of a read left open where the next part of it found their end; one that has grown since
+    /// keeps its own (Q-12742).
+    pub(crate) fn narrow(&self, ended: &[Ended]) {
+        let mut s = self.lock();
+        for e in ended {
+            let own = |l: &&mut LossReport| l.first == Some(e.first) && l.last == Some(e.was);
+            if let Some(l) = s.found.iter_mut().find(own) {
+                l.last = Some(e.last);
+            }
         }
     }
 
@@ -240,9 +272,11 @@ impl Latch {
     }
 
     /// Whether the damaged span `start..end` of segment `file_id`, or a span from `start` to the segment's end when
-    /// `end` is [`TAIL`], is lost: one rule for every lookup of the process (Q-7790).
+    /// `end` is [`TAIL`], is lost: one rule for every lookup of the process (Q-7790). `mark`: what
+    /// [`Latch::followed_by`] gave as the lookup began.
     pub(crate) fn judge(
         &self,
+        mark: usize,
         recorded: impl Fn(u64, u64, u64) -> bool,
         file_id: u64,
         start: u64,
@@ -254,15 +288,26 @@ impl Latch {
             return self.lock().regions.holds_start(file_id, start);
         }
         if recorded(file_id, start, end) {
-            self.passed_over(file_id, start, end);
+            self.passed_over(mark, file_id, start, end);
             return true;
         }
-        self.covers(file_id, start, end)
+        let found = self.covers(file_id, start, end);
+        if found {
+            self.passed_over(mark, file_id, start, end);
+        }
+        found
     }
 
     /// The segments a read found a region in.
     pub(crate) fn found_segments(&self) -> Vec<u64> {
         self.lock().regions.segments().collect()
+    }
+
+    /// The spans of the regions found in segment `file_id`.
+    pub(crate) fn found_spans(&self, file_id: u64) -> Vec<(u64, u64)> {
+        let s = self.lock();
+        let of = s.regions.spans().filter(|r| r.0 == file_id);
+        of.map(|(_, a, z)| (a, z)).collect()
     }
 
     /// Forgets the regions and losses found in segment `file_id`, for this latch and, through [`Finder::follow`],
@@ -293,9 +338,12 @@ impl Latch {
         new
     }
 
-    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did.
-    pub(crate) fn followed_by(&self, reader: &mut LogReader) {
-        reader.scan_again(&self.lock().scan_again);
+    /// Has the lookups of `reader` scan the segments whose regions read whole since they last did; gives how many
+    /// such segments there have been, for [`Latch::judge`].
+    pub(crate) fn followed_by(&self, reader: &mut LogReader) -> usize {
+        let s = self.lock();
+        reader.scan_again(&s.scan_again);
+        s.scan_again.len()
     }
 
     /// Every loss found.
@@ -408,26 +456,27 @@ impl Latch {
     }
 
     /// Replaces the strays by those a look at the whole log directory found.
-    pub(crate) fn set_strays(&self, strays: std::collections::BTreeSet<(u32, u64)>) {
+    pub(crate) fn set_strays(&self, strays: super::manifest::listing::Strays) {
         self.lock().strays = strays;
     }
 
     /// One reason a stray file, in name order.
     pub(crate) fn stray_reasons(&self) -> Vec<crate::health::Reason> {
-        self.lock()
-            .strays
-            .iter()
-            .map(|&(generation, file_id)| crate::health::Reason::StrayFile {
-                file: format!(
-                    "{}/{}",
-                    kvik_log::store::LOG_DIR,
-                    kvik_log::name::SegmentName {
-                        generation,
-                        file_id,
-                        sealed: true,
-                    }
-                ),
-            })
+        let state = self.lock();
+        let named = state.strays.named.iter().map(|&(generation, file_id)| {
+            let n = kvik_log::name::SegmentName {
+                generation,
+                file_id,
+                sealed: true,
+            };
+            n.to_string()
+        });
+        let mut names: Vec<_> = named.chain(state.strays.aside.iter().cloned()).collect();
+        names.sort_unstable();
+        let file = |n| format!("{}/{n}", kvik_log::store::LOG_DIR);
+        names
+            .into_iter()
+            .map(|n| crate::health::Reason::StrayFile { file: file(n) })
             .collect()
     }
 
@@ -627,6 +676,8 @@ pub(crate) fn merge(
     into.sort_by_key(|l| (l.identity, l.kind == LossKind::PossibleLoss));
 }
 
+#[cfg(test)]
+mod end_tests;
 #[cfg(test)]
 mod generation_tests;
 #[cfg(test)]

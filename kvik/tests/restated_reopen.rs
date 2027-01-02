@@ -51,7 +51,7 @@ fn cfg() -> WriterConfig {
     }
 }
 
-fn open(fs: &MemFs, now: Duration) -> LogWriter {
+fn open(fs: &MemFs, boot: u8, now: Duration) -> LogWriter {
     let store = StoreDir::open(
         Arc::new(fs.clone()),
         &dir(),
@@ -64,7 +64,8 @@ fn open(fs: &MemFs, now: Duration) -> LogWriter {
         }),
     )
     .unwrap();
-    let w = LogWriter::open(store, cfg(), Some([1; 16]), now, T0 + now.as_nanos() as i64).unwrap();
+    let wall = T0 + now.as_nanos() as i64;
+    let w = LogWriter::open(store, cfg(), Some([boot; 16]), now, wall).unwrap();
     assert!(w.fault().is_none());
     w
 }
@@ -84,7 +85,7 @@ fn segment_2() -> PathBuf {
 fn sealed_store() -> (MemFs, Duration) {
     let fs = MemFs::new();
     let mut now = Duration::ZERO;
-    let mut w = open(&fs, now);
+    let mut w = open(&fs, 1, now);
     let mut q = IngestQueue::new(cfg().ingest_queue, u64::MAX);
     for k in 1..400i64 {
         let fact = |t: i64| {
@@ -121,13 +122,13 @@ fn sealed_store() -> (MemFs, Duration) {
     }
     drop(w);
     fs.restart();
-    start(&fs, now);
+    start(&fs, 1, now);
     (fs, now)
 }
 
-/// A start over `fs` that seals what it finds unsealed and stops.
-fn start(fs: &MemFs, now: Duration) {
-    let mut w = open(fs, now);
+/// A start over `fs` on boot `boot` that seals what it finds unsealed and stops.
+fn start(fs: &MemFs, boot: u8, now: Duration) {
+    let mut w = open(fs, boot, now);
     for job in w.take_seal_jobs(now) {
         let r = seal_segment_described(fs, &job, &w.halt());
         w.seal_done(job, r, now);
@@ -160,15 +161,15 @@ fn appender(fs: &MemFs) -> Appender {
     }
 }
 
-/// Every batch a reader started now gives, as `(file_id, first, last)`, and its lost ranges' identities.
+/// Every batch a reader started now on boot `boot` gives, as `(file_id, first, last)`, and the lost ranges' identities.
 type Read = (Vec<(u64, u64, u64)>, Vec<(u32, u64)>);
 
-fn read(fs: &MemFs) -> Read {
+fn read(fs: &MemFs, boot: u8) -> Read {
     let mut rd = LogReader::open(ReaderConfig::new(
         dir().to_str().unwrap(),
         Arc::new(fs.clone()),
         Arc::new(SystemClock::default()),
-        Some([1; 16]),
+        Some([boot; 16]),
         [9; 16],
     ))
     .unwrap();
@@ -199,7 +200,7 @@ fn write_durably(fs: &MemFs, p: &Path, bytes: &[u8]) {
 fn a_restated_segment_reopened_from_disk_reads_through_the_reader_and_the_fold() {
     let (fs, now) = sealed_store();
     let sealed = fs.read(&segment_2()).unwrap();
-    let (before, _) = read(&fs);
+    let (before, _) = read(&fs, 1);
     let batches: Vec<(u64, u64)> = scan(&sealed, &ID, ScanLimit::End)
         .unwrap()
         .batches
@@ -286,14 +287,17 @@ fn a_restated_segment_reopened_from_disk_reads_through_the_reader_and_the_fold()
     let seal = report.seal.as_ref().unwrap();
     assert!(seal.file_crc_matches(&on_disk));
     assert!(report.regions.is_empty(), "{:?}", report.regions);
-    // A start, then a reader: the same batches less the lost one, which reads as the recorded loss.
-    start(&fs, now);
-    let (after, lost) = read(&fs);
-    let want: Vec<_> = before
+    // A start on the next boot, then a reader: the same batches less the lost one, which reads as the recorded loss,
+    // and the start's recovery entry (`spec.md` §3 Recovery rule 3).
+    start(&fs, 2, now);
+    let (after, lost) = read(&fs, 2);
+    let mut want: Vec<_> = before
         .iter()
         .filter(|b| !(b.0 == 2 && b.1 == first))
         .copied()
         .collect();
+    let entry = before.last().unwrap().2 + 1;
+    want.push((4, entry, entry));
     assert_eq!(after, want);
     assert!(lost.contains(&(0, first)), "{lost:?}");
 }

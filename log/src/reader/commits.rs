@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use super::hole::LookupHole;
 use super::lookup::{Budget, BySeries, Query};
 use super::named::Met;
 use super::{LogReader, ReaderError};
@@ -26,6 +27,8 @@ pub struct CommitFind {
     /// The epoch of the record that released segments which may hold a later such position, or one if there is no
     /// `position`, unless the caller serves them ([`LogReader::serve_through`]): a cut below it is to expire (Q-12938).
     pub released: Option<u64>,
+    /// A hole met.
+    pub hole: Option<LookupHole>,
 }
 
 /// A time asked for, under the mark read for it.
@@ -54,7 +57,7 @@ impl LogReader {
         lost: &dyn Fn(u64, u64, u64) -> bool,
     ) -> Result<CommitFind, ReaderError> {
         let mark = self.read_mark()?;
-        self.caches.keep_maps_under(mark.stamp, mark.generation);
+        self.caches.keep_maps_under(&mark);
         let asked = AsOf { at, mark, lost };
         let out = CommitFind {
             position: None,
@@ -65,6 +68,7 @@ impl LogReader {
             },
             stamp: mark.stamp,
             released: None,
+            hole: None,
         };
         // It builds no summary: a first read as of a time is not to cost a read of every index (Q-12938).
         if self.caches.spans().is_some()
@@ -106,10 +110,14 @@ impl LogReader {
         }
         let first = names.first().copied();
         let held = |_: &LogReader, id| listed.contains(&id);
+        // Those read, ascending: the one that decides, and those above it.
+        let mut above = std::collections::VecDeque::new();
         for name in names.into_iter().rev() {
+            above.push_front(name);
             match self.committed_in(name, asked)? {
                 Said::Found(p) => {
                     out.position = Some(p);
+                    self.judge_as_of(above.make_contiguous(), asked, &mut out)?;
                     if name.generation < mark.generation {
                         self.learn_released(first, mark.generation)?;
                         out.released = self.released_past(name, None, &held);
@@ -124,6 +132,7 @@ impl LogReader {
                 }
             }
         }
+        self.judge_as_of(above.make_contiguous(), asked, &mut out)?;
         self.learn_released(first, mark.generation)?;
         out.released = self.released_of(first, None, &held);
         Ok(out)

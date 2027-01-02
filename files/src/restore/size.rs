@@ -5,7 +5,7 @@ use kvik_log::header::HEADER_LEN;
 
 use super::parts::{FINDINGS_LEN, PART_BODY_MAX, field_len};
 use super::{FILE_FIXED, RestoreRecord, nested_loss};
-use crate::catalogue::Catalogue;
+use crate::catalogue::{Catalogue, FileEntry};
 use crate::desc::kind;
 use crate::record::RECORD_PREFIX;
 
@@ -22,34 +22,50 @@ const PART_FIXED: usize = BLOCK_HEADER_LEN
     + field_len(8)
     + FINDINGS_LEN;
 
+/// What the loss a restore writes for a run of a segment with no copy takes (Q-13889): fields 1 to 9 and 13.
+const RUN_LOSS: usize =
+    field_len(3 * field_len(12) + 4 * field_len(8) + field_len(1) + 2 * field_len(16));
+
+/// The most bytes the live log segment `e` takes in a restore record: as a file, or with no copy as one loss.
+pub fn segment_entry_bytes(e: &FileEntry) -> u64 {
+    let copy = e.deep.as_ref().map_or(0, |d| d.restatement);
+    let restated = match e.restatement.max(copy) {
+        0 => 0,
+        _ => field_len(16),
+    };
+    let entry = field_len(FILE_FIXED + e.description.encoded_len()) + restated;
+    match e.deep {
+        None => entry.max(RUN_LOSS) as u64,
+        Some(_) => entry as u64,
+    }
+}
+
 /// At least the bytes of the `MANIFEST` that a restore from the records of `c` writes: its header and its restore
-/// record, in as many parts as that takes. Every live log segment counts, copied to the bucket yet or not.
+/// record, in as many parts as that takes. Every live log segment counts, copied to the bucket yet or not, and each
+/// recorded loss counts one run more of a segment with no copy: a run no loss holds starts its segment or goes on past
+/// the end of a loss.
 pub fn record_bytes(c: &Catalogue) -> u64 {
+    let live = c.live();
+    let segments = live.filter(|e| e.description.kind == kind::LOG_SEGMENT);
+    record_bytes_with(c, segments.map(segment_entry_bytes).sum())
+}
+
+/// [`record_bytes`], with `segments` the sum of [`segment_entry_bytes`] over the live log segments of `c`.
+pub fn record_bytes_with(c: &Catalogue, segments: u64) -> u64 {
     let read = c.restores().last();
     let ends = read.map_or(0, |r: &RestoreRecord| r.carried_ends.len() + 1);
     let entry_losses = read.into_iter().flat_map(|r| &r.entry_losses);
     let losses = c.losses().filter_map(|l| l.log.as_ref());
     let file_losses = c.losses().flat_map(|l| c.still_lost(l));
-    let files = c
-        .live()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
-        .map(|e| {
-            let copy = e.deep.as_ref().map_or(0, |d| d.restatement);
-            let restated = match e.restatement.max(copy) {
-                0 => 0,
-                _ => field_len(16),
-            };
-            field_len(FILE_FIXED + e.description.encoded_len()) + restated
-        });
-    let entries: u64 = files
-        .chain(entry_losses.map(|l| field_len(nested_loss(l).len())))
-        .chain(losses.map(|l| field_len(nested_loss(l).len()) + field_len(12)))
+    let others: u64 = entry_losses
+        .map(|l| field_len(nested_loss(l).len()))
+        .chain(losses.map(|l| field_len(nested_loss(l).len()) + field_len(12) + RUN_LOSS))
         .chain(file_losses.map(|f| field_len(nested_loss(&f.record).len()) + field_len(20)))
         .chain(c.closings().map(|_| field_len(36)))
         .chain((0..ends).map(|_| field_len(16)))
         .map(|n| n as u64)
         .sum();
-    HEADER_LEN as u64 + in_parts(entries, PART_BODY_MAX)
+    HEADER_LEN as u64 + in_parts(segments + others, PART_BODY_MAX)
 }
 
 /// At least the bytes of the records that hold `entries` bytes of entries, each body at most `max`.
@@ -68,7 +84,7 @@ mod tests {
     use super::*;
     use crate::catalogue::Tier;
     use crate::desc::{FileClass, FileDescription, FileRef};
-    use crate::record::Record;
+    use crate::record::{Body, Record};
     use crate::restore::RestoredFile;
     use crate::tier::DeepCopy;
 
@@ -153,5 +169,33 @@ mod tests {
             assert!(bound >= written as u64, "{bound} for {written} at {max}");
         }
         assert_eq!(most, 20, "one entry a part");
+    }
+
+    /// By the entry's own restatement or by its copy's, whichever a restore writes.
+    #[test]
+    fn a_restated_segment_takes_its_restatement_beside_its_entry() {
+        let d = FileDescription {
+            kind: kind::LOG_SEGMENT,
+            class: FileClass::None,
+            inputs: Vec::new(),
+            ..restored(0, 1).files[0].description.clone()
+        };
+        let records = [Record::new(1, 0, 0, Body::Sealed(vec![d.clone()]))];
+        let c = Catalogue::replay(&records).unwrap();
+        let mut e = c.file(d.file_ref()).unwrap().clone();
+        assert_eq!(segment_entry_bytes(&e), RUN_LOSS as u64);
+        let copy = |restatement| DeepCopy {
+            size: 1,
+            sha256: [8; 32],
+            restatement,
+        };
+        e.deep = Some(copy(0));
+        let plain = segment_entry_bytes(&e);
+        assert!(plain < RUN_LOSS as u64);
+        e.restatement = 1;
+        assert_eq!(segment_entry_bytes(&e), plain + field_len(16) as u64);
+        e.restatement = 0;
+        e.deep = Some(copy(1));
+        assert_eq!(segment_entry_bytes(&e), plain + field_len(16) as u64);
     }
 }

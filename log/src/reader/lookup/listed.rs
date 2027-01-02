@@ -253,8 +253,10 @@ impl LogReader {
         }
         let mark = (planned.generation, planned.mark_file);
         let start = out.facts.len();
+        let mut whole = Vec::new();
         for k in ran.failed {
             let job = &planned.jobs[k];
+            whole.push(job.name);
             let before = out.facts.len();
             let query = planned.query(job, lost);
             let read = self.lookup_segment(job.name, ScanLimit::End, &query, &mut out.facts);
@@ -270,7 +272,7 @@ impl LogReader {
                 }
             }
             if let Some(n) = read.moved
-                && !self.end_explained(n, mark, planned.above, lost)?
+                && !self.end_explained(n, mark, planned.above, lost, &mut out.hole)?
             {
                 out.complete.fill(false);
             }
@@ -283,7 +285,7 @@ impl LogReader {
         if out.facts.len() > start {
             out.facts.sort_by_key(|f| f.position);
         }
-        Ok(())
+        self.judge_reread(&whole, (planned.above, lost), mark, out)
     }
 
     /// The ranges of `job`, by their place in it, that the segment's whole read left incomplete. If it is `replaced`

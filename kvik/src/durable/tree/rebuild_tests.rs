@@ -51,20 +51,17 @@ pub(super) fn step_until(st: &Store, what: &str, done: impl Fn(&Root) -> bool) -
     advance_until(st, what, false, done)
 }
 
+/// The newest root in the directory; listed again where the job has replaced and removed it meanwhile.
 pub(super) fn newest_root(fs: &MemFs, dir: &Path) -> Root {
     let tree = dir.join(DIR);
-    let name = fs
-        .read_dir(&tree)
-        .unwrap()
-        .into_iter()
-        .map(|e| e.name)
-        .filter(|n| is_root(n))
-        .max()
-        .unwrap();
-    Root::decode(
-        &kvik_tree::write::read_file(fs, &tree.join(name), kvik_log::fs::NO_LIMIT).unwrap(),
-    )
-    .unwrap()
+    loop {
+        let names = fs.read_dir(&tree).unwrap().into_iter().map(|e| e.name);
+        let name = names.filter(|n| is_root(n)).max().unwrap();
+        match kvik_tree::write::read_file(fs, &tree.join(name), kvik_log::fs::NO_LIMIT) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            r => return Root::decode(&r.unwrap()).unwrap(),
+        }
+    }
 }
 
 fn model_params(st: &Store) -> km::summary::Params {
@@ -512,6 +509,15 @@ fn late_fact_while_probing_8_days(name: &str, at: impl Fn(i64, i64) -> i64) {
 
 /// The visible nodes `live` and `rebuilt` both cover, which must be equal, `as_of` included (T3).
 pub(super) fn assert_t3(live: &(Root, BTreeMap<Key, Seen>), rebuilt: &(Root, BTreeMap<Key, Seen>)) {
+    assert_eq!(live.0.checkpoint, rebuilt.0.checkpoint);
+    assert_same_nodes(live, rebuilt);
+}
+
+/// [`assert_t3`] for trees whose checkpoints only entries that are not facts lie between.
+pub(super) fn assert_same_nodes(
+    live: &(Root, BTreeMap<Key, Seen>),
+    rebuilt: &(Root, BTreeMap<Key, Seen>),
+) {
     let both = |m: &BTreeMap<Key, Seen>| -> BTreeMap<Key, Seen> {
         m.iter()
             .filter(|&(&(_, l, s), _)| {
@@ -521,7 +527,6 @@ pub(super) fn assert_t3(live: &(Root, BTreeMap<Key, Seen>), rebuilt: &(Root, BTr
             .map(|(k, v)| (*k, v.clone()))
             .collect()
     };
-    assert_eq!(live.0.checkpoint, rebuilt.0.checkpoint);
     assert!(!both(&live.1).is_empty());
     assert_eq!(both(&live.1), both(&rebuilt.1), "T3: as_of included");
 }

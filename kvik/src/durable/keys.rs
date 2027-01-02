@@ -8,7 +8,7 @@
 //! other damage, and a segment that cannot be read, is never taken as absence: the keys it may hold are reported
 //! unreadable (Q-750).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use kvik_log::reader::{FoundFact, LogReader, Lookup, ReaderError, Wanted, Within};
@@ -80,24 +80,36 @@ pub(crate) struct OnLog<'a> {
 }
 
 impl OnLog<'_> {
+    /// A lookup that passes over what `chunks`, if given, serve (Q-10447, Q-11662).
     fn lookup(
         &mut self,
         wanted: &[Wanted],
-        skipped: &dyn Fn(u64, u64, u64) -> bool,
+        chunks: Option<&Chunks>,
         within: Within,
     ) -> Result<Lookup, ReaderError> {
-        self.latch.followed_by(self.reader);
-        self.reader.lookup_within(wanted, skipped, within)
+        match chunks {
+            Some(c) => self.reader.serve_through(c.through()),
+            None => self.reader.serve_through(&BTreeMap::new()),
+        }
+        let below = |f| chunks.is_some_and(|c| c.below(f));
+        let (lost, latch) = (self.lost, self.latch);
+        let mark = latch.followed_by(self.reader);
+        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, mark, (f, a, z));
+        let l = self.reader.lookup_within(wanted, &skipped, within)?;
+        if let Some(h) = l.hole {
+            latch.note_hole(h.into());
+        }
+        Ok(l)
     }
 
-    fn skip(lost: &Regions, latch: &Latch, file_id: u64, start: u64, end: u64) -> bool {
-        latch.judge(|f, a, z| lost.covers(f, a, z), file_id, start, end)
+    fn skip(lost: &Regions, latch: &Latch, mark: usize, (f, a, z): (u64, u64, u64)) -> bool {
+        latch.judge(mark, |f, a, z| lost.covers(f, a, z), f, a, z)
     }
 }
 
 impl LocalFacts for OnLog<'_> {
     fn at(&mut self, keys: &[Key]) -> Found {
-        self.at_within(keys, Within::default(), &|_| false)
+        self.at_within(keys, Within::default(), None)
     }
 
     fn at_above(&mut self, keys: &[Key], chunks: &Chunks) -> Found {
@@ -108,7 +120,7 @@ impl LocalFacts for OnLog<'_> {
                 upto: Some(upto),
                 ..Within::default()
             };
-            let f = self.at_within(keys, within, &|f| chunks.below(f));
+            let f = self.at_within(keys, within, Some(chunks));
             out.unreadable.extend(f.unreadable);
             for (k, fs) in f.facts {
                 out.facts.entry(k).or_default().extend(fs);
@@ -135,7 +147,7 @@ impl LocalFacts for OnLog<'_> {
                 upto: Some(upto),
                 ..Within::default()
             };
-            let (fs, c) = self.read_between_within(series, from, to, within, &|f| chunks.below(f));
+            let (fs, c) = self.read_between_within(series, from, to, within, Some(chunks));
             facts.extend(fs);
             complete &= c;
         }
@@ -144,14 +156,12 @@ impl LocalFacts for OnLog<'_> {
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
-        self.read_between_within(series, from, to, Within::default(), &|_| false)
+        self.read_between_within(series, from, to, Within::default(), None)
     }
 }
 
 impl OnLog<'_> {
-    /// A lookup within `within` that also passes over any region of a segment `below` names: compacted files serve
-    /// its positions (Q-10447).
-    fn at_within(&mut self, keys: &[Key], within: Within, below: &dyn Fn(u64) -> bool) -> Found {
+    fn at_within(&mut self, keys: &[Key], within: Within, chunks: Option<&Chunks>) -> Found {
         let wanted: Vec<Wanted> = keys
             .iter()
             .map(|&(series_id, t)| Wanted {
@@ -161,9 +171,7 @@ impl OnLog<'_> {
             })
             .collect();
         let mut out = Found::default();
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.lookup(&wanted, &skipped, within) {
+        match self.lookup(&wanted, chunks, within) {
             Ok(l) => {
                 for (k, complete) in keys.iter().zip(&l.complete) {
                     if !complete {
@@ -191,16 +199,14 @@ impl OnLog<'_> {
         from: i64,
         to: i64,
         within: Within,
-        below: &dyn Fn(u64) -> bool,
+        chunks: Option<&Chunks>,
     ) -> (Vec<FoundFact>, bool) {
         let wanted = [Wanted {
             series_id: series,
             from,
             to,
         }];
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
-        match self.lookup(&wanted, &skipped, within) {
+        match self.lookup(&wanted, chunks, within) {
             Ok(l) => {
                 let mut facts = l.facts;
                 facts.sort_by_key(|f| f.position);
@@ -273,9 +279,7 @@ impl OnLog<'_> {
             from,
             to,
         }];
-        let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| chunks.below(f) || OnLog::skip(lost, latch, f, a, z);
-        self.lookup(&wanted, &skipped, within).ok()
+        self.lookup(&wanted, Some(chunks), within).ok()
     }
 }
 
@@ -344,9 +348,9 @@ mod tests {
         let mut lost = Regions::default();
         lost.insert(3, 0, 10);
         let latch = Latch::default();
-        assert!(OnLog::skip(&lost, &latch, 3, 0, 10));
-        assert!(!OnLog::skip(&lost, &latch, 3, 0, 11));
-        assert!(!OnLog::skip(&lost, &latch, 4, 0, 10));
+        assert!(OnLog::skip(&lost, &latch, 0, (3, 0, 10)));
+        assert!(!OnLog::skip(&lost, &latch, 0, (3, 0, 11)));
+        assert!(!OnLog::skip(&lost, &latch, 0, (4, 0, 10)));
     }
 
     #[test]

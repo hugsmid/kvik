@@ -41,6 +41,42 @@ fn enriched(mut r: RestoreRecord, n: u64) -> RestoreRecord {
     r
 }
 
+/// Segments 1 to `n` of ten positions each with no copy, which a compacted file holds, below a copied one.
+fn held_elsewhere(n: u64) -> History {
+    let mut h = History::new(0);
+    for i in 0..=n {
+        h.seal(seg(0, i + 1, 10 * i + 1, 10 * i + 10));
+    }
+    h.copy(n + 1);
+    given_up::publish(&mut h, given_up::compacted(1, 1, 10 * n));
+    h
+}
+
+/// The bytes counted and written for `h`, whose plan adds `added` losses to the recorded ones.
+fn counted_and_written(h: &History, added: usize) -> (u64, u64) {
+    let c = catalogue(&h.records());
+    let p = plan(&input(&c, &[])).unwrap();
+    let recorded = c.losses().filter(|l| l.log.is_some()).count();
+    assert_eq!(p.record.losses.len(), recorded + added);
+    (record_bytes(&c), written(&p))
+}
+
+#[test]
+fn restore_bytes_counts_a_segment_with_no_copy_as_the_loss_a_restore_writes_for_it() {
+    let (bytes, wrote) = counted_and_written(&held_elsewhere(5), 5);
+    assert!(bytes >= wrote, "{bytes} below {wrote}");
+}
+
+#[test]
+fn restore_bytes_counts_each_piece_that_losses_cut_a_segment_with_no_copy_into() {
+    let mut h = held_elsewhere(1);
+    for q in [2, 4, 6, 8] {
+        h.lose((0, q), (0, q));
+    }
+    let (bytes, wrote) = counted_and_written(&h, 5);
+    assert!(bytes >= wrote, "{bytes} below {wrote}");
+}
+
 proptest! {
     #[test]
     fn restore_bytes_is_never_below_the_record_a_restore_writes(g in history(), more in history(), n in 0u64..4) {
@@ -68,9 +104,11 @@ proptest! {
         prop_assert_eq!(p.record.file_losses.len() as u64, n);
         let (bytes, wrote) = (record_bytes(&c), written(&p));
         prop_assert!(bytes >= wrote, "{} below {}", bytes, wrote);
-        // Beside what is not copied yet: the fixed part twice at most, and 24 bytes an entry it cannot know.
+        // Beside what is not copied yet, and a piece for each loss that may cut it: the fixed part twice at most, and
+        // 24 bytes an entry it cannot know.
         let entries = c.closings().count() as u64 + n;
         let uncopied = c.live().count() as u64 - p.record.files.len() as u64;
-        prop_assert!(bytes <= wrote + 400 + 40 * entries + 148 * uncopied, "{} for {}", bytes, wrote);
+        let cuts = c.losses().filter(|l| l.log.is_some()).count() as u64;
+        prop_assert!(bytes <= wrote + 400 + 40 * entries + 148 * (uncopied + cuts), "{} for {}", bytes, wrote);
     }
 }

@@ -60,7 +60,7 @@ pub(super) fn appender(r: &Rig) -> Appender {
 
 /// The executor with the table the compactor passes it (Q-7095).
 pub(super) struct TestReleaser {
-    rel: Releaser,
+    pub(super) rel: Releaser,
     leases: kvik_log::lease::LeaseTable,
 }
 
@@ -354,7 +354,7 @@ fn a_crash_at_any_operation_of_a_release_loses_no_answer() {
     for n in 0..120 {
         for power in [false, true] {
             let fs = clean.snapshot();
-            let run = Rig {
+            let mut run = Rig {
                 config: super::super::config_on(&fs, &r.clock, &r.dir, true),
                 fs,
                 clock: r.clock.clone(),
@@ -374,7 +374,7 @@ fn a_crash_at_any_operation_of_a_release_loses_no_answer() {
             drop(a);
             untouched += usize::from(!run.fs.crashed());
             if power {
-                run.fs.power_loss_partial(n as u64);
+                run.power_loss_partial(n as u64);
             } else {
                 run.fs.restart();
             }
@@ -411,6 +411,7 @@ fn a_failed_residence_write_becomes_the_stores_write_failure() {
     let fault = Arc::new(Mutex::new(None));
     let published = Published::default();
     let mut m = StoreManifest {
+        latch: Arc::default(),
         appender: appender(&r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),
@@ -482,6 +483,7 @@ fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
     let fault = Arc::new(Mutex::new(None));
     let published = Published::default();
     let mut m = StoreManifest {
+        latch: Arc::default(),
         appender: appender(&r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),

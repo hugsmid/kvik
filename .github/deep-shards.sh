@@ -133,11 +133,13 @@ tree-fuzz-inputs tree fuzz_inputs
 tree-refusals   tree refusals
 tree-set        tree set
 tree-part-file  tree part_file
-tree-write      tree  lib         write::stop_tests::t1_t5_t6_t8_
+tree-write      tree  lib         write::stop_tests::t1_t5_t6_t8_ left_out::tests::equal_sets_
 backup-envelope backup envelope
 backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
 backup-upload   backup upload_histories
+backup-queue    backup upload_queue_equivalence
+backup-queue-view backup lib    upload::queue::tests::the_kept_view_equals_one_worked_out_from_the_whole_catalogue_after_any_records
 backup-compacted backup upload_compacted
 backup-check    backup bucket_check_model
 backup-plan     backup restore_plan
@@ -146,7 +148,7 @@ backup-chain    backup restore_chain_properties
 backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
-log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach reader::tests::spans_lookup::walk::
+log-lookup      log   lib         reader::ahead::tests:: reader::tests::lookup_properties:: reader::tests::search_holding:: reader::spans::tests::the_slots_chosen_include_every_segment_whose_index_meets_the_range reader::spans::tests::coarsening_only_adds_candidates reader::spans::tests::reach_before_never_understates_the_last_reach reader::tests::spans_lookup::walk::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted directory::joins::tests::merged_ranges_answer_
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
@@ -154,6 +156,9 @@ kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
 kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_ durable::repair::segment::loss_tests::properties::after_the_region_records_
 kvik-copy-wait  kvik  lib         durable::manifest::tests::released_start::copy_repair::table::
 kvik-rebuild    kvik  lib         durable::repair::rebuild::properties::
+kvik-holes      kvik  lib         durable::repair::segment::hole::property::
+kvik-holes-consumers kvik lib    durable::repair::segment::hole::tests::consumer_property::
+kvik-holes-store kvik lib        durable::repair::segment::hole::tests::whole_store_property::
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests:: wfold::node_tests::
 kvik-ingest     kvik  lib         durable::ingest::
@@ -182,6 +187,7 @@ kvik-held-view  kvik  lib         durable::read::chunks::held::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-chunk-tail kvik lib       durable::read::chunk_source::tail::reads_while_the_compacted_prefix_moves_
+kvik-reader-restores kvik lib    durable::reader::tests::restores::a_kept_reader_
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live-released kvik lib      durable::manifest::tests::released_start::live_released::histories::
 kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
@@ -192,6 +198,7 @@ kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_wha
 kvik-gate-replay kvik lib         durable::manifest::tests::released_start::gate_replay::model::
 kvik-gate-replay-lost kvik lib    durable::manifest::tests::released_start::gate_replay::lost::
 kvik-quiet-deliver kvik lib      durable::quiet_deliver::d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once
+kvik-commit-times kvik lib       durable::deliver::commit_times_tests::
 kvik-compact    kvik  lib         durable::compact::tests::every_input_position_lands_in_exactly_one_output_where_the_model_places_it
 kvik-gates-core kvik  lib         gates::differential::
 kvik-gates-starts kvik lib        gates::seed_tests:: gates::window_tests::

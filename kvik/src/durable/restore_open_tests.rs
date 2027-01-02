@@ -13,19 +13,21 @@ use kvik_backup::upload::{BackupDriver, Step, UploadConfig, Uploader};
 use kvik_files::appender::{Appender, Opened};
 use kvik_log::fs::MemFs;
 use kvik_log::store::read_descriptor;
+use kvik_log::writer::share::Background as _;
 
 #[path = "restore_carried_tests.rs"]
 mod carried;
 
 use super::*;
-use crate::env::ManualClock;
+use crate::durable::compact::job::Shared;
+use crate::env::{BootId, FixedBootId, ManualClock};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Fact, Reading, SeriesId, Value};
 use crate::{LogConfig, Store, StoreConfig, View};
 
 const KEY: [u8; 32] = [7; 32];
-const SRC: &str = "source";
+pub(crate) const SRC: &str = "source";
 const DST: &str = "restored";
 
 /// Settles `s`, again on `Failed`.
@@ -36,6 +38,9 @@ pub(crate) fn settle(s: &Store) {
 pub(crate) struct Rig {
     pub fs: MemFs,
     pub clock: ManualClock,
+    /// Environments made: each draws ids of its own, as no two processes share one.
+    pub envs: Arc<std::sync::atomic::AtomicU64>,
+    pub boot: FixedBootId,
 }
 
 impl Rig {
@@ -43,13 +48,33 @@ impl Rig {
         Rig {
             fs: MemFs::new(),
             clock: ManualClock::new(Timestamp(1_767_225_600_000_000_000)),
+            envs: Default::default(),
+            boot: FixedBootId::new(Some([1; 16])),
+        }
+    }
+
+    /// These files at this moment, on a machine of their own.
+    pub fn copy(&self) -> Rig {
+        self.with(&self.fs)
+    }
+
+    /// [`Rig::copy`] with the files of `fs`.
+    pub fn with(&self, fs: &MemFs) -> Rig {
+        Rig {
+            fs: fs.snapshot(),
+            clock: self.clock.clone(),
+            envs: self.envs.clone(),
+            boot: FixedBootId::new(self.boot.current()),
         }
     }
 
     pub fn env(&self) -> Env {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
+        env.boot = Arc::new(self.boot.clone());
         env.background_timers = false;
+        let made = self.envs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        env.entropy = Arc::new(crate::env::FixedEntropy::new((made << 24) + 1));
         env
     }
 
@@ -75,6 +100,14 @@ impl Rig {
     /// listed sealed segment. A count of sealed segments is no target (Q-9010): the timer may have sealed the last
     /// batch already, leaving nothing to seal, and an earlier segment's seal may land after the count is taken.
     pub fn seal(&self, s: &Store, dir: &str) {
+        let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
+        self.clock.advance(Duration::from_secs(1));
+        s.tick().unwrap();
+        self.listed(s, dir, target);
+    }
+
+    /// Waits until every position up to `target` lies in a listed sealed segment.
+    pub fn listed(&self, s: &Store, dir: &str, target: kvik_log::writer::Position) {
         let fs: Arc<dyn Fs> = Arc::new(self.fs.clone());
         let dir = Path::new(dir);
         let id = read_descriptor(&*fs, dir).unwrap().store_id;
@@ -94,17 +127,16 @@ impl Rig {
             let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
             kvik_log::manifest::listed_segments(&b, &m)
         };
-        let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
-        self.clock.advance(Duration::from_secs(1));
-        s.tick().unwrap();
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
             settle(s);
-            let mut n = sealed();
-            let all = covers(&*fs, dir, id, &n, target);
-            // A restore lists the older generations' segments, but for those it set aside, which stay unlisted.
-            n.retain(|(g, _)| *g == target.generation);
-            if all && n.is_subset(&listed()) {
+            // A settle lists nothing with compaction off. The job's own turns wait out its share of the time, 6 s if a
+            // test moved the log's clock on during a step.
+            if let Some(job) = &s.writer().unwrap().job_task {
+                Shared(job.clone()).step();
+            }
+            // Listed in order, so the newest that is listed tells for those below it.
+            if covers(&*fs, dir, id, &(&sealed() & &listed()), target) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -232,7 +264,7 @@ pub(crate) fn shut(s: Store) {
 }
 
 /// A source store with two series, `n` facts each, sealed after every `per` facts; closed.
-fn source(r: &Rig, n: i64, per: i64) -> (SeriesId, SeriesId) {
+pub(crate) fn source(r: &Rig, n: i64, per: i64) -> (SeriesId, SeriesId) {
     let s = r.open(SRC).unwrap();
     let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
     let b = block_on(s.define_series(gauge("site/b/power"))).unwrap();
@@ -351,7 +383,7 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
 
 /// Settles `s` until a series directory and a registry file of generation `g` through at least the durable position
 /// exist: what a new reader seeds from instead of the kept log.
-fn settle_seed_files(r: &Rig, s: &Store, dir: &str, g: u32) {
+pub(crate) fn settle_seed_files(r: &Rig, s: &Store, dir: &str, g: u32) {
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
     let path = Path::new(dir);
     let id = read_descriptor(&*fs, path).unwrap().store_id;

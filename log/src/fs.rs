@@ -16,6 +16,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 #[cfg(test)]
 mod link_tests;
 mod mem;
+#[cfg(test)]
+mod rename_tests;
 mod std_fs;
 mod whole;
 
@@ -91,6 +93,15 @@ pub trait Fs: Send + Sync + fmt::Debug {
     }
     /// Renames a file, replacing `to` if it exists.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    /// Renames a file where nothing has the name `to`; otherwise [`io::ErrorKind::AlreadyExists`], and both files
+    /// stay. By default `to` is looked for first, so a file that arrives between the look and the rename is replaced
+    /// (Q-13839).
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match self.open(to, OpenMode::Read) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => self.rename(from, to),
+            _ => Err(io::ErrorKind::AlreadyExists.into()),
+        }
+    }
     /// Removes a file.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     /// Makes the directory's entries durable.
@@ -121,15 +132,33 @@ pub trait Fs: Send + Sync + fmt::Debug {
     }
 }
 
-/// A name the repair from a copy puts beside a file `N`: `N.copy.tmp` or `N.damaged-<epoch>` (restore-83 A.4 S7).
-/// Every lister of a store's files skips it.
+/// The `n`th name beside the sealed segment `segment` for a file found under that name when the segment was sealed
+/// (`format.md` A.12).
+pub fn aside_name(segment: &str, n: u32) -> String {
+    format!("{segment}{ASIDE}{n}")
+}
+
+const ASIDE: &str = ".aside-";
+
+/// Whether `name` is an [`aside_name`]. Nothing deletes such a file.
+pub fn is_aside_name(name: &str) -> bool {
+    name.rsplit_once(ASIDE).is_some_and(|(segment, n)| {
+        !n.is_empty()
+            && n.bytes().all(|b| b.is_ascii_digit())
+            && crate::name::SegmentName::parse(segment).is_some_and(|s| s.sealed)
+    })
+}
+
+/// A name put beside a file `N`: `N.copy.tmp` or `N.damaged-<epoch>` by the repair from a copy (restore-83 A.4 S7),
+/// or an [`aside_name`]. Every lister of a store's files skips it.
 pub fn is_side_name(name: &str) -> bool {
     let kept = name.rsplit_once(".damaged-").is_some_and(|(n, e)| {
         !n.is_empty() && !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit())
     });
-    kept || name
-        .strip_suffix(".copy.tmp")
-        .is_some_and(|n| !n.is_empty())
+    kept || is_aside_name(name)
+        || name
+            .strip_suffix(".copy.tmp")
+            .is_some_and(|n| !n.is_empty())
 }
 
 /// Whether two names hold one file: both identities known and equal (restore-83 A.4, Q-8210).
@@ -225,7 +254,8 @@ pub trait FsFile: Send + Sync + fmt::Debug {
     fn identity(&self) -> io::Result<Option<FileIdentity>> {
         Ok(None)
     }
-    /// Whether the file still has a name; `true` where the platform cannot tell.
+    /// Whether the file still has a name; an error where the platform cannot tell, and a reader then opens the mark by
+    /// its path each time. `true` by default: a file that wraps another passes it on.
     fn linked(&self) -> io::Result<bool> {
         Ok(true)
     }

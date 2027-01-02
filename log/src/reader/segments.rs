@@ -13,6 +13,10 @@ use crate::name::SegmentName;
 /// Names one pass looks for of segments no listing has; above it the listing is taken again instead (Q-13159).
 pub(crate) const MAX_PROBES: u64 = 1 << 16;
 
+/// Names that do not open one search tries before it goes to a listing: a search needs one segment, not every name
+/// (Q-13159).
+pub(super) const MAX_SEARCH: u64 = 1 << 10;
+
 /// The first and last file id [`LogReader::fill`] would look for, up to the end of the gap at which it would have
 /// looked for more than `limit` names; `None` within the limit. Counted from the names alone, so the answer does not
 /// depend on what [`Gone`] holds.
@@ -66,7 +70,7 @@ impl Gone {
     }
 
     /// Forgets the segments of `generation`, for each to be looked for again; whether there was one. Not those of a run
-    /// of `limit` or more: past as many names a listing is taken each time, and shows one that is back.
+    /// of `limit` or more, the names a search tries: past as many a listing is taken each time, and shows one that is back.
     pub(super) fn forget(&self, generation: u32, limit: u64) -> bool {
         let mut set = self.set();
         let ids: Vec<u64> = set
@@ -191,8 +195,8 @@ impl LogReader {
         Ok(())
     }
 
-    /// The next segment of the mark's generation above `file_id`, up to the mark's: by name, and past the names a pass
-    /// looks for by a listing taken twice (Q-13159).
+    /// The next segment of the mark's generation above `file_id`, up to the mark's: by name, and past the names a
+    /// search tries by a listing taken twice (Q-13159).
     pub(super) fn next_present(
         &self,
         file_id: u64,
@@ -203,7 +207,7 @@ impl LogReader {
     }
 
     /// The next segment above `file_id` that `look` finds by its id, up to `last`, the generation and file id of the
-    /// mark's: by name, and past the names a pass looks for by a listing of `generations` taken twice (Q-13159).
+    /// mark's: by name, and past the names a search tries by a listing of `generations` taken twice (Q-13159).
     pub(super) fn next_by(
         &self,
         file_id: u64,
@@ -211,12 +215,13 @@ impl LogReader {
         generations: &[u32],
         look: impl Fn(u64) -> Result<Option<OpenSegment>, ReaderError>,
     ) -> Result<Option<OpenSegment>, ReaderError> {
-        for id in (file_id.saturating_add(1)..=last.1).take(self.names_tried()) {
+        let tried = last.1.min(file_id.saturating_add(self.search_limit()));
+        for id in file_id.saturating_add(1)..=tried {
             if let Some(s) = look(id)? {
                 return Ok(Some(s));
             }
         }
-        if !self.far(file_id, last)? {
+        if tried == last.1 {
             return Ok(None);
         }
         let mut listed = BTreeSet::new();
@@ -240,12 +245,13 @@ impl LogReader {
         generation: u32,
     ) -> Result<Option<OpenSegment>, ReaderError> {
         let look = |id| self.probe_once(id, generation, file_id);
-        for id in (1..file_id).rev().take(self.names_tried()) {
+        let limit = self.search_limit();
+        for id in (file_id.saturating_sub(limit).max(1)..file_id).rev() {
             if let Some(s) = look(id)? {
                 return Ok(Some(s));
             }
         }
-        if file_id.saturating_sub(1) < self.probe_limit {
+        if file_id.saturating_sub(1) <= limit {
             return Ok(None);
         }
         for id in self.listed_ids(generation, file_id - 1)?.into_iter().rev() {
@@ -257,8 +263,9 @@ impl LogReader {
         Ok(None)
     }
 
-    fn names_tried(&self) -> usize {
-        usize::try_from(self.probe_limit).unwrap_or(usize::MAX)
+    /// [`MAX_SEARCH`], or the limit of a pass if a test has set that lower.
+    pub(super) fn search_limit(&self) -> u64 {
+        self.probe_limit.min(MAX_SEARCH)
     }
 
     /// The file ids of `generation` up to `last`, the mark's, by a listing taken twice ([`LogReader::list_again`]).

@@ -1,4 +1,4 @@
-//! The writer's read of the kept log at a start (roadmap 11.0): the registry, the commit times and the recovery
+//! The writer's read of the kept log at a start (roadmap 11.0): the registry, the newest commit times and the recovery
 //! entries in an [`Index`] that keeps no facts, the decision state of [`Decider`], and the counters rebuilt from the
 //! log, taken in parts so that memory holds one part of the log at a time and, once read, what the recent window
 //! and the revised-key index need.
@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use kvik_log::content::Item;
 use kvik_log::manifest::LostRange;
-use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig as LogReaderConfig, ReaderError};
+use kvik_log::reader::{LogReader, ReadEvent, ReaderError};
 
 use super::LogClock;
 use super::by_id::ById;
@@ -25,6 +25,8 @@ use super::index::Index;
 use super::ingest::Decider;
 use super::keys::{LocalFacts, LogFacts};
 use super::loss::{Finder, Latch, Regions, Watch, recorded_holds};
+use super::pass_missing::{chunks_now, pass_missing};
+use super::reader::{Aside, log_config};
 use super::seed::Seed;
 use crate::env::Env;
 use crate::health::SeriesStats;
@@ -59,17 +61,9 @@ pub(crate) struct Origin {
 
 /// A log reader of this process, its lease renewed at least every 30 minutes.
 pub(crate) fn log_reader(dir: &Path, env: &Env) -> Result<LogReader, ReaderError> {
-    let mut id = [0u8; 16];
-    env.entropy.fill(&mut id);
-    let mut cfg = LogReaderConfig::new(
-        dir,
-        env.fs.clone(),
-        Arc::new(LogClock::new(env.clock.clone())),
-        env.boot.current(),
-        id,
-    );
+    let clock = Arc::new(LogClock::new(env.clock.clone()));
+    let mut cfg = log_config(dir, env, clock, &Aside::of_writer(env));
     cfg.lease_refresh = Duration::from_secs(30 * 60);
-    cfg.set_aside = (*env.set_aside).clone();
     LogReader::open(cfg)
 }
 
@@ -99,7 +93,7 @@ pub(crate) fn log_reader_past(
         && reader.start_past(generation, file_id)?.is_none()
     {
         return Err(ReaderError::SegmentMissing {
-            file_id: file_id + 1,
+            file_id: file_id.saturating_add(1),
         });
     }
     Ok(reader)
@@ -125,12 +119,14 @@ pub(crate) fn read_origin(
             None => log_reader(dir, env)?,
         };
         if let Some(&(generation, file_id)) = past.last() {
-            through = reader.start_past(generation, file_id)?;
-            if through.is_none() {
+            let chunks = chunks_now(dir, env, &reader);
+            let Some(p) = pass_missing(&mut reader, file_id, &chunks, latch, None)? else {
                 return Err(ReaderError::SegmentMissing {
-                    file_id: file_id + 1,
+                    file_id: file_id.saturating_add(1),
                 });
-            }
+            };
+            past.extend((file_id + 1..=p.run.file_id).map(|f| (generation, f)));
+            through = Some(p.run.last);
         }
         let generation = reader.state().generation;
         let last = past.last().copied();
@@ -204,6 +200,8 @@ pub(crate) fn read_kept(
     loop {
         let (u, more) = reader.refresh_some(part)?;
         let found = finder.apply(&u.events, u.state.durable);
+        latch.narrow(&finder.take_ended());
+        latch.note_holes(&u.events);
         if !found.is_empty() {
             latch.note(&found);
         }
@@ -262,6 +260,8 @@ pub(crate) fn read_whole(
     let events = update.events;
     let mut finder = Finder::default();
     let found = finder.apply(&events, update.state.durable);
+    latch.narrow(&finder.take_ended());
+    latch.note_holes(&events);
     if !found.is_empty() {
         latch.note(&found);
     }
@@ -342,7 +342,7 @@ pub(crate) fn pass_recorded(events: &mut Vec<ReadEvent>, recorded: &[LostRange])
 impl Tail {
     /// The state at `seed`, with decision windows of at most `budget` bytes.
     pub(crate) fn new(seed: &Seed, budget: usize) -> Tail {
-        let index = Index::seeded(seed.entries(), &seed.series);
+        let index = Index::seeded(seed.through, seed.entries(), &seed.series);
         let mut decider = Decider::with_budget(budget);
         let mut counters = ById::default();
         for e in &seed.series {
@@ -408,6 +408,8 @@ impl Tail {
             return Err(GiveWay::Void);
         }
         let found = self.finder.apply(events, durable);
+        latch.narrow(&self.finder.take_ended());
+        latch.note_holes(events);
         let through = Position::new(self.through.generation, self.through.sequence);
         // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.
         if found
@@ -570,12 +572,12 @@ mod tests {
         let fs = Arc::new(kvik_log::fs::MemFs::new());
         env.fs = fs.clone();
         let dir = Path::new("start-whole");
-        let config = || {
+        let config = |env: &Env| {
             StoreConfig::new(dir, "Etc/UTC")
                 .create_if_missing(true)
                 .env(env.clone())
         };
-        let s = block_on(Store::open(config())).unwrap();
+        let s = block_on(Store::open(config(&env))).unwrap();
         let spec = SeriesSpec::new(
             "a/b/v",
             Kind::Gauge {
@@ -601,7 +603,8 @@ mod tests {
         fs.crash_after(0);
         drop(s);
         fs.power_loss();
-        let s = block_on(Store::open(config())).unwrap();
+        env.reboot();
+        let s = block_on(Store::open(config(&env))).unwrap();
         let last = Reading::new(SeriesId(1), Timestamp(T0 + 4_000 * S), Value::F64(1.0));
         block_on(s.emit(&[last])).unwrap();
         block_on(s.shutdown()).unwrap();

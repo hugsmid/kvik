@@ -196,7 +196,7 @@ pub enum OpenError {
         "{file:?} names series {series}; the start could not use the registry file and the kept log does not define it"
     )]
     RegistryMissing {
-        /// The compacted file or the registry directory.
+        /// The compacted file, the registry directory, or the last log segment passed over (Q-13021).
         file: PathBuf,
         /// The series id it names; 0 for a start past unreadable segments that compacted files do not cover (Q-7770).
         series: u32,

@@ -9,12 +9,13 @@ use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::record::Body;
 use kvik_files::release::covering;
 use kvik_log::manifest::{LostRange, extend_recorded};
+use kvik_log::writer::Position as LogPos;
 
 use super::super::compact::gap::Gaps;
 use super::super::lock;
 use super::super::loss::Latch;
 use super::super::repair::copy::{CopyAnswer, CopyOracle};
-use super::super::repair::segment::loss::{LossOutcome, Marked, Recorder, SegmentLoss};
+use super::super::repair::segment::loss::{LossOutcome, LostSpan, Marked, Recorder, SegmentLoss};
 use super::{DriveError, StoreManifest};
 use crate::health::Reason;
 
@@ -26,6 +27,7 @@ pub(crate) fn listed(c: &Catalogue, file_id: u64) -> Option<&FileEntry> {
     };
     c.file(f)
         .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash != [0; 32])
+        .filter(|_| !c.released().contains_key(&f))
 }
 
 /// The listed, live segments on hot that a recorded log-scoped loss names by file and no compacted file counts: what a
@@ -114,32 +116,43 @@ impl StoreManifest {
             return Ok(LossOutcome::MayCome);
         }
         for s in &owed {
-            let first = (l.generation, s.first);
-            let loss = LostRange {
-                identity: first,
-                first,
-                last: (l.generation, s.last),
-                file_id: l.file_id,
-                offset: s.start,
-                length: s.end - s.start,
-                cause: s.cause,
-                boot_id: by.boot_id,
-                id_floor: 0,
-                time_before: s.time_before,
-                time_after: s.time_after,
-                extends: false,
-                stamp: by.stamp,
-                positions: None,
-            };
-            let old = self.appender.catalogue().losses().flat_map(|l| {
-                let files = l.files.iter().map(|f| &f.record);
-                l.log.iter().chain(files)
-            });
-            // Held by position alone is not enough: the bytes may be another record's.
-            let (rec, _) = extend_recorded(old, &loss);
-            self.append(Body::LostRange(rec), written_at)?;
+            self.append_lost(l.generation, l.file_id, s, by, written_at)?;
         }
         Ok(LossOutcome::Recorded(owed.len()))
+    }
+
+    pub(super) fn append_lost(
+        &mut self,
+        generation: u32,
+        file_id: u64,
+        s: &LostSpan,
+        by: Recorder,
+        written_at: i64,
+    ) -> Result<u64, DriveError> {
+        let first = (generation, s.first);
+        let loss = LostRange {
+            identity: first,
+            first,
+            last: (generation, s.last),
+            file_id,
+            offset: s.start,
+            length: s.end - s.start,
+            cause: s.cause,
+            boot_id: by.boot_id,
+            id_floor: 0,
+            time_before: s.time_before,
+            time_after: s.time_after,
+            extends: false,
+            stamp: by.stamp,
+            positions: None,
+        };
+        let old = self.appender.catalogue().losses().flat_map(|l| {
+            let files = l.files.iter().map(|f| &f.record);
+            l.log.iter().chain(files)
+        });
+        // Held by position alone is not enough: the bytes may be another record's (A2.3 item 7).
+        let (rec, _) = extend_recorded(old, &loss);
+        self.append(Body::LostRange(rec), written_at)
     }
 }
 
@@ -192,6 +205,21 @@ pub(crate) fn findings(c: &Catalogue) -> impl Iterator<Item = &FileEntry> {
         .keys()
         .filter(|f| f.kind == kind::LOG_SEGMENT && c.damaged_on_hot(**f))
         .filter_map(|f| listed(c, f.file_id))
+}
+
+/// The position ranges of [`findings`], each with the wall time of its latest record.
+pub(crate) fn segment_findings(c: &Catalogue) -> Vec<((LogPos, LogPos), i64)> {
+    let pos = |(generation, sequence)| LogPos {
+        generation,
+        sequence,
+    };
+    findings(c)
+        .filter_map(|e| {
+            let d = &e.description;
+            let at = c.found_at(*c.quarantined().get(&d.file_ref())?)?;
+            d.range.map(|(a, z)| ((pos(a), pos(z)), at))
+        })
+        .collect()
 }
 
 #[cfg(test)]

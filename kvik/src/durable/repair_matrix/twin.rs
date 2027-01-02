@@ -9,6 +9,7 @@ use kvik_model::engine::{
 use kvik_model::recovery::{Loss, LossState};
 use kvik_model::types::{Kind, Nanos, Position as P, Reading, SECOND, SeriesId, ValueType};
 
+use super::seen::Hidden;
 use crate::types::Position;
 
 /// The compacted file of one role on both sides.
@@ -17,6 +18,18 @@ pub(super) struct Twinned {
     pub(super) generation: u32,
     pub(super) file_id: u64,
     pub(super) twin: FileId,
+}
+
+/// A listed sealed segment on both sides.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TwinSegment {
+    pub(super) generation: u32,
+    pub(super) file_id: u64,
+    pub(super) twin: FileId,
+    /// Its first and last positions, as listed.
+    pub(super) range: (Position, Position),
+    /// A compacted run holds its facts.
+    pub(super) covered: bool,
 }
 
 #[derive(Clone)]
@@ -28,7 +41,10 @@ pub(super) struct Twin {
     /// The model's position of each of the store's, from the acknowledgements.
     positions: BTreeMap<Position, P>,
     pub(super) files: Vec<Twinned>,
-    /// The ranges recorded lost that the last start read in a live file and found damaged (Q-11334).
+    /// The listed segments still on disk, lowest first; only a base whose cases damage one fills it in.
+    pub(super) segments: Vec<TwinSegment>,
+    /// The ranges recorded lost that the last start read in a live file and found damaged (Q-11334), and the damaged
+    /// segments its scan met with no recorded range (Q-12742).
     pub(super) unread: u64,
     /// Files the bucket answered the last try of, in this run (Q-12877).
     answered: BTreeSet<FileId>,
@@ -72,6 +88,7 @@ impl Twin {
             note,
             positions: BTreeMap::new(),
             files: Vec::new(),
+            segments: Vec::new(),
             unread: 0,
             answered: BTreeSet::new(),
             no_copy: BTreeSet::new(),
@@ -111,6 +128,16 @@ impl Twin {
             .unwrap_or_else(|| panic!("no fact was acknowledged at {p:?}"))
     }
 
+    /// The model's positions of the first and last facts the store holds in `range`.
+    pub(super) fn span(&self, range: Hidden) -> (P, P) {
+        let mut held = self
+            .positions
+            .range(range.0.unwrap()..=range.1.unwrap())
+            .map(|(_, p)| *p);
+        let first = held.next().unwrap();
+        (first, held.next_back().unwrap_or(first))
+    }
+
     /// Pairs one run's files in the order of their ranges and restates each of the model's to hold every position of
     /// the store's range (Q-13106).
     pub(super) fn pair(&mut self, files: &[FileDescription], twins: &[FileId]) {
@@ -144,6 +171,29 @@ impl Twin {
                 generation: file.generation,
                 file_id: file.file_id,
                 twin,
+            });
+        }
+    }
+
+    /// Pairs each listed segment with the model's that starts at the same position.
+    pub(super) fn pair_segments(&mut self, listed: &[FileDescription]) {
+        let d = &self.model.disk;
+        let compacted = d.compacted_segments();
+        let sealed = |f: &&FileId| d.files[f].class == FileClass::Segment && d.files[f].sealed;
+        let sealed: Vec<FileId> = d.hot.iter().filter(sealed).copied().collect();
+        assert_eq!(listed.len(), sealed.len());
+        for l in listed {
+            let (a, z) = l.range.unwrap();
+            let range = (Position::new(a.0, a.1), Position::new(z.0, z.1));
+            let ends = (self.of(range.0), self.of(range.1));
+            let twin = sealed.iter().find(|f| d.span(**f) == Some(ends));
+            let twin = *twin.unwrap_or_else(|| panic!("no segment of the model holds {l:?}"));
+            self.segments.push(TwinSegment {
+                generation: l.generation,
+                file_id: l.file_id,
+                twin,
+                range,
+                covered: compacted.contains(&twin),
             });
         }
     }
@@ -491,5 +541,28 @@ impl Twin {
         let damaged = of_loss.intersection(&d.quarantined);
         let from = from.or_else(|| damaged.filter_map(|f| Some(d.span(*f)?.0)).min());
         from.max(l.first)
+    }
+
+    /// Which of the listed segments is the store's `file_id`.
+    pub(super) fn segment(&self, file_id: u64) -> usize {
+        let k = self.segments.iter().position(|s| s.file_id == file_id);
+        k.unwrap_or_else(|| panic!("no case damages segment {file_id}"))
+    }
+
+    /// The segments no compacted run holds that a quarantine record names.
+    pub(super) fn quarantined_bare(&self) -> impl Iterator<Item = usize> + '_ {
+        let d = &self.model.disk;
+        let named = |f: &FileId| d.quarantined.contains(f) && !d.unrecorded.contains(f);
+        let bare = move |(_, s): &(usize, &TwinSegment)| !s.covered && named(&s.twin);
+        self.segments
+            .iter()
+            .enumerate()
+            .filter(bare)
+            .map(|(k, _)| k)
+    }
+
+    /// Which of the listed segments is the model's `f`, if it is one.
+    pub(super) fn segment_of(&self, f: FileId) -> Option<usize> {
+        self.segments.iter().position(|s| s.twin == f)
     }
 }

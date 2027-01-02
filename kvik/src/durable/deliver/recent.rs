@@ -11,13 +11,17 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use kvik_log::content::Item;
-use kvik_log::reader::{FoundFact, ReadEvent};
+use kvik_log::reader::{FoundFact, GoneRun, LogReader, ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use super::{Ctx, Deliverer, FactRec};
+use super::holes::{hole_ends, lost_from};
+use super::{Ctx, Deliverer, FactRec, next};
 use crate::durable::history::{Key, WINDOW_FACTS};
 use crate::durable::index::Stored;
-use crate::durable::keys::{Found, LocalFacts, OnLog};
+use crate::durable::keys::{Found, OnLog};
+use crate::durable::loss::{Latch, beyond};
+use crate::durable::pass_missing::{file_of, pass_missing};
+use crate::durable::read::chunks::Chunks;
 
 /// Items a read of the log for a consumer behind takes at a time.
 const PART: usize = 1 << 16;
@@ -367,20 +371,22 @@ impl Deliverer {
         loop {
             let lo = hi.saturating_sub(width);
             self.slow.set(self.slow.get() + 1);
-            let read = self.local().and_then(|mut r| {
-                OnLog {
-                    reader: &mut r,
-                    lost: &self.damaged,
-                    latch: &self.latch,
-                }
-                .between(series, lo, hi)
+            let read = self.local().map(|mut r| {
+                crate::durable::keys::chunks::layered_between(
+                    &mut OnLog {
+                        reader: &mut r,
+                        lost: &self.damaged,
+                        latch: &self.latch,
+                    },
+                    &self.chunks.borrow(),
+                    series,
+                    (lo, hi),
+                )
             });
-            let (chunked, complete) = self.chunks.borrow_mut().read_between(series, lo, hi);
-            let (Some(found), true) = (read, complete) else {
+            let Some((found, true)) = read else {
                 self.incomplete.set(true);
                 return;
             };
-            let found = crate::durable::keys::chunks::union(found, chunked);
             // Only what has been taken: a batch read and not yet taken is not yet in force.
             let head = self.head;
             let mut facts: Vec<Stored> = found
@@ -426,7 +432,7 @@ impl Deliverer {
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
     /// outranked when committed and whether that rests on fewer than all its key's earlier facts, and their batches; an
     /// error when the log could not be read to `to` or no longer holds `at`. The read starts in the segment that holds
-    /// `at`, or at the log's start when none kept does (Q-13339).
+    /// `at`, or at the log's start when none kept does (Q-13339), and ends at a hole on the way.
     pub(super) fn facts_between(
         &self,
         at: LogPos,
@@ -437,6 +443,7 @@ impl Deliverer {
         read_facts(
             (ctx.dir, ctx.env, &self.store_id),
             (at, to),
+            (&self.latch, self.ranges_seen()),
             &mut |file_id, start, end| self.note_unread(file_id, start, end),
             &mut |keys| self.read_keys(keys),
         )
@@ -456,33 +463,56 @@ impl Deliverer {
 }
 
 /// The facts of `span`, its end not included, as [`Deliverer::facts_between`] gives them: each invalid region met
-/// goes to `region`, and `lookup` finds every fact of the keys of versioned facts.
+/// goes to `region`, and `lookup` finds every fact of the keys of versioned facts. A loss recorded after the first `seen`
+/// ranges of this run is waited for as a hole is: no reset point stands for it yet.
 pub(super) fn read_facts(
     (dir, env, store_id): (&std::path::Path, &crate::env::Env, &[u8; 16]),
-    span: (LogPos, LogPos),
+    (at, to): (LogPos, LogPos),
+    (latch, seen): (&Latch, usize),
     region: &mut dyn FnMut(u64, u64, u64),
     lookup: &mut dyn FnMut(&[Key]) -> Found,
 ) -> Result<Span<ReadFact>, Unread> {
-    let mut reader = crate::durable::start::log_reader(dir, env).map_err(|_| Unread::Failed)?;
-    let chunks = crate::durable::read::chunks::Chunks::try_read(&*env.fs, dir, store_id, u64::MAX)
-        .map_err(|_| Unread::Failed)?;
-    let compacted = |p: LogPos| chunks.compacted(p);
+    let mut reader =
+        crate::durable::start::log_reader(dir, env).map_err(|e| Unread::Failed(file_of(&e)))?;
+    let chunks =
+        Chunks::try_read(&*env.fs, dir, store_id, u64::MAX).map_err(|_| Unread::Failed(None))?;
     // A search that fails leaves the read of the whole log.
-    let placed = reader.start_from(super::before(span.0)).unwrap_or(false);
-    let read = read_positions(
-        &mut parts(&mut reader),
-        span.0,
-        span.1,
-        placed,
-        &compacted,
-        region,
-    );
+    let placed = reader.start_from(super::before(at)).unwrap_or(false);
+    let read = read_positions(&mut reader, (at, to), placed, (&chunks, latch), region);
     let _ = reader.close();
+    let (mut read, past) = read?;
+    let lost = if past.jumped || past.short.is_some() {
+        lost_from(at, dir, env)?
+    } else {
+        Vec::new()
+    };
+    let unnamed = past.short.and_then(|from| {
+        beyond((from, super::before(to)), [&lost, &[]])
+            .into_iter()
+            .min()
+    });
+    // A loss recorded since the reset points were last brought up is waited for, not passed. The pass judged it by
+    // the manifest of that moment, so the list is read after it.
+    if let Some((first, last)) = latch.untold(lost, seen)
+        && first < read.until.unwrap_or(to)
+        && unnamed.is_none_or(|u| first < u.0)
+    {
+        if first <= at {
+            let found_at = chunks.found_at(first, last);
+            return Err(Unread::Owed { last, found_at });
+        }
+        read.facts.retain(|s| s.position < first);
+        read.commits.retain(|(p, _)| *p < first);
+        read.until = Some(first);
+    } else if let Some(end) = unnamed.and_then(|u| hole_ends(u, (at, to), &chunks)) {
+        read.until = end?;
+    }
     let Span {
         facts: out,
         commits,
         after,
-    } = read?;
+        until,
+    } = read;
     let mut keys: Vec<Key> = out
         .iter()
         .filter(|s| s.row.changed_at.is_some())
@@ -513,6 +543,7 @@ pub(super) fn read_facts(
         facts,
         commits,
         after,
+        until,
     })
 }
 
@@ -533,40 +564,74 @@ pub(super) struct Span<F> {
     pub(super) commits: Vec<(LogPos, i64)>,
     /// The generation of the first position kept from the span's end on.
     pub(super) after: Option<u32>,
+    /// The first position of a hole that ended the read before the span's end.
+    pub(super) until: Option<LogPos>,
+}
+
+/// Positions of a span that no batch held and no hole named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Past {
+    /// Some, from the span's start on, lie before a batch.
+    jumped: bool,
+    /// The log ended before the span did: the first of them. With no batch above it nothing names that hole.
+    short: Option<LogPos>,
 }
 
 /// Why the log gave no facts for a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unread {
-    /// A part of it could not be read.
-    Failed,
+    /// A part of it could not be read, of this segment where it is known.
+    Failed(Option<u64>),
     /// Its first position is in a segment no longer kept, whether or not later ones of its generation are (Q-4402).
     Below,
+    /// Its first position is in a hole, up to `last`, that no record explains and no compacted file serves; and when a
+    /// finding of the segment it was in was recorded.
+    Owed { last: LogPos, found_at: Option<i64> },
 }
 
-/// The log of `reader`, up to so many events at a time.
-fn parts(
-    reader: &mut kvik_log::reader::LogReader,
-) -> impl FnMut(usize) -> Result<(Vec<ReadEvent>, bool), Unread> {
-    |size| {
-        let (read, more) = reader.refresh_some(size).map_err(|_| Unread::Failed)?;
-        Ok((read.events, more))
+/// The log as [`read_positions`] takes it.
+trait Parts {
+    /// Up to `size` events more, and whether others follow.
+    fn part(&mut self, size: usize) -> Result<(Vec<ReadEvent>, bool), ReaderError>;
+    /// Starts past segment `file_id`, which is gone ([`pass_missing`]): the positions passed over.
+    fn pass(
+        &mut self,
+        file_id: u64,
+        of: (&Chunks, &Latch),
+        read: Option<LogPos>,
+    ) -> Option<GoneRun>;
+}
+
+impl Parts for LogReader {
+    fn part(&mut self, size: usize) -> Result<(Vec<ReadEvent>, bool), ReaderError> {
+        let (r, more) = self.refresh_some(size)?;
+        Ok((r.events, more))
+    }
+
+    fn pass(
+        &mut self,
+        file_id: u64,
+        of: (&Chunks, &Latch),
+        read: Option<LogPos>,
+    ) -> Option<GoneRun> {
+        self.restart();
+        let passed = pass_missing(self, file_id, of.0, of.1, read);
+        passed.ok().flatten().map(|p| p.run)
     }
 }
 
 /// The facts with positions from `at` up to `to` (not included) and their batches, each invalid region met given to
-/// `region`; `part` gives up to so many events of the log at a time, with whether more follows. An error if a part of the
-/// log could not be read before `to` was reached, or if `at` is compacted and the log holds none of its generation or
-/// only what is above it. `placed`: the read starts in a kept segment that reaches down to `at`, so nothing above `at`
-/// tells that. A gap that no compacted file covers is damage, read past.
+/// `region`, and what was passed. An error if a part of the log could not be read before `to` was reached, if `at` is in
+/// a hole, or if `at` is compacted and the log holds none of its generation or only what is above it. `placed`: the read
+/// starts in a kept segment that reaches down to `at`, so nothing above `at` tells that. Every hole met is noted; one
+/// above `at` ends the read.
 fn read_positions(
-    part: &mut dyn FnMut(usize) -> Result<(Vec<ReadEvent>, bool), Unread>,
-    at: LogPos,
-    to: LogPos,
+    log: &mut impl Parts,
+    (at, to): (LogPos, LogPos),
     placed: bool,
-    compacted: &dyn Fn(LogPos) -> bool,
+    (chunks, latch): (&Chunks, &Latch),
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Result<Span<Stored>, Unread> {
+) -> Result<(Span<Stored>, Past), Unread> {
     // A placed read stops near `to`, not a whole part past it.
     let size = match to.sequence.checked_sub(at.sequence) {
         Some(n) if placed && to.generation == at.generation => {
@@ -576,15 +641,36 @@ fn read_positions(
     };
     // X-7: a position in a released segment is never replayed from a later one. It is in one when no batch of its
     // generation is `met` before what is above it, or before the log's end.
-    let gone = !placed && compacted(at);
+    let gone = !placed && chunks.compacted(at);
     let mut met = false;
     let mut out = Span {
         facts: Vec::new(),
         commits: Vec::new(),
         after: None,
+        until: None,
     };
+    // The last position read; of a placed read, none is known below its first batch.
+    let mut read = (!placed).then(LogPos::default);
+    let mut past = Past::default();
     loop {
-        let (events, more) = part(size)?;
+        let (events, more) = match log.part(size) {
+            Ok(r) => r,
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                let Some(run) = log.pass(file_id, (chunks, latch), read) else {
+                    return Err(Unread::Failed(Some(file_id)));
+                };
+                let first = read.map_or(run.first, |r| run.first.max(next(r)));
+                match hole_ends((first, run.last), (at, to), chunks) {
+                    None => continue,
+                    Some(end) => {
+                        out.until = end?;
+                        return Ok((out, past));
+                    }
+                }
+            }
+            Err(e) => return Err(Unread::Failed(file_of(&e))),
+        };
+        latch.note_holes(&events);
         for e in events {
             match e {
                 ReadEvent::Batch(b) => {
@@ -593,11 +679,15 @@ fn read_positions(
                         return Err(Unread::Below);
                     }
                     met |= b.first.generation == at.generation;
+                    let below = read.filter(|r| r.generation == b.first.generation);
+                    let due = below.map_or(1, |r| next(r).sequence);
+                    past.jumped |= b.first > at && b.first.sequence > due;
+                    read = Some(b.last);
                     if b.last >= to {
                         out.after.get_or_insert(b.first.generation);
                     }
                     if b.first >= to {
-                        return Ok(out);
+                        return Ok((out, past));
                     }
                     if b.last < at {
                         continue;
@@ -626,7 +716,12 @@ fn read_positions(
                     out.facts.retain(|s| s.position <= above);
                     out.commits.retain(|(p, _)| *p <= above);
                 }
-                ReadEvent::Hole { .. } => {}
+                ReadEvent::Hole { first, last, .. } => {
+                    if let Some(end) = hole_ends((first, last), (at, to), chunks) {
+                        out.until = end?;
+                        return Ok((out, past));
+                    }
+                }
                 ReadEvent::Corruption {
                     file_id, region: r, ..
                 } => region(file_id, r.start, r.end),
@@ -636,7 +731,9 @@ fn read_positions(
             if gone && !met {
                 return Err(Unread::Below);
             }
-            return Ok(out);
+            let from = read.map_or(at, next).max(at);
+            past.short = Some(from).filter(|f| f.generation == to.generation && *f < to);
+            return Ok((out, past));
         }
     }
 }
@@ -664,6 +761,17 @@ mod tests {
     use kvik_log::reader::{ReadBatch, VoidCause};
 
     use super::*;
+
+    impl Parts for VecDeque<Vec<ReadEvent>> {
+        fn part(&mut self, _: usize) -> Result<(Vec<ReadEvent>, bool), ReaderError> {
+            let events = self.pop_front().unwrap();
+            Ok((events, !self.is_empty()))
+        }
+
+        fn pass(&mut self, _: u64, _: (&Chunks, &Latch), _: Option<LogPos>) -> Option<GoneRun> {
+            None
+        }
+    }
 
     #[test]
     fn a_void_met_while_reading_takes_out_the_facts_and_the_commit_times_above_it() {
@@ -696,15 +804,12 @@ mod tests {
             vec![batch(1, 10), batch(3, 20), batch(5, 30)],
             vec![void, batch(3, 40)],
         ]);
-        let read = read_positions(
-            &mut |_| {
-                let events = parts.pop_front().unwrap();
-                Ok((events, !parts.is_empty()))
-            },
-            pos(1),
-            pos(9),
+        let chunks = Chunks::of_ranges(&[], &[], &[]);
+        let (read, _) = read_positions(
+            &mut parts,
+            (pos(1), pos(9)),
             false,
-            &|_| false,
+            (&chunks, &Latch::default()),
             &mut |_, _, _| {},
         )
         .unwrap();

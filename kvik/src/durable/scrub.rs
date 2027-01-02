@@ -500,7 +500,9 @@ impl Scrub {
                 .filter_map(|e| SegmentName::parse(&e.name))
                 .filter(|s| s.sealed)
                 .map(|s| (s.generation, s.file_id))
-                .filter(|s| !named.contains(s) && !strays.as_ref().is_some_and(|x| x.contains(s)))
+                .filter(|s| {
+                    !named.contains(s) && !strays.as_ref().is_some_and(|x| x.named.contains(s))
+                })
                 .count()
         });
         if let Some(s) = strays {
@@ -649,6 +651,12 @@ impl Scrub {
             Action::Load | Action::Start | Action::Record | Action::Save => Next::Device(0),
             Action::Read | Action::Suspect | Action::Retry => Next::Device(PIECE as u64),
         }
+    }
+
+    /// Whether the last step met the manifest held; the next turn is then put off.
+    #[cfg(test)]
+    pub(crate) fn met_it_held(&self) -> bool {
+        self.busy
     }
 
     /// Runs one step.

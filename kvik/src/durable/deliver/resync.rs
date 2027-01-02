@@ -167,10 +167,10 @@ impl Deliverer {
         loop {
             let rt = self.consumers.get(name)?;
             let mut at = rt.behind?;
-            if rt.paused || rt.dormant {
+            if rt.paused || rt.dormant || rt.owed.is_some_and(|t| ctx.mono < t) {
                 return None;
             }
-            let limit = rt.resume.unwrap_or(self.head);
+            let limit = rt.resume.map_or(self.head, |stop| stop.min(self.head));
             let queued = rt.queue.len();
             let failed = rt.read_failed;
             let side = match self.records_from(name, at, queued, read.take()) {
@@ -179,7 +179,7 @@ impl Deliverer {
                 Ok(Catch::Wait) => return None,
                 Ok(Catch::Read(_)) if waits && just_failed(failed) => return None,
                 Ok(Catch::Read(job)) => return Some(job),
-                Err(Unread::Failed) => {
+                Err(Unread::Failed(_)) => {
                     let rt = self.consumers.get_mut(name).expect("looked up above");
                     rt.read_failed = Some(Instant::now());
                     return None;
@@ -188,9 +188,17 @@ impl Deliverer {
                     self.behind_log(name, ctx);
                     return None;
                 }
+                Err(Unread::Owed { last, found_at }) => {
+                    if self.wait_over(last, found_at, ctx) {
+                        self.behind_log(name, ctx);
+                    } else {
+                        self.wait_at_hole(name, ctx);
+                    }
+                    return None;
+                }
             };
             let rt = self.consumers.get_mut(name).expect("looked up above");
-            rt.read_failed = None;
+            (rt.read_failed, rt.owed) = (None, None);
             let mut view = match rt.view.take() {
                 Some((p, v)) if p == at => v,
                 _ => self.view_before(at),
@@ -199,7 +207,10 @@ impl Deliverer {
             let mut paused = false;
             while at <= reach {
                 let held = side.as_ref().map_or(&self.items, |(m, _)| m);
-                let a = held.range(at..=reach).next().map(|(p, _)| *p);
+                let a = held
+                    .range(at..=reach)
+                    .find(|(_, r)| !matches!(r, Rec::End(_)))
+                    .map(|(p, _)| *p);
                 let b = self.resets.range(at..=reach).next().map(|(p, _)| *p);
                 let Some(p) = a.into_iter().chain(b).min() else {
                     break;
@@ -227,9 +238,14 @@ impl Deliverer {
                         }
                     }
                 }
+                // A fact here is the last of the lost range the reset point ends, held in memory or in a file that is
+                // back: passed over, for a wait here would queue the reset point again (Q-13991).
+                let ends_lost = self.resets.contains_key(&p);
                 match side.as_ref().map_or(&self.items, |(m, _)| m).get(&p) {
                     Some(Rec::Entry(e)) => view.apply(p, e),
-                    Some(Rec::Fact(f)) if view.routed(name, f.stored.row.series_id) => {
+                    Some(Rec::Fact(f))
+                        if view.routed(name, f.stored.row.series_id) && !ends_lost =>
+                    {
                         if rt.reset_open {
                             // Nothing further until the reset point's resync is confirmed.
                             rt.paused = true;
@@ -262,6 +278,19 @@ impl Deliverer {
             at = at.max(next(limit));
             rt.behind = Some(at);
             rt.view = Some((at, view));
+            // What lies between is neither held nor known lost (Q-13249).
+            if rt.resume.is_some_and(|stop| self.head < stop) {
+                return None;
+            }
+            // A lost range that the resume would end inside of is told before its resync, not after (Q-13993).
+            if let Some(stop) = rt.resume
+                && let Some((&end, above)) = self.resets.range(next(stop)..).next()
+                && *above < stop
+                && end <= self.head
+            {
+                rt.resume = Some(end);
+                continue;
+            }
             if let Some(stop) = rt.resume {
                 // A reset point at the last position is the same delivery as the resync that ends the resume, whose
                 // confirmation then records the reset point in the cursor file.
@@ -315,8 +344,8 @@ impl Deliverer {
         }
     }
 
-    /// A consumer whose position is in a released segment: a resync at the head with the state now, never a replay
-    /// from a later position (chunk track design §6.2 C3e1, X-7).
+    /// A consumer whose position only the compacted files hold, or that waited long enough at a hole (Q-13016,
+    /// Q-13017): a resync at the head with the state now, never a replay from a later position (X-7).
     fn behind_log(&mut self, name: &str, ctx: &Ctx<'_>) {
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
@@ -325,7 +354,8 @@ impl Deliverer {
         let forget = rt
             .behind
             .and_then(|b| self.resets.range(b..).map(|(_, f)| *f).min());
-        rt.behind = None;
+        rt.passes_from = rt.behind.take();
+        rt.owed = None;
         rt.view = None;
         rt.reset_open = false;
         let at = self.head;

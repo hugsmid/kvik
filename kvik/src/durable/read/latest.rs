@@ -64,7 +64,7 @@ pub(crate) struct Latest {
     registry: Registry,
     /// Registry entries with the receive time of their batch.
     entries: PMap<LogPos, (i64, Entry)>,
-    /// Entries at or below this came from the registry file.
+    /// Entries at or below this came from the registry file; those a void dropped are read from the log again.
     file_through: LogPos,
     finder: Finder,
     series: PMap<u32, Arc<Held>>,
@@ -81,6 +81,8 @@ pub(crate) struct Latest {
     /// fact is known from the state (Q-11920).
     passed_over: bool,
     below: Below,
+    /// Holes met and not judged yet ([`Latest::judge_holes`]).
+    holes: Vec<(LogPos, LogPos)>,
 }
 
 /// What a state tells of a series' live fact at `now`.
@@ -224,7 +226,7 @@ impl Latest {
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
                 // Damage met before the first batch above the directory may hold positions it covers (A.18).
-                ReadEvent::Hole { .. } => {}
+                ReadEvent::Hole { first, last, .. } => self.holes.push((*first, *last)),
                 ReadEvent::Corruption { region, .. }
                     if self.seeded != LogPos::default()
                         && !self.past_seed
@@ -238,6 +240,22 @@ impl Latest {
             }
         }
         found
+    }
+
+    /// Judges the holes met since the last call: one that the compacted files serve is as a released prefix, and any
+    /// other breaks the state only where the directory it continues may cover it.
+    pub(crate) fn judge_holes(&mut self, chunks: impl FnOnce() -> Chunks) {
+        if self.holes.is_empty() {
+            return;
+        }
+        let chunks = chunks();
+        for (first, last) in std::mem::take(&mut self.holes) {
+            if chunks.compacted(last) {
+                self.passed_over = true;
+            } else if first <= self.seeded {
+                self.broken = true;
+            }
+        }
     }
 
     fn fact(&mut self, s: Stored) {
@@ -278,6 +296,7 @@ impl Latest {
         if above < self.folded {
             self.broken = true;
         }
+        self.file_through = self.file_through.min(above);
         let taken = self.entries.len();
         self.entries.retain(|p, _| *p <= above);
         if self.entries.len() != taken {

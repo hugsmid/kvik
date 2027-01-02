@@ -152,18 +152,8 @@ impl Deliverer {
         latch: Arc<LossLatch>,
         fold: Option<Arc<crate::durable::derived::SeriesFold>>,
     ) -> io::Result<Deliverer> {
-        let mut id = [0u8; 16];
-        env.entropy.fill(&mut id);
-        let mut cfg = LogReaderConfig::new(
-            dir,
-            env.fs.clone(),
-            Arc::new(LogClock::new(env.clock.clone())),
-            env.boot.current(),
-            id,
-        );
-        cfg.lease_refresh = Duration::from_secs(30 * 60);
-        cfg.set_aside = (*env.set_aside).clone();
-        let reader = LogReader::open(cfg).map_err(|e| io::Error::other(e.to_string()))?;
+        let reader = crate::durable::start::log_reader(dir, env)
+            .map_err(|e| io::Error::other(e.to_string()))?;
         let mut d = Deliverer {
             restored: None,
             reader: RefCell::new(Some(reader)),
@@ -202,6 +192,7 @@ impl Deliverer {
             voids: 0,
             entries: BTreeMap::new(),
             pending: VecDeque::new(),
+            holes: holes::Holes::default(),
             stamps: BTreeMap::new(),
             stamped: Stamp::default(),
             last_arrival: crate::durable::by_id::ById::default(),

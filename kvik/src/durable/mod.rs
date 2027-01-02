@@ -18,7 +18,11 @@ mod acks;
 pub(crate) mod backup;
 mod by_id;
 #[cfg(test)]
+mod cached_fs;
+#[cfg(test)]
 mod caller_commit_tests;
+#[cfg(test)]
+mod capped;
 mod clock;
 // Wired into the maintenance loop once the running store writes the manifest (Q-1853); until then only its tests
 // call it.
@@ -61,6 +65,7 @@ mod low_mark_tests;
 #[cfg_attr(not(test), allow(dead_code))]
 mod manifest;
 mod open;
+mod pass_missing;
 #[cfg(test)]
 mod pause;
 #[cfg(test)]

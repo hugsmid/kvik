@@ -2,8 +2,10 @@
 //! recorded lost range stays recorded, and reports leave out the positions the copy holds.
 
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::left_out::Spans;
 
-use super::Latch;
+use super::standing::range;
+use super::{Latch, State};
 use crate::durable::index::{log_pos, pos};
 use crate::durable::read::chunks::Chunks;
 use crate::health::{Closed, LossKind, LossReport, LossState};
@@ -60,19 +62,19 @@ fn first_unserved(
 }
 
 /// What the live compacted files of a catalogue serve.
-pub(crate) struct Served<'a> {
+pub(crate) struct ServedRanges<'a> {
     chunks: &'a Chunks,
     good: Vec<(LogPos, LogPos)>,
     bad: Vec<(LogPos, LogPos)>,
 }
 
-impl<'a> Served<'a> {
+impl<'a> ServedRanges<'a> {
     pub(crate) fn new(chunks: &'a Chunks, usable: &dyn Fn((u32, u64)) -> bool) -> Self {
         let (good, unusable): (Vec<_>, Vec<_>) = chunks
             .files()
             .iter()
             .partition(|f| usable((f.generation, f.file_id)));
-        Served {
+        ServedRanges {
             chunks,
             good: good.iter().map(|f| f.range).collect(),
             bad: unusable
@@ -102,7 +104,7 @@ pub(crate) fn unserved(
     if !reports.iter().any(|r| r.kind == LossKind::DataLost) {
         return;
     }
-    let served = Served::new(chunks, usable);
+    let served = ServedRanges::new(chunks, usable);
     reports.retain_mut(|r| {
         let (LossKind::DataLost, Some(a), Some(b)) = (r.kind, r.first, r.last) else {
             return true;
@@ -125,12 +127,40 @@ pub(crate) fn unserved(
     });
 }
 
+/// The positions of `found`, no two overlapping, that [`unserved`] leaves out.
+pub(super) fn served_spans(
+    found: &[LossReport],
+    chunks: &Chunks,
+    usable: &dyn Fn((u32, u64)) -> bool,
+) -> Spans {
+    let mut served = Spans::default();
+    if found.is_empty() {
+        return served;
+    }
+    let mut left = found.to_vec();
+    unserved(&mut left, chunks, usable);
+    for (first, last) in found.iter().filter_map(range) {
+        served.add(first, last);
+    }
+    for (first, last) in left.iter().filter_map(range) {
+        served.remove(first, last);
+    }
+    served
+}
+
+impl State {
+    pub(super) fn serves(&self, file: (u32, u64)) -> bool {
+        !self.damaged.contains_key(&file)
+            && !self.unsupported.contains(&file)
+            && !self.gone.contains(&file)
+    }
+}
+
 impl Latch {
     /// Whether compacted file `file` may serve reads: no check of the process found it damaged, refused it as
     /// unsupported or recorded it lost.
     pub(crate) fn serves(&self, file: (u32, u64)) -> bool {
-        let s = self.lock();
-        !s.damaged.contains_key(&file) && !s.unsupported.contains(&file) && !s.gone.contains(&file)
+        self.lock().serves(file)
     }
 }
 

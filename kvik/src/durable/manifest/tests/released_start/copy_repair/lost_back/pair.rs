@@ -304,7 +304,7 @@ fn a_seal_waits_for_at_most_one_swaps_local_calls() {
     let (held, n) = (s.clone(), written.clone());
     r.fs.set_sync_hook(Some(Arc::new(move |p: &Path| {
         if p.to_string_lossy().ends_with(".copy.tmp") {
-            assert!(held.drive().is_ok(), "the slot is held");
+            drop(drive_soon(&held));
             *n.lock().unwrap() += 1;
         }
     })));

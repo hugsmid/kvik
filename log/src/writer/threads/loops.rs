@@ -4,7 +4,7 @@
 
 use std::io;
 use std::sync::atomic::Ordering;
-use std::sync::{MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::super::directories::Directories;
@@ -89,6 +89,10 @@ fn publish(s: &Shared, w: &mut LogWriter) {
         i.progress += 1;
         i.sealed.extend(w.take_sealed());
         i.en_route = w.en_route();
+        let on_way = w.on_way();
+        if *i.on_way != on_way {
+            i.on_way = Arc::new(on_way);
+        }
         let changed = before != (i.stats.sealed_segments, i.fault.is_some());
         (
             i.progress_waiters > 0,

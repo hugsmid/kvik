@@ -25,7 +25,7 @@ use super::super::{Emitted, Writer};
 use super::*;
 
 mod corrupt_start;
-mod released_start;
+pub(in crate::durable) mod released_start;
 use crate::config::{LogConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::health::Health;
@@ -53,6 +53,20 @@ fn rig(name: &str, job: bool) -> Rig {
         clock,
         dir,
         config,
+    }
+}
+
+impl Rig {
+    /// The power goes, and the machine boots again.
+    fn power_loss(&mut self) {
+        self.fs.power_loss();
+        self.config.env.reboot();
+    }
+
+    /// [`Rig::power_loss`] with a part of the unsynced work, chosen by `seed`, on the disk.
+    fn power_loss_partial(&mut self, seed: u64) {
+        self.fs.power_loss_partial(seed);
+        self.config.env.reboot();
     }
 }
 
@@ -95,7 +109,7 @@ fn define(w: &Writer) -> SeriesId {
 }
 
 /// `drive()` retried for up to 10 s: a background job may hold the slot for a moment (Q-11910, Q-12172).
-pub(super) fn drive_soon(s: &Arc<Slot>) -> Driver {
+pub(in crate::durable) fn drive_soon(s: &Arc<Slot>) -> Driver {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         match s.drive() {
@@ -228,7 +242,7 @@ fn a_second_driver_is_refused_while_one_holds_the_slot_and_takes_it_once_given_b
     let d = s.wait().unwrap();
     assert_eq!(s.drive().err(), Some(Busy::Driven));
     drop(d);
-    assert!(s.drive().is_ok());
+    drop(drive_soon(&s));
     w.shutdown().unwrap();
 }
 
@@ -522,7 +536,7 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
             .count();
         let fs = r.fs.snapshot();
         fs.fail_nth(op.op, &filter, skip, std::io::ErrorKind::Other);
-        let config = config_on(&fs, &r.clock, &r.dir, true);
+        let mut config = config_on(&fs, &r.clock, &r.dir, true);
         let w = Writer::open(&config).unwrap();
         assert!(
             fs.ops()
@@ -543,13 +557,18 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
             assert!(names_a_failed_clean_up(&w), "compaction off, {op:?}");
             w.shutdown().unwrap();
         } else {
-            assert!(w.manifest.is_none(), "{op:?}");
+            // Q-13121: it shows what the manifest names, and appends nothing.
+            assert!(
+                w.manifest.as_ref().is_none_or(|m| m.slot.is_none()),
+                "{op:?}"
+            );
             assert!(matches!(w.health(), Health::ReadOnly { .. }), "{op:?}");
         }
         let _ = w.shutdown();
         drop(w);
         fs.restart();
         fs.power_loss();
+        config.env.reboot();
         let w = Writer::open(&config).unwrap();
         let m = w.manifest.as_ref().unwrap();
         assert!(m.hold.is_none(), "{op:?}: {:?}", m.hold);

@@ -7,6 +7,7 @@ use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
 use kvik_log::mark::ResetStamp;
 
+use super::super::reference::backed_up_through;
 use super::*;
 use crate::marker::Summary;
 
@@ -216,6 +217,10 @@ fn a_released_segment_judged_lost_waits_for_its_own_record_though_its_holder_is_
     take(&mut c, records.to_vec(), &snap);
     for (uploaded, through) in [(1, None), (2, None), (3, Some((0, 9))), (5, Some((0, 9)))] {
         c.uploaded = uploaded;
-        assert_eq!(backed_up_through(&c, &snap), through, "{uploaded}");
+        assert_eq!(
+            backed_up_through(&c, &snap, |_| false),
+            through,
+            "{uploaded}"
+        );
     }
 }

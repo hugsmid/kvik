@@ -12,6 +12,7 @@ use crate::durable::repair_copy::fake::{Answer, Fake};
 use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::tree::job::latest_t;
+use crate::durable::tree::loss_tests::found::records_hash;
 use crate::durable::windows::{nodes::NODES_USED, window_of};
 use crate::read::{Aggregate, Window};
 use crate::series::ValueType;
@@ -24,7 +25,7 @@ use std::sync::atomic::Ordering;
 
 type Counts = Result<Vec<u64>, String>;
 
-const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
+pub(super) const WEEK: i64 = 7 * 86_400 * 1_000_000_000;
 
 pub(super) fn open(r: &Rig) -> Arc<Writer> {
     HAND_STEPPED_AT_OPEN.set(true);
@@ -39,24 +40,52 @@ pub(super) fn two_files(
     name: &str,
     released: bool,
 ) -> (Rig, Arc<Writer>, SeriesId, Vec<FileDescription>) {
+    let facts = [
+        [(0, 2 * WEEK), (0, 1), (0, 2)],
+        [(0, 3), (0, 2 * WEEK + 1), (0, 4)],
+    ];
+    let (r, w, ids, segments) = files_of(name, released, &["a/b/c"], &facts);
+    (r, w, ids[0], segments)
+}
+
+/// [`two_files`] of `facts`. The first two segments are compacted, by week.
+pub(super) fn files_of(
+    name: &str,
+    released: bool,
+    series: &[&str],
+    facts: &[[(usize, i64); 3]],
+) -> (Rig, Arc<Writer>, Vec<SeriesId>, Vec<FileDescription>) {
+    let (r, w, ids) = sealed_of(name, series, facts);
+    let segments = compact_and_release(&r, &w, 2, released);
+    if released {
+        // The delivery thread's lease would keep them until it has read them.
+        w.log().as_ref().unwrap().sync_mark().unwrap();
+        w.hub.as_ref().unwrap().run(|d, c| d.pump(c));
+        unlink(&r, &segments);
+    }
+    (r, w, ids, segments)
+}
+
+/// A store with a sealed segment for each of `facts`: of its three, the series and `t`, the last put once it seals and
+/// so in the next.
+pub(super) fn sealed_of(
+    name: &str,
+    series: &[&str],
+    facts: &[[(usize, i64); 3]],
+) -> (Rig, Arc<Writer>, Vec<SeriesId>) {
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
     let w = open(&r);
-    let spec = SeriesSpec::new(
-        "a/b/c",
-        Kind::Gauge {
-            value: ValueType::F64,
-        },
-        "W",
-    )
-    .expected_interval(Duration::from_secs(5));
-    let id = w.define(&spec).unwrap();
-    let put = |t: i64| put(&w, id, t);
-    for (k, ts) in [[2 * WEEK, 1, 2], [3, 2 * WEEK + 1, 4]]
-        .into_iter()
-        .enumerate()
-    {
+    let define = |name: &&str| {
+        let value = ValueType::F64;
+        let spec = SeriesSpec::new(*name, Kind::Gauge { value }, "W");
+        w.define(&spec.expected_interval(Duration::from_secs(5)))
+            .unwrap()
+    };
+    let ids: Vec<SeriesId> = series.iter().map(define).collect();
+    let put = |(series, t): (usize, i64)| put(&w, ids[series], t);
+    for (k, ts) in facts.iter().copied().enumerate() {
         put(ts[0]);
         put(ts[1]);
         r.clock.advance(SEAL + Duration::from_secs(1));
@@ -66,30 +95,41 @@ pub(super) fn two_files(
             w.log().as_ref().unwrap().stats().sealed_segments > k as u64
         });
     }
-    let segments = compact_and_release(&r, &w, 2, released);
-    if released {
-        // The delivery thread's lease would keep them until it has read them.
-        w.log().as_ref().unwrap().sync_mark().unwrap();
-        w.hub.as_ref().unwrap().run(|d, c| d.pump(c));
-        unlink(&r, &segments);
-    }
-    (r, w, id, segments)
+    all_taken(&r, &w);
+    (r, w, ids)
+}
+
+/// Waits until the run's own reader has taken every batch, the last in a segment that stays: a segment unlinked by hand
+/// under its position, as no release does, would stop it, and the series directories with it.
+pub(super) fn all_taken(r: &Rig, w: &Writer) {
+    until("every batch taken", || {
+        r.clock.advance(Duration::from_millis(1));
+        let last = w.log().as_ref().unwrap().stats().durable;
+        w.made.fold.taken() >= (last.generation, last.sequence)
+    });
 }
 
 /// Damages the first batch of facts of log segment `d`; gives its loss as a start records it. One recorded over a
 /// batch that reads whole is no loss to the tree (Q-13773).
 fn damage_segment(r: &Rig, d: &FileDescription) -> LostRange {
-    use crate::durable::tree::loss_tests::found::{damage_at, fact_batches};
-    let batches = fact_batches(&r.fs, &r.dir);
-    let b = batches.iter().find(|b| b.file_id == d.file_id).unwrap();
-    damage_at(&r.fs, &r.dir, b);
+    let (b, loss) = first_batch(r, d);
+    crate::durable::tree::loss_tests::found::damage_at(&r.fs, &r.dir, &b);
+    loss
+}
+
+/// The first batch of facts of log segment `d`, and a record of its loss.
+fn first_batch(r: &Rig, d: &FileDescription) -> (kvik_log::reader::ReadBatch, LostRange) {
+    let batches = crate::durable::tree::loss_tests::found::fact_batches(&r.fs, &r.dir);
+    let b = batches.into_iter().find(|b| b.file_id == d.file_id);
+    let b = b.unwrap();
     let first = (b.first.generation, b.first.sequence);
-    LostRange {
+    let loss = LostRange {
         identity: first,
         first,
         last: (b.last.generation, b.last.sequence),
         ..log_lost(d.file_id, d.range.unwrap())
-    }
+    };
+    (b, loss)
 }
 
 pub(super) fn put(w: &Arc<Writer>, id: SeriesId, t: i64) {
@@ -147,7 +187,8 @@ fn settled(r: &Rig, w: &Writer, id: SeriesId) -> Vec<u64> {
     w.reader().unwrap();
     w.settle_store().unwrap();
     let lost = lost_count(r, &w.store_id);
-    assert_eq!(root(r).lost as usize, lost);
+    let k = root(r);
+    assert_eq!(k.lost, records_hash(&r.fs, &r.dir, k.checkpoint));
     let (got, want, used) = counts(&reader(r), id);
     let got = got.unwrap();
     assert_eq!(got, want.unwrap(), "with {lost} losses");
@@ -259,17 +300,61 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let rebuilt = settled(&r, &w, id);
     assert_eq!(rebuilt, [whole[0], whole[1] + 1, whole[2]]);
     let now = root(&r);
-    assert_eq!((old.lost, now.lost), (0, 1));
+    assert_eq!(old.lost, 0);
     assert!(now.floor > old.floor, "discarded");
     w.shutdown().unwrap();
 }
 
-/// The `DataLost` reasons the status file and `Store::health` give (`format.md` A.18).
-fn lost_reasons(w: &Writer) -> [usize; 2] {
-    [w.sources.kept().unwrap(), w.sources.now()].map(|all| {
+/// Q-10445: the log is still read below C(g) by a lookup of whole ranges (Q-4046).
+#[test]
+fn a_row_a_compacted_copy_serves_does_not_say_that_the_logs_range_reads_whole() {
+    let (r, w, id, segments) = two_files("lost-window-served-rows", false);
+    let own = w.reader().unwrap();
+    own.end(own.snapshot().unwrap()).unwrap();
+    let (b, loss) = first_batch(&r, &segments[0]);
+    let body = Body::LostRange(loss);
+    slot(&w).wait().unwrap().append(body, 13).unwrap();
+    let v = own.snapshot().unwrap();
+    assert_eq!(v.lost_ranges().len(), 1);
+    assert!(v.chunks().compacted(b.first));
+    // The rounds of a reader have read the log itself.
+    let (first, last) = (b.first.sequence, b.last.sequence);
+    let find = crate::durable::tree::tests::a_find(b.first.generation, first, last);
+    w.latch.read_lost([&find]);
+    assert!(!w.latch.holds_any());
+    let wanted = [kvik_log::reader::Wanted {
+        series_id: id.0,
+        from: 0,
+        to: 3 * WEEK,
+    }];
+    let facts = own.lookup(&v, &wanted).unwrap();
+    assert!(
+        facts
+            .iter()
+            .any(|f| b.first <= f.position && f.position <= b.last)
+    );
+    assert!(!w.latch.holds_any());
+    own.end(v).unwrap();
+    w.shutdown().unwrap();
+}
+
+/// The status file and `Store::health` give `n` `DataLost` reasons (`format.md` A.18). The status file may keep its
+/// last answer, or none, while another thread reads the losses, so it is asked until it has this one.
+#[track_caller]
+fn lost_reasons_are(w: &Writer, n: usize) {
+    let lost = |all: Vec<crate::health::Reason>| {
         let lost = |r: &&crate::health::Reason| matches!(r, crate::health::Reason::DataLost(_));
         all.iter().filter(lost).count()
-    })
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while w.sources.kept().map(lost) != Some(n) {
+        assert!(
+            std::time::Instant::now() < end,
+            "never {n} in the status file"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(lost(w.sources.now()), n);
 }
 
 /// The record of a loss stays once the file is back from its copy, so the root's count and the manifest's agree before
@@ -305,14 +390,14 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     assert!(matches!(step(&w), CopyStep::Waiting { .. }));
     r.clock.advance(COPY_WAIT);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
-    assert_eq!(lost_reasons(&w), [1, 1]);
+    lost_reasons_are(&w, 1);
     let (got, want, _) = counts(&reader(&r), id);
     assert_ne!(want.as_ref(), Ok(&whole), "the file's facts are gone");
     assert_eq!(got, want);
 
     source.set(Answer::Copy);
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
-    assert_eq!(lost_reasons(&w), [0, 0], "restored and closed");
+    lost_reasons_are(&w, 0);
     let (got, want, used) = counts(&reader(&r), id);
     assert_eq!((got.as_ref(), want.as_ref()), (Ok(&whole), Ok(&whole)));
     assert_eq!((used, root(&r)), (0, old.clone()), "the root is of before");
@@ -322,14 +407,14 @@ fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
     let w = open(&r);
     assert_eq!(settled(&r, &w, id), whole);
     let built = root(&r);
-    assert_eq!((old.lost, built.lost), (0, 1));
+    assert_eq!(old.lost, 0);
     assert!(built.floor > old.floor, "discarded");
     w.shutdown().unwrap();
     drop(w);
     let w = open(&r);
     assert_eq!(settled(&r, &w, id), whole);
     let again = root(&r);
-    assert_eq!((again.lost, again.floor), (1, built.floor), "kept");
+    assert_eq!((again.lost, again.floor), (built.lost, built.floor), "kept");
     // A shutdown before the derived files' start work is done writes none.
     directory_written(&r);
     w.shutdown().unwrap();
@@ -486,6 +571,7 @@ fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_co
     let (r, w, id, segments) = two_files("lost-window-prefix", true);
     let whole = settled(&r, &w, id);
     assert!(whole[2] > 0);
+    let store_id = w.store_id;
     w.shutdown().unwrap();
     drop(w);
     let mut a = appender(&r);
@@ -497,7 +583,7 @@ fn a_tree_settled_twice_across_a_restart_over_a_released_prefix_recorded_lost_co
     assert_eq!(settled(&r, &w, id), whole);
     // The start names no loss of its own for a prefix released on record.
     let lost = root(&r).lost;
-    assert_eq!(lost as usize, segments.len());
+    assert_eq!(lost_count(&r, &store_id), segments.len());
     put(&w, id, WEEK);
     w.shutdown().unwrap();
     drop(w);
@@ -565,6 +651,38 @@ fn a_loss_a_live_compacted_file_serves_keeps_a_reader_on_the_tree() {
         reader.latch().mark_damaged(f, "bad".into());
     }
     assert_eq!(counts(&reader, id).2, 0);
+}
+
+/// Q-10445, Q-13776: the nodes hold what the file serves, so the root says nothing of the loss.
+#[test]
+fn a_found_loss_a_compacted_file_serves_keeps_no_reader_and_no_deliverer_from_the_root() {
+    use crate::durable::tree::loss_tests::found::{damage_batch, read_all};
+    let (r, w, id, _) = two_files("lost-found-served-root", false);
+    let whole = settled(&r, &w, id);
+    let old = root(&r);
+    damage_batch(&r.fs, &r.dir, 5);
+    assert_eq!(read_all(&r.fs, &r.dir, &w.latch), 1);
+    assert_eq!(folded(&w, id), None, "the seat has no list of the files");
+    put(&w, id, WEEK);
+    w.settle_store().unwrap();
+    let new = root(&r);
+    assert!(new.floor > old.floor, "discarded for the seat (Q-13584)");
+    assert_eq!(new.lost, 0);
+    let more = [whole[0], whole[1] + 1, whole[2]];
+    let has_met = reader(&r);
+    read_all(&r.fs, &r.dir, has_met.latch());
+    for (who, r) in [
+        ("its own", w.reader().unwrap()),
+        ("a reader that has met it", has_met),
+        ("one that has not", reader(&r)),
+    ] {
+        let (got, want, used) = counts(&r, id);
+        let (got, want) = (got.unwrap(), want.unwrap());
+        assert_eq!((&got[..], &want[..]), (&more[..], &more[..]), "{who}");
+        assert!(used > 0, "{who}");
+    }
+    assert_eq!(folded(&w, id), Some(more.iter().sum()));
+    w.shutdown().unwrap();
 }
 
 #[test]

@@ -107,7 +107,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.max_consumers` | `usize` | 64 | At most 65,536. Consumers a store can have |
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0, below 292 years; any count. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0, below 292 years. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
-| `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
+| `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short (at most 2^20 positions and 64 sealed segments, Q-13735), and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
 | `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; sealed segments it has compacted are removed after `log.release_after` (7 days by default; spec §7 Release, Q-3575). Durable backend only |
 | `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset, or while a backup holds release (`BackupDetached`, `UploadStalled`), it also waits while free space is below the low mark (`limits.disk_low`, Q-8160, Q-11541). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
@@ -129,7 +129,9 @@ segment, ended by its closing record (under `repair.acknowledge = Automatic` wri
 after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its
 corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592,
 Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep
-retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
+retired compacted files; `Stray`: a file under a released segment's name that is not that segment cannot be moved aside
+(Q-13690), or is met at the unlink; `hash: <error>`: the segment's file cannot be read for the hash its release names;
+`NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542).
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -137,21 +139,29 @@ they are sent. Bounded by configuration:
 up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings and `limits.ingest_queue_bytes` of data blocks, and the decisions of calls not
 yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each, up to twice that with gate transitions, Q-13309, and at most as many handed out and not confirmed), and per log reader at most one segment's
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
-latest time and lateness reference, one commit time per batch, and the slow path's caches (8 MiB per reader for
+latest time and lateness reference, and the slow path's caches (8 MiB per reader for
 sealed segments' indexes and the maps of their batches, also during one lookup; a batch read again, or appended
-since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). **Outside every bound:** the records kept for a consumer taken in this run from
-its cursor to the last position, which grow for as long as it is down or behind and are freed as it confirms; none
-are kept for one not taken in this run, whose take reads the log again (Q-1201). A start reads the whole log once, a part at a time (Q-752); the public
-`Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader, opened by the first
-`facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
+since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). Of a fixed
+size: the commit times of the newest 16,384 batches (up to 1,024 more between two trims), about 0.4 MiB, held
+once, by the deliverer (Q-13912). An older one, for the age of a
+consumer far behind or a start at a time, is read from the log (`docs/measurements/commit-times.md`). Within
+`limits.delivery_memory`, however long a consumer is down or behind: the records kept for the consumers taken in this
+run, from the lowest cursor to the last position, the oldest leaving first and read from the log again when needed
+(Q-12516); they are freed as the consumers confirm, and none are kept for one not taken in this run, whose take reads
+the log again (Q-1201). They are counted at 224 bytes each; with one reading a batch they take up to a quarter more
+than the limit. Kept for as long as the process runs and growing with a store's changes and files, not with its
+batches: every registry and routing entry, the reset points and losses, one or a few per start, and a name and
+positions per log segment and compacted file. A start reads the whole log once, a part at a time (Q-752). **Outside
+every bound:** the public `Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader,
+opened by the first `facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
 routing change and at a clean shutdown are answered from the deliverer's held state (registry and per-series
 summaries) once it has taken every batch acknowledged when the call began; otherwise, as when the log cannot be read,
 the store's own reader answers, with its error. `losses` and `health` move the loss watch, a log reader of the
 writer's process that keeps no facts: each call reads the bytes appended since the previous one and the newest batch
 it had read, holding one part of decoded batches and the open segment up to the mark during the call and no segment
-bytes between calls; after a shutdown it reads nothing. Kept per loss or per batch and outside `window_memory`: the
+bytes between calls; after a shutdown it reads nothing. Kept per loss or per start and outside `window_memory`: the
 losses this process found with their regions, the lost ranges the decisions hold, the loss watch's recovery entries
-(one per start) and one commit time per batch. A key whose versions outgrow a quarter of the decision budget is read whole from the log at each of its calls, that read held for the call.
+(one per start). A key whose versions outgrow a quarter of the decision budget is read whole from the log at each of its calls, that read held for the call.
 After a start whose read of the log was voided part-way (a recovery entry voiding batches taken in an earlier part),
 the summaries are rebuilt once, at the first such call, by two reads of the log in parts that keep no facts; they
 run under the deliverer's lock, so polls, confirmations and entry calls wait for them, and emits do not (Q-13316). Worst case of the slow path, under the decision lock that
@@ -213,7 +223,7 @@ pub enum EmitError {               // per call
 pub enum OpenError { Locked, NotAStore, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file },
     CorruptBesideDamaged { file, segment, lost_whole },   // a corrupt manifest record and a damaged segment (Self-repair): put the segment's bytes back, or, with lost_whole, move its file out of log/
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // Io: also a segment name or mark that leaves no file id for the segments to come, which its text names (format.md A.12, Q-13837); RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); also a start with no series directory past a segment that is gone or cannot be opened and that no compacted file stands in for, `file` naming it (Q-13021); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); Store::open checks every one, Reader::open those nearest the mark, the rest failing the read that first needs them (QueryError::Misnamed); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, NoSpace { path },
     Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
     Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
@@ -483,6 +493,13 @@ enum Live { Value(Fact), None, Unknown }
   position's generation is left (Q-4402); the durable backend sends it at the head with the state now and replays
   nothing from a later position (chunk track design §6.2 C3e1, X-7). When a reset point lies between the cursor and the
   head, its `forget_above` is the lowest of theirs (Q-10448).
+  A consumer whose next position is in a hole of the log gets it too: at once where the compacted files hold the
+  positions (Q-13016), else after an hour's wait (`repair.copy_wait`) in which nothing settled what they are
+  (Q-13017). During the wait it is handed nothing, and other consumers go on. Once the positions are recorded lost, it
+  gets a `ResetPoint` resync and the facts after them.
+- `ResetPoint` with `forget_above: None`: a range the consumer had passed was recorded lost while the store runs, one
+  for ranges recorded together. Nothing is to be forgotten; a query no longer finds the facts it was handed there. It is
+  best effort: a process killed between the record and the consumer's cursor file sends none later (Q-13990).
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
@@ -497,10 +514,12 @@ enum Live { Value(Fact), None, Unknown }
   rests on could not be read during this run, spec §2.4, Q-750) and the times needed to judge its age.
 - `start` gives the position before the start (spec §4 Resync): the last position for `Start::Now`, the position
   before the first fact at or after T for `Start::Time(T)` (over a released prefix, read from the compacted files'
-  commit times; `ConsumerError::NotAvailable` if one cannot be read), and for `Start::Position(point)`, which takes a
+  commit times; `ConsumerError::NotAvailable` if one cannot be read, or if the batch may lie in log positions that are
+  missing or damaged and not recorded lost), and for `Start::Position(point)`, which takes a
   `SavedPoint { position, stamp }` (spec §7 Readers, Reset stamp and saved points), the position, or the lower
   position it is void above; an unknown point refuses the registration with `ConsumerError::UnknownPoint`. A new
-  consumer receives no resync and starts after that position, unless that position is below the kept log: it then
+  consumer receives no resync and starts after that position, unless that position is below the kept log or in a hole
+  the compacted files serve: it then
   first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
@@ -681,7 +700,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (spec §7 Readers). A call's file work does not grow with the store's age: one read of the mark (two after a pass
   that took something), the manifest checked by path and read only past what the reader holds, the new bytes, and no
   directory listing once the reader has caught up; the mark's and the followed segment's descriptors stay open between
-  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, unless the writer has
+  calls (Q-3281, Q-3282), but where the platform cannot tell that an open file was removed (Windows) each read of the
+  mark opens it by path. In the writer's process a call at the writer's durable position reads no file, unless the writer has
   published a manifest record since the reader's last call, when it reads the manifest's new records; one past
   it reads only the mark and the new bytes (invariant W-3, Q-3280). The lease names the lowest epoch of the reader's live cuts and
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
@@ -747,7 +767,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   each segment newer than its answer (Q-12938).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the removal
   fails each of those calls that could need it, by the series, times and positions asked for, with `NotAvailable` until
-  it is opened again (Q-12696). It does not once recorded losses hold every position the segment held: it then answers
+  the loss of every position it held is recorded (Q-13254) or the reader is opened again
+  (Q-12696). It does not once recorded losses hold every position the segment held: it then answers
   as a reader opened anew does (Q-13151, Q-13453). Nor does it where the live compacted files cover every position
   through that segment: its next call passes over it, as over a released prefix, and reads every fact (Q-11661); key
   lookups over a gap the removed segment leaves, all of it covered, read its positions from the compacted files
@@ -892,6 +913,10 @@ pub enum Admission { Shared, Local }
   too, a read can so be refused by its estimate before it reads anything. Other heavy calls are not bounded by it yet
   (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
   true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
+- A reader open across a restore into its directory takes the restored store at its next call: it knows what a reader
+  opened then knows and serves no fact the restore set aside. Its snapshots, cursors and streams from before end with
+  `CutExpired`, and a live session's queries are told as of a new generation: `Reset` to the origin, then `Lagged`
+  for the facts not sent again (Q-13891).
 - A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
   longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with
   `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and
@@ -1069,7 +1094,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
         // a damaged or unreadable sealed segment that no manifest record lists, with `waiting` ≥ 1 sealed segments of
         // its generation behind it: none of them is listed, so none is backed up, compacted or released (Q-13026).
         // One per generation; a segment still being described raises nothing (Q-13229)
-    StrayFile { file: String /* its path in the store directory, as "log/<name>.kvl" */ },
+    StrayFile { file: String /* its path in the store directory, as "log/<name>.kvl" or "log/<name>.kvl.aside-<n>" */ },
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
     ManifestHeld { cause: ManifestHold /* Corrupt, Contradicts { detail: String }, CleanUp { error: String } */ },
@@ -1177,10 +1202,12 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // LogHolds, FileHolds, InputsHeld.
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
-// accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. A file whose range meets a loss already recorded joins it: the report is that
-// loss's, possibly under a lower identity, with the file's own in `absorbed` (Q-13290). Its `recorded` is false where
-// the file's loss joined one found in the log that no record holds yet.
+// accept_unreadable. It syncs and lists data/ and the log directory inside its step, and after it searches what is left
+// for the newest times of the file's series; a second call waits for that, and a reader opened meanwhile may be refused
+// (Q-13114, Q-13850). A second call for a file already lost returns the same report. A file whose range meets a loss
+// already recorded joins it: the report is that loss's, possibly under a lower identity, with the file's own in
+// `absorbed` (Q-13290). Its `recorded` is false where the file's loss joined one found in the log that no record holds
+// yet.
 // Backup: a copy of the file in the bucket may still replace it. It is refused
 // so, in a store with a backup (one attached in this run, or a copy or restore record in its manifest):
 //   - with no attach tried in this run: with no end (Q-13024). A call refused by its first checks is no try;
@@ -1323,11 +1350,12 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `CorruptionReport::loss` always names a reported identity. When the loss reports cannot be read (the
   mark or the manifest unreadable), `losses()` returns those the process already holds and health is at least
   `Degraded` with `LossesUnknown`, never `Ok` (spec §11 Health, Q-201). A sealed segment that disappears with no
-  manifest record naming its removal is a loss only where a reader of the process had read from it: that reader's
-  next call fails, and so does every later one until the store, or the reader process, is restarted
-  (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query). A reader that had not,
-  a reader process opened later and the next start pass over it, and its positions are reported by none of them
-  (Q-951; the limit stands until the removal records of roadmap 6.3b). The store's loss watch passes over such a
+  manifest record naming its removal fails the next call of a reader that had read from it, and every later one until
+  the loss of every position it held is recorded, or the store, or the reader process, is restarted
+  (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query; Q-951, Q-13254). A
+  reader that had not, a reader process opened later and the next start pass over it. What it held that nothing else
+  holds is a `DataLost` once two looks at the device at least 10 s apart agree that it is gone (Q-13018); until that
+  loss is recorded, a query that reaches the log is `NotAvailable`, whatever its series and times (Q-13020). The store's loss watch passes over such a
   segment when it lies wholly at or below the compacted mark, whose files serve it (Q-11333); so does a reader that
   had read from it, the store's own included, at its next call: its queries read every fact and live state is as
   before the removal, and `health()` does not say `LossesUnknown` for it (Q-11596, Q-11661, Q-11662, Q-11920). A
@@ -1389,25 +1417,34 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   wait for their sync (spec §3 Commit); no such field exists yet. A recovery entry written while a series is at
   `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
-  and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
-  start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
+  and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs, also once the segment is listed
+  as it stands (spec §8 Corrupt block; Q-13842), and is raised again at each start until then; the positions no batch of it and no other file holds are a `DataLost` beside it, once
+  recorded (Q-13018). A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
   decides (spec §8 Corrupt block). A listed segment that a quarantine record names keeps
   `SegmentDamaged`, across restarts and after its loss is acknowledged, until the segment is replaced, rebuilt in place (spec §8 Corrupt
   block; the rebuild's record ends it, with no restart) or released; one
-  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload it stalls with no call that ends it (Q-10379), and is
+  that undamaged compacted files hold in full raises it only on a store with a backup, whose upload leaves it out of the bucket for good (Q-10379, Q-13889), and is
   otherwise left to the release and to `attention` (Q-12736). The bytes of a recorded loss at the end of a segment
   whose trailer does not read run to the end of the file, an upper bound (Q-12739); after a rebuild `LossReport.bytes`
   still says how the damaged file was. The damaged file stays at `CorruptionReport.kept` until its corruption is seen,
   and `kvik verify` warns of it. A `kvik verify` between the rebuild's rename and its record reports the segment's
   hash and range as other than the manifest's; the record, by this run or the next start, ends that. The check also raises
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
-  so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
+  so a restart forgets it until the pass reaches the segment again (Q-10493), and at once for one that is gone and that
+  the uploads go on without (Q-13889). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640).
-  `StrayFile` names an identical copy of a log segment under a further name (`format.md` A.12), one reason a file. The
+  It also names a segment at a hole in the log that no record speaks for yet, beside `SegmentDamaged` where that is
+  raised too, until the records do (Q-13018).
+  `StrayFile` names a file under `log/` that is no part of the log (`format.md` A.12), one reason a file: an identical
+  copy of a segment under a further name, a file under the name of a segment not sealed yet, or, as
+  `log/<name>.kvl.aside-<n>`, a file a seal found under its segment's name, or a release under a released segment's,
+  and moved out of the way (Q-13836, Q-13690). A file under a released segment's name that is not that segment is one
+  too. The
   store passes over it and never deletes it: remove the file by hand. A start and each later look at the whole log
   directory (a seal's listing, a settle, the scheduled check's hourly count) set the reasons, so a copy put or removed
-  while the store runs shows at the next of them; a `Reader`'s health does not name strays (Q-13694). `Other` degrades
+  while the store runs shows at the next of them; a `Reader`'s health does not name strays (Q-13694). It also names a segment that has stopped the delivery
+  reader or a consumer's catch-up for a minute, until one goes past it. `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
   `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the batch-sync duration estimate it
@@ -1447,8 +1484,8 @@ pub trait BackupSink: Send + Sync {                                 // object-sa
 }
 pub struct Stored { pub size: u64, pub sha256: [u8; 32] }           // as the bucket reports it
 pub struct ListPage { pub keys: Vec<String>, pub more: bool }       // ascending; ask again after the last key
-pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, InvalidRange { key },
-                     TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
+pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, ChecksumMissing { key },
+                     InvalidRange { key }, TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
 let report: RestoreReport = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
@@ -1501,7 +1538,8 @@ only, boxed `Send` futures):
   with `HashMismatch` where it differs (spec §8 Hashes). An object above the single-part limit is `TooLarge`. A whole
   `get` whose body has its declared length but does not match the SHA-256 the bucket reports is `HashMismatch`, which
   the sink does not retry; whether to fetch the object again is Q-82. The sampled download reports it as
-  `VerifyError::Content`. Without a declared length such a mismatch is `Transient`.
+  `VerifyError::Content`. Without a declared length such a mismatch is `Transient`. An object for which the bucket
+  reports no SHA-256 is `ChecksumMissing` from `stat`, `put` and a whole `get`, which is not retried (Q-12791).
 - **Ranges** are half-open; an empty range within the object returns no bytes; one past its end is `InvalidRange`.
 - **Listings** are paged and may lag behind writes on some buckets: absence from a listing proves nothing, and `put`
   alone decides whether a key is taken.
@@ -1638,7 +1676,9 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   store, Q-13173); a bucket holding a claim
   above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
   format A.17, Q-10592); and health
-  `Reason::BackupRefused` until an attach passes. There is no weaker mode.
+  `Reason::BackupRefused` until an attach passes. There is no weaker mode. A bucket that stops reporting checksums
+  after an attach is not refused: its uploads fail with `SinkError::ChecksumMissing`, are tried again, and health
+  reports `BackupStalled` after `stall_after`.
 - **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
   read-only store (`ReadOnly`), and a second call, also one made while the first is still probing
   (`AlreadyAttached`); a closed store answers `Io { op: "attach_backup", kind: NotConnected }` (Q-10346). It probes on
@@ -1658,7 +1698,22 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
   as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As
   records go up in order, after an outage `backed_up_through` waits until the segment queue has emptied once, though
-  the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
+  the segment objects are already in the bucket (Q-11551). A file that is damaged or missing here, or that the disk
+  fails to read, is left behind and tried again while the files after it go up. Uploads then stall, with
+  `UploadError::Unreadable { file, source }` or `LocalHash` as the error, which names the first such file, and no
+  record that publishes or lists it goes up, so the restore point waits too. That ends when the file reads whole
+  again, or, for a log segment that is missing or that a quarantine record names damaged, once recorded losses and sound
+  compacted files together hold every position of it: it is then given up, the records go on without it,
+  `backed_up_through` passes it, and health keeps naming it, a damaged one by `SegmentDamaged` and a missing one by
+  `SegmentUnreadable`, until it is replaced, released or, a missing one, back. One upload's read that does not match is
+  no finding (Q-10256): until the check's own read confirms it the segment stays queued, and with `scrub.period` off,
+  where a read of its facts alone may confirm it, the stall lasts until then. A restore
+  from the bucket goes on above such a segment, while a later one was copied, and names its positions in `lost` and as
+  `data_lost` of the restored store (Q-13889). Only this version or a later one restores such a bucket whole: an earlier
+  one restores up to the segment, reports that end and returns `Ok`, and one that opens the store uploads nothing past
+  the segment. The release leaves the segment, and every later one while its file is
+  still on disk, as they are: their local copies stay until a repair brings the segment back (Q-13890).
+  A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 - **The check of the bucket** (spec §8 Hashes, Self-repair). Once per `scrub.period` the `kvik-backup` thread lists the
@@ -1713,6 +1768,7 @@ pub trait Fs: Send + Sync {
     fn read_names(&self, path: &Path) -> io::Result<Vec<String>>;              // provided: the names read_dir gives
     fn file_len(&self, path: &Path) -> io::Result<u64>;                         // provided: opens the file and asks its length
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
+    fn rename_new(&self, from: &Path, to: &Path) -> io::Result<()>;             // AlreadyExists where `to` is there, and nothing moves; by default a look for `to`, then rename (Q-13839)
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     fn space(&self, path: &Path) -> io::Result<Space>;                         // Space { free, total }; Err = free space unknown, no mark applies; total 0 = unknown, low mark is disk_low_bytes

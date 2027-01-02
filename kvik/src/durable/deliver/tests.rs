@@ -61,7 +61,7 @@ fn a_reader_at_the_writers_durable_position_only_renews_its_lease_when_due() {
     };
     log.submit(alias(1)).unwrap().wait().unwrap();
     let clock = Arc::new(Manual::default());
-    let mut cfg = LogReaderConfig::new(
+    let mut cfg = kvik_log::reader::ReaderConfig::new(
         "s",
         Arc::new(fs.clone()),
         clock.clone(),
@@ -313,6 +313,87 @@ mod bounded {
         assert!(d.latch.found().is_empty());
         d.take_events(vec![region()], at);
         assert_eq!(d.latch.found().len(), 1);
+    }
+
+    /// Q-13249: no other void comes to a store that runs, which holds its lock.
+    #[test]
+    fn a_running_deliverer_keeps_what_it_took_at_a_void_for_damage_and_at_no_other() {
+        use kvik_log::reader::{ReadEvent, VoidCause};
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let head = d.head;
+        let void = |above, cause| vec![ReadEvent::Void { above, cause }];
+        let low = LogPos {
+            sequence: head.sequence - 5,
+            ..head
+        };
+        let recovery = VoidCause::Recovery { entry: low };
+        d.queue_events(void(low, VoidCause::Rewritten));
+        assert_eq!(d.head, head);
+        // A start's entry, met again on the way.
+        d.queue_events(void(low, recovery));
+        assert_eq!(d.head, head);
+        let (from, to) = (head.generation, head.generation + 1);
+        d.queue_events(void(LogPos::default(), VoidCause::Generation { from, to }));
+        assert_eq!(d.head, LogPos::default());
+
+        let mut d = open(&env, dir);
+        d.queue_events(void(low, recovery));
+        assert_eq!(d.head, low);
+
+        // One met by the start's own read.
+        let mut d = open(&env, dir);
+        d.loading = true;
+        d.queue_events(void(low, VoidCause::Rewritten));
+        assert_eq!(d.head, low);
+    }
+
+    /// Q-13249: a batch read and not yet taken counts as read.
+    #[test]
+    fn a_batch_still_waiting_when_the_reader_goes_back_is_not_queued_again() {
+        use kvik_log::content::BatchContent;
+        use kvik_log::reader::{ReadBatch, ReadEvent, VoidCause};
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let head = d.head;
+        let batch = |sequence| {
+            let at = LogPos { sequence, ..head };
+            ReadEvent::Batch(ReadBatch {
+                file_id: 1,
+                offset: 0,
+                first: at,
+                last: at,
+                commit_time: 0,
+                content: BatchContent {
+                    first_sequence: sequence,
+                    received_at: 0,
+                    items: Vec::new(),
+                },
+            })
+        };
+        let (one, two) = (head.sequence + 1, head.sequence + 2);
+        d.queue_events(vec![batch(one)]);
+        let void = ReadEvent::Void {
+            above: before(head),
+            cause: VoidCause::Rewritten,
+        };
+        d.queue_events(vec![void, batch(one), batch(two)]);
+        let waiting: Vec<_> = d.pending.iter().map(|b| b.last.sequence).collect();
+        assert_eq!(waiting, [one, two]);
+
+        // After a void that counts, what is read again is taken again.
+        let (from, to) = (head.generation, head.generation + 1);
+        let generation = ReadEvent::Void {
+            above: LogPos::default(),
+            cause: VoidCause::Generation { from, to },
+        };
+        let void = ReadEvent::Void {
+            above: before(head),
+            cause: VoidCause::Rewritten,
+        };
+        d.queue_events(vec![void, generation, batch(one)]);
+        let waiting: Vec<_> = d.pending.iter().map(|b| b.last.sequence).collect();
+        assert_eq!(waiting, [one]);
     }
 
     #[test]
@@ -910,6 +991,56 @@ mod bounded {
         assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!((got[0].1, got[0].2), (1, Timestamp(T0 + 10 * S)));
         block_on(s.shutdown()).unwrap();
+    }
+
+    /// Q-13249: what lies between is neither held nor known lost.
+    #[test]
+    fn a_resume_waits_for_the_last_position_taken_to_reach_its_end() {
+        use crate::consume::{DeliveryKind, Funnel, Select, Start};
+        use crate::durable::{Emitted, Writer, tests::wait};
+        use crate::types::Intent;
+
+        let mut env = Env::test(ManualClock::new(Timestamp(T0 + 100 * S)));
+        env.fs = Arc::new(kvik_log::fs::MemFs::new());
+        let mut config = StoreConfig::new("resume-above-head", "Etc/UTC")
+            .create_if_missing(true)
+            .env(env);
+        config.log.min_sync_interval = std::time::Duration::ZERO;
+        let w = Writer::open(&config).unwrap();
+        let g = w.define(&gauge("a/b/g")).unwrap();
+        let emit = |secs: i64| {
+            let r = Reading::new(g, Timestamp(T0 + secs * S), Value::F64(1.0));
+            if let Emitted::Queued(q) = w.emit(&[r], Intent::Normal, true).unwrap() {
+                wait(q).unwrap();
+            }
+        };
+        let drain = || {
+            let mut out = Vec::new();
+            while let Some(d) = w.poll_delivery("c", None).unwrap() {
+                w.confirm("c", d.id).unwrap();
+                out.push((matches!(d.kind, DeliveryKind::Fact(_)), d.position.sequence));
+            }
+            out
+        };
+        w.take_consumer("c", Start::Now, &Select::None).unwrap();
+        w.route("c", &Funnel::facts(Select::All)).unwrap();
+        for k in 0..3 {
+            emit(k);
+        }
+        w.release("c");
+        w.take_consumer("c", Start::Now, &Select::None).unwrap();
+        let hub = w.hub.clone().unwrap();
+        let end = hub.run_quiet(|d, _| {
+            let end = d.head;
+            d.void(before(end));
+            end.sequence
+        });
+        assert_eq!(drain(), [(true, end - 2), (true, end - 1)]);
+        let behind = hub.run_quiet(|d, _| d.consumers["c"].behind.unwrap());
+        assert_eq!(behind.sequence, end);
+        emit(3);
+        assert_eq!(drain(), [(false, end), (true, end + 1)]);
+        w.shutdown().unwrap();
     }
 
     #[test]

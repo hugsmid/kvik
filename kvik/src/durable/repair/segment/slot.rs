@@ -60,7 +60,7 @@ pub(crate) struct SlotSegments {
 }
 
 impl SlotSegments {
-    fn oracle(&self, c: &Catalogue) -> Oracle<'_> {
+    pub(super) fn oracle(&self, c: &Catalogue) -> Oracle<'_> {
         Oracle {
             attachment: Attachment::of(c, self.attached.attached.load(Ordering::SeqCst)),
             answers: &self.attached.answers,

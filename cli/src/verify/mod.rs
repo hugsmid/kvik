@@ -81,6 +81,17 @@ impl VerifyRow {
         }
     }
 
+    /// Leaves the row ok whatever its own checks found, with that or `found` as the detail, and `why`: the file's bytes
+    /// are not the only holders of its facts (Q-13548).
+    pub(crate) fn excuse(&mut self, clause: &str, found: &str, why: &str) {
+        if self.result == ResultKind::Ok {
+            self.clause = clause.to_owned();
+            self.detail = found.to_owned();
+        }
+        self.result = ResultKind::Ok;
+        self.detail = format!("{}; {why}", self.detail);
+    }
+
     /// An error found before the row's current one, so it replaces it.
     pub(crate) fn fail_ahead(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
         self.result = ResultKind::Error;
@@ -140,6 +151,8 @@ pub(crate) enum FileKind {
     Copy,
     /// `N.damaged-<e>` beside a segment or compacted file (`format.md` A.12, Q-11304).
     Kept,
+    /// `N.kvl.aside-<n>`, which a seal found under its segment's name (`format.md` A.12, Q-13691).
+    Aside,
     BadName {
         kind: &'static str,
         clause: &'static str,
@@ -179,6 +192,7 @@ impl FileKind {
             FileKind::Quarantine => "quarantine",
             FileKind::Copy => "copy",
             FileKind::Kept => "kept",
+            FileKind::Aside => "aside",
             FileKind::BadName { kind, .. } => kind,
             FileKind::Unknown => "unknown",
         }
@@ -653,6 +667,8 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
     {
         return if name.ends_with(".copy.tmp") {
             FileKind::Copy
+        } else if kvik_log::fs::is_aside_name(name) {
+            FileKind::Aside
         } else {
             FileKind::Kept
         };

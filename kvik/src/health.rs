@@ -96,8 +96,8 @@ pub enum Reason {
         /// The segment.
         file_id: u64,
     },
-    /// A sealed segment that no manifest record lists fails its checks, so it cannot be listed or backed up; held
-    /// while the store runs and raised again at each start until repaired (Q-221 (c)). Also a listed segment the
+    /// A sealed segment that no manifest record lists fails its checks, so it is not backed up until it is
+    /// listed as it stands; held while the store runs and raised again at each start until then (Q-221 (c), Q-13842). Also a listed segment the
     /// scheduled check found damaged, until a quarantine record names it (`spec.md` §8 Hashes).
     SegmentDamaged {
         /// The segment.
@@ -105,7 +105,8 @@ pub enum Reason {
     },
     /// A sealed segment that no manifest record lists has failed to open or read for as long as the retry wait
     /// takes to reach its cap, so it is not listed or backed up; held until a read succeeds (Q-640). Also a listed
-    /// segment the scheduled check could not read, by the same rule.
+    /// segment the scheduled check could not read, by the same rule, and at once one whose file is gone before its
+    /// upload and that the backup goes on without (Q-13889).
     SegmentUnreadable {
         /// The segment.
         file_id: u64,
@@ -118,8 +119,9 @@ pub enum Reason {
         /// How many sealed segments wait behind it.
         waiting: u64,
     },
-    /// An identical copy of a log segment under a further name: the store passes over it and never deletes it. Named
-    /// until the file is found gone (`format.md` A.12; Q-4162, Q-13694).
+    /// A file in the log directory that is no part of the log: an identical copy of a segment under a further name, a
+    /// file under the name of a segment not sealed yet or released, or one moved aside from there. The store passes over
+    /// it and never deletes it. Named until the file is found gone (`format.md` A.12; Q-4162, Q-13694, Q-13836).
     StrayFile {
         /// Its path in the store directory, with `/` between the parts.
         file: String,
@@ -364,7 +366,7 @@ impl fmt::Display for Reason {
                 "segment {file_id} stops the listing; {waiting} sealed segments behind it are not backed up, compacted \
                  or released"
             ),
-            Reason::StrayFile { file } => write!(f, "stray copy of a log segment: {file}"),
+            Reason::StrayFile { file } => write!(f, "stray file, no part of the log: {file}"),
             Reason::Other { reason } => write!(f, "log reason {reason}"),
             Reason::ManifestRebuilt { epoch, provisional } => {
                 let how = if *provisional { " provisionally" } else { "" };
@@ -956,7 +958,7 @@ pub struct DeliveryStats {
     /// Invalid regions below the durable mark the delivery reader passed over (`spec.md` §3 Recovery rule 2).
     pub corruptions: u64,
     /// Reads of the local log for facts outside the deliverer's recent window: a key's earlier facts, a series'
-    /// facts before the window, or the records a consumer behind needs.
+    /// facts before the window, the records a consumer behind needs, or an old batch's commit time.
     pub slow_path: u64,
     /// Deliveries decided without every fact they rest on, flagged `unchecked` (Q-750).
     pub unchecked: u64,

@@ -77,6 +77,27 @@ pub(super) fn drive(task: &mut Shared) {
     }
 }
 
+/// Takes a step of `job`, again while it meets the manifest held by a thread of the store: such a step did nothing.
+fn when_free(job: &mut Compactor, mut step: impl FnMut(&mut Compactor)) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    job.met_it_held();
+    loop {
+        step(job);
+        if !job.met_it_held() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the manifest is never free");
+        std::thread::sleep(Duration::from_micros(50));
+    }
+}
+
+fn plan_when_free(job: &mut Compactor) {
+    when_free(job, |job| {
+        job.state = State::Plan;
+        job.plan();
+    });
+}
+
 impl Rig {
     fn try_open(&self, job: Job) -> Result<Arc<Writer>, crate::OpenError> {
         self.try_open_with(job, crate::config::Limits::default())
@@ -107,6 +128,41 @@ impl Rig {
         limits: crate::config::Limits,
         share: Option<f64>,
     ) -> Result<Arc<Writer>, crate::OpenError> {
+        Writer::open(&self.config(fs, job, limits, share))
+    }
+
+    /// Opens on the boot after the one of [`Rig::open`], as after a power loss.
+    fn open_rebooted(&self, job: Job) -> Arc<Writer> {
+        let fs = Arc::new(self.fs.clone());
+        let mut config = self.config(fs, job, crate::config::Limits::default(), None);
+        config.env.reboot();
+        let before = self.mark_boot();
+        let w = Writer::open(&config).unwrap();
+        assert_ne!(self.mark_boot(), before, "the start is on another boot");
+        w
+    }
+
+    /// The boot the mark names.
+    fn mark_boot(&self) -> [u8; 16] {
+        let id = kvik_log::store::read_descriptor(&self.fs, &self.dir)
+            .unwrap()
+            .store_id;
+        let p = self.dir.join(kvik_log::store::LOG_DIR);
+        let b = self.fs.read(&p.join(kvik_log::store::MARK)).unwrap();
+        kvik_log::mark::read_mark(&b, &id)
+            .unwrap()
+            .unwrap()
+            .1
+            .boot_id
+    }
+
+    fn config(
+        &self,
+        fs: Arc<dyn Fs>,
+        job: Job,
+        limits: crate::config::Limits,
+        share: Option<f64>,
+    ) -> StoreConfig {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
@@ -139,7 +195,7 @@ impl Rig {
         if let Some(s) = share {
             config.maintenance = config.maintenance.cpu_share(s);
         }
-        Writer::open(&config)
+        config
     }
 
     fn open(&self, job: Job) -> Arc<Writer> {
@@ -1354,9 +1410,10 @@ fn drive_slot(
 /// limit is below [`RETRY`], so that a settle that waits out a retry does not end.
 fn settled(job: &mut Compactor, target: &[(u32, u64)]) -> SettleStep {
     let deadline = Instant::now() + RETRY / 2;
+    let mut target = Target::new(target.to_vec());
     loop {
         assert!(Instant::now() < deadline, "the settle ends");
-        match job.settle_step(target) {
+        match job.settle_step(&mut target) {
             SettleStep::More => {}
             SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
             end => return end,
@@ -1592,6 +1649,7 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
     });
 }
 
+mod behind;
 mod held_publish;
 mod holds;
 mod merges;

@@ -1,9 +1,10 @@
-//! Row 14: a stop at each file operation of the engine's closing record, by each of its three writers. After the next
-//! start and a step of the turn, the loss is closed by one record.
+//! Row 14: a stop at each file operation of the engine's closing record, by each of its three writers, and of the
+//! records of a damaged sealed segment. After the next start and a step of the turn, each record is there once.
 
 use kvik_log::fs::FaultOp;
 
-use super::base::ONE;
+use super::base::{BARE, COVERED, ONE};
+use super::segments::By;
 use super::*;
 use crate::durable::acks::catalogue;
 use crate::durable::repair::driver::closed;
@@ -32,6 +33,7 @@ fn one_closing_whatever_the_stop(before: fn(&mut Pair) -> Position, write: fn(&m
             p.twin.model.crash();
             if power {
                 p.fs.power_loss();
+                p.config.env.reboot();
             } else {
                 p.fs.restart();
             }
@@ -101,4 +103,60 @@ fn row_14_a_crash_at_each_write_of_the_starts_closing_record_leaves_one() {
             p.w = w;
         }
     });
+}
+
+/// Stops the examination of segment `k` after 0, 1, ... file operations until one run ends whole. The store's own
+/// threads share the count, so the sweep is made again until the disk has shown each of `pairs`, the numbers of
+/// quarantine and lost-range records a stop leaves; the last of them is what every next start ends with.
+fn one_record_a_region_whatever_the_stop(k: usize, pairs: &[(usize, usize)]) {
+    let on_disk = |p: &Pair| (p.quarantines(k), p.lost_ranges(k).len());
+    let whole = *pairs.last().unwrap();
+    for power in [false, true] {
+        let mut left = BTreeSet::new();
+        for _ in 0..8 {
+            for n in 0.. {
+                let mut p = Pair::new(Base::Sealed, quiet());
+                p.damage_segment(k);
+                p.find_segment(k, By::Check);
+                p.fs.crash_after(n);
+                p.tasks.examine_turn();
+                let ended = !p.fs.crashed();
+                // As in the sweep of a closing record.
+                let _ = p.w.shutdown();
+                // The model writes both records at once, and no time passes before the store has.
+                p.segment_in_twin(k);
+                p.twin.model.crash();
+                if power {
+                    p.fs.power_loss();
+                    p.config.env.reboot();
+                } else {
+                    p.fs.restart();
+                }
+                let found = on_disk(&p);
+                assert!(pairs.contains(&found), "stopped after {n}: {found:?}");
+                left.insert(found);
+                p.start();
+                p.examine_segment(k);
+                assert_eq!(on_disk(&p), whole, "stopped after {n}, power loss {power}");
+                if ended {
+                    assert_eq!(found, whole);
+                    break;
+                }
+            }
+            if left.len() == pairs.len() {
+                break;
+            }
+        }
+        assert_eq!(left, pairs.iter().copied().collect(), "power loss {power}");
+    }
+}
+
+#[test]
+fn row_14_a_crash_at_each_write_of_a_segments_records_leaves_one_record_a_region() {
+    one_record_a_region_whatever_the_stop(BARE, &[(0, 0), (1, 0), (1, 1)]);
+}
+
+#[test]
+fn row_14_a_crash_at_each_write_of_a_covered_segments_quarantine_records_no_loss() {
+    one_record_a_region_whatever_the_stop(COVERED, &[(0, 0), (1, 0)]);
 }
